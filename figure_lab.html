@@ -5294,6 +5294,7 @@ const CMD_REGISTRY=[
   {label:'Auto-arrange panels',      keys:'auto arrange layout grid surprise', run:()=>autoArrange()},
   {label:'Export CSV metadata',      keys:'csv metadata spreadsheet',      run:()=>exportCSV()},
   {label:'Export submission package (ZIP)', keys:'journal submission package zip bundle everything for journal submit send all files', run:()=>exportSubmissionPackage()},
+  {label:'Submission package without the session (smaller ZIP)', keys:'journal submission package zip smaller small size email upload no session without session json', run:()=>exportSubmissionPackage({noSession:true})},
   {label:'Export editable PowerPoint (.pptx)', keys:'powerpoint pptx slides editable ppt keynote slide deck text boxes', run:()=>exportPPTX()},
   {label:'Export uncropped originals (S1) — blots and gels', keys:'uncropped original originals blot gel western full scan supplement supplementary s1 raw unprocessed crop region journal', run:()=>openS1Dialog()},
   {label:'Export ruler lengths (CSV)', keys:'ruler length measure measurement nm tem capsid tail size csv mean sd', run:()=>exportRulerCSV()},
@@ -15941,6 +15942,7 @@ function _checkCompliance(asJ){
     _textFloorRow(_pf.ptPerPx, null),
     {label:'Background',    ok:bgIsWhite, warn:false, note:bgIsWhite?'White ✓':`${esc(bg)} — most journals require white`,
       fix:bgIsWhite?null:{a:'white',t:'Make white'}},
+    (panelsWithImages&&!panelsWithLabels&&_ffAbstractKind())?{label:'Panel labels', ok:true, info:true, uncounted:true, note:`Does not apply — ${esc(_ffAbstractKind())}: a single picture needs no panel letters`}:
     panelsWithImages?{label:'Panel labels',  ok:panelsWithLabels===panelsWithImages, warn:panelsWithLabels>0&&panelsWithLabels<panelsWithImages,
       note:`${panelsWithLabels}/${panelsWithImages} panels labelled`, fix:panelsWithLabels<panelsWithImages?{a:'labels',t:'Show labels'}:null}
       :{label:'Panel labels', ok:true, info:true, uncounted:true, note:'Does not apply — the figure has no pictures, charts or gene maps to letter'},
@@ -16031,6 +16033,7 @@ function _checkCompliance(asJ){
   { const kc=_ckKeyColourRow(); if(kc) checks.push(kc); }
   { const tr=_ckTextOverRow(); if(tr) checks.push(tr); }
   { const te=_ckTextEdgeRow(); if(te) checks.push(te); }
+  { const fe=_ffPastEdgeRow(); if(fe) checks.push(fe); }
   // Against a journal only: the report with no target journal stays the one it always was.
   { const J0=_targetJournal(), br=J0?_ckBlankRow(J0):null; if(br) checks.push(br); }
   // With a target journal the rows come from its own figure guide; without one the
@@ -16115,7 +16118,6 @@ function _auditFix(action){
   }
   else if(action==='ckkeycolours'){ _ckKeyColoursFix(); }
   else if(_CK_LAYOUT_FIX[action]){ _ckFix(action); }
-  else if(action==='insetclear'){ _insetsClearBars(); }
   else if(action==='sboffuncal'){ scaleBarsOffUncalibrated(); }
   else if(action==='noscale'){
     // The pictures the row asked about need no scale: marked, one undo step, kept with the figure.
@@ -16178,7 +16180,10 @@ function _ckSettle(quiet){
 // taken back — no undo step, no redo lost — and the toast says what it would have done.
 const _CK_LAYOUT_FIX={ckchartroom:{fn:()=>_ckChartRoom(), name:'chart room'}, ckchartleg:{fn:()=>_ckChartLegendOff(), name:'hide chart legend'}, cktextover:{fn:()=>_ckTextOverFix(), name:'move tags'},
   ckbalance:{fn:()=>_ckBalanceMargins(), name:'balance margins'}, ckkeyfree:{fn:()=>_ckKeyToFree(), name:'legend key to free space'},
-  cktextedge:{fn:()=>_ckTextEdgeFix(), name:'move text inside'}};
+  cktextedge:{fn:()=>_ckTextEdgeFix(), name:'move text inside'},
+  // freeform group (round 6): the inset off a covered bar, a gene map as tall as its labels, the canvas to fit
+  insetclear:{fn:()=>_insetsClearBars(), name:'move the inset clear'}, ckgmtall:{fn:()=>_ckGmTaller(), name:'make the gene map taller'},
+  ffgrowcanvas:{fn:()=>_ffGrowCanvas(), name:'enlarge the canvas'}};
 function _ckFixState(){
   const ff=layoutMode==='freeform', pf=_physFacts(), W=canvasLogicalW||1, mmPx=pf.wMm/W;
   const nm=im=>_rtText(formatLabel(im&&im.label))||(im?_sourceName(im)||'?':'?');
@@ -19682,6 +19687,32 @@ function _ffOffCanvas(){
   const nm=off.slice(0,4).map(el=>_rtText(formatLabel(el.label)||el.text||el.name||el.type)||el.type);
   return `Canvas ${W}×${H}: ${off.length?`${off.length} object${off.length>1?'s':''} (${nm.join(', ')}${off.length>4?', …':''}) ${off.length>1?'reach':'reaches'} past the edge`:''}${off.length&&offA.length?' and ':''}${offA.length?`${offA.length} annotation${offA.length>1?'s':''} ${offA.length>1?'are':'is'} outside it`:''} — nothing was moved; drag ${off.length+offA.length>1?'them':'it'} in or make the canvas larger`;
 }
+// An object typed (X, Y, W, H) past the canvas is cut at its edge in every export, and
+// nothing said so: a gene map made H 400 ran past the bottom, its ruler cut, and the check
+// passed (freeform5-03). The typed change says it, and the check has a row with a fix.
+function _ffPastEdge(){
+  if(layoutMode!=='freeform') return [];
+  const W=Math.max(200,parseInt(gv('fm-canvas-w'))||1200), H=Math.max(200,parseInt(gv('fm-canvas-h'))||900), out=[];
+  freeformElements.forEach(el=>{ if(!el||el.hidden||el.type==='connector'||el.rotation) return;
+    const o={right:el.x+el.w-W, bottom:el.y+el.h-H, left:-el.x, top:-el.y};
+    const side=Object.keys(o).filter(k=>o[k]>0.5).sort((p,q)=>o[q]-o[p])[0];
+    if(side) out.push({el, side, by:Math.ceil(o[side]), name:_rtText(formatLabel(el.type==='chart'||el.type==='genemap'?el.letter||'':el.label||''))||`“${el.label||el.name||el.text||el.type}”`}); });
+  return out;
+}
+function _ffPastEdgeRow(){
+  const L=_ffPastEdge(); if(!L.length) return null;
+  const grow=L.every(o=>o.side==='bottom'||o.side==='right');
+  return {label:'Objects past the canvas', ok:false, warn:false,
+    note:`${esc(_listAnd(L.slice(0,5).map(o=>`${o.name} runs ${o.by} px past the canvas’s ${o.side} edge`)))}${L.length>5?` and ${L.length-5} more`:''} — the export cuts ${L.length>1?'them':'it'} there; move ${L.length>1?'them':'it'} in or make the canvas larger (Arrange › Canvas size)`,
+    ...(grow?{fix:{a:'ffgrowcanvas', t:'Enlarge the canvas to fit'}}:{})};
+}
+function _ffGrowCanvas(){
+  const L=_ffPastEdge().filter(o=>o.side==='bottom'||o.side==='right'); if(!L.length) return;
+  const W=Math.max(200,parseInt(gv('fm-canvas-w'))||1200), H=Math.max(200,parseInt(gv('fm-canvas-h'))||900);
+  let nw=W, nh=H; L.forEach(({el})=>{ nw=Math.max(nw, Math.ceil(el.x+el.w+8)); nh=Math.max(nh, Math.ceil(el.y+el.h+8)); });
+  pushUndo(); sv('fm-canvas-w', String(nw)); sv('fm-canvas-h', String(nh)); render();
+  toast(`Canvas ${W}×${H} → ${nw}×${nh}${nw>W?' (wider: at a set printed width everything prints a little smaller)':''} (Ctrl+Z undoes)`, nw>W?'warn':'ok');
+}
 function _ffCanvasResized(){
   if(layoutMode!=='freeform') return;
   const m=_ffOffCanvas(); if(m) toast(m,'warn');
@@ -20196,6 +20227,14 @@ const DELIVERABLES={
   slide169:{label:'Slide (16:9)', w:1920, h:1080, dpi:150, widthMm:338,
     note:'Full-bleed 16:9 for PowerPoint or Keynote: a 338 mm (13.33 in) slide, its pictures exported at 150 dpi — 1996 px across, at least as sharp as a 1920×1080 projector.'},
 };
+// A freeform canvas at a graphical abstract's or TOC image's size is one: the check asked it
+// for panel letters ("✗ Panel labels 0/1", and Show labels would letter the plate; freeform6-16).
+function _ffAbstractKind(){
+  if(layoutMode!=='freeform') return '';
+  const W=parseInt(gv('fm-canvas-w'))||0, H=parseInt(gv('fm-canvas-h'))||0;
+  const d=['graphicalAbstract','squareAbstract','tocImage'].map(k=>DELIVERABLES[k]).find(d=>d&&d.w===W&&d.h===H);
+  return d?`a ${d.label.replace(/ \(.*$/,'').replace(/^Graphical/,'graphical').replace(/^TOC/,'TOC')} canvas (${W}×${H})`:'';
+}
 function applyDeliverable(key){
   const d=DELIVERABLES[key]; if(!d) return;
   pushUndo();
@@ -21564,15 +21603,35 @@ function _ckGmClash(){
   ((layoutMode==='freeform'?freeformElements:_figurePanels())||[]).forEach(e=>{ if(!e||e.type!=='genemap'||e.hidden) return;
     const c=_gmClash.get(e.id); if(!c||!c.length) return;
     const nm=_rtText(formatLabel(_isDataPanel(e)?e.label:(e.letter||'')))||_rtText((e.map.style&&e.map.style.title)||'')||'gene map';
-    out.push(`gene map ${nm}: ${_listAnd(c.slice(0,4).map(x=>`“${x}”`))}${c.length>4?` and ${c.length-4} more`:''} overprint other labels`); });
+    // A freeform map says how tall it must be for every label to get a row: "make its panel
+    // taller" was followed to H 300 and the labels still overprinted (freeform5-02).
+    const need=layoutMode==='freeform'&&e.map.topology!=='circular'?_gmNaturalH(e, e.w):0;
+    out.push(`gene map ${nm}: ${_listAnd(c.slice(0,4).map(x=>`“${x}”`))}${c.length>4?` and ${c.length-4} more`:''} overprint other labels${need>e.h?` — at this text size it needs H ${need} px (now ${Math.round(e.h)})`:''}`); });
   return out;
+}
+// The check's fix for those: each freeform map made as tall as its labels need, and the canvas
+// taller when the map would run past its bottom. One undo step.
+function _ckGmTaller(){
+  if(layoutMode!=='freeform') return;
+  const L=freeformElements.filter(e=>e&&e.type==='genemap'&&!e.hidden&&(_gmClash.get(e.id)||[]).length&&e.map.topology!=='circular');
+  const done=[]; let grow=0;
+  L.forEach(e=>{ const need=_gmNaturalH(e, e.w); if(!(need>e.h)) return;
+    if(!done.length) pushUndo();
+    e.h=need; e._genemapCache=null; done.push(`${_rtText(formatLabel(e.letter||''))||'the gene map'} ${need} px`);
+    grow=Math.max(grow, Math.ceil(e.y+e.h+8)); });
+  if(!done.length){ toast('The gene map is as tall as its labels need — set its Text size smaller in 🧬 Edit gene map, or make it wider','warn'); return; }
+  const H=parseInt(gv('fm-canvas-h'))||900, more=grow>H;
+  if(more) sv('fm-canvas-h', String(grow));
+  render();
+  toast(`Made ${_listAnd(done)} tall${more?`; the canvas is now ${grow} px tall so it fits`:''} (Ctrl+Z undoes)`,'ok');
 }
 function _ckTextOverRow(){
   const {pairs, name}=_ckTextOver();
   const fitted=(layoutMode==='freeform'?[]:_figurePanels()).filter(im=>im&&im._tagFit);
   const gmc=_ckGmClash();
   if(gmc.length&&!pairs.length) return {label:'Text over text', ok:false, warn:true,
-    note:`${esc(gmc.join('; '))} — the map has no room for another row of labels: make its panel taller (or Rows hug off), or set its Text size smaller in 🧬 Edit gene map`};
+    note:`${esc(gmc.join('; '))} — the map has no room for another row of labels: make its panel taller (or Rows hug off), or set its Text size smaller in 🧬 Edit gene map`,
+    ...(layoutMode==='freeform'&&/needs H \d+/.test(gmc.join(' '))?{fix:{a:'ckgmtall', t:'Make the map taller', fn:'_ckGmTaller'}}:{})};
   if(!pairs.length&&!fitted.length) return null;
   const word=t=>t.kind==='insetFrame'?`the outline of inset ${_rtText(String(t.str))||'(unlettered)'}${t.letterHidden?' and its letter':''}`:t.kind==='panel'?`letter ${_rtText(String(t.str))}`:`${(_TEXT_KIND[t.kind]||t.kind).replace(/s$/,'')} “${_rtText(String(t.str)).trim().slice(0,30).trim()}”${t.idx!=null&&t.kind!=='panel'&&name(t)?` (${name(t)})`:''}`;
   const seen=new Set(), list=[];
@@ -21609,6 +21668,7 @@ function _ckTextOverFix(){
 // and text boxes (measured in the font they are drawn in), freeform text objects, and every
 // word the last render placed (letters, tags, headings, lane tables, bar text).
 _GENERAL_ROWS.push('Text past the edge');
+_GENERAL_ROWS.push('Objects past the canvas');   // freeform5-03 (_ffPastEdgeRow)
 function _ckTextOffEdge(){
   const W=canvasLogicalW||0, H=canvasLogicalH||0; if(!(W>0&&H>0)) return [];
   const out=[], tol=1;
@@ -22797,9 +22857,10 @@ function _panelHistoryText(){
   return L.join('\n');
 }
 
-async function exportSubmissionPackage(){
+async function exportSubmissionPackage(opts){
+  opts=opts||{};
   if(!images.length && !(typeof freeformElements!=='undefined' && freeformElements.length)){ toast('Add images or objects first, or ✨ Load example figure','warn'); return; }
-  if(!_aiPolicyGate(()=>exportSubmissionPackage())) return;
+  if(!_aiPolicyGate(()=>exportSubmissionPackage(opts))) return;
   const grid=layoutMode!=='freeform';
   const dpi=getExportDPI();
   const name=(gv('export-name').trim()||'figure');
@@ -22841,7 +22902,11 @@ async function exportSubmissionPackage(){
         add(await _captureDownload(()=>_exportKeyFile(f,dpi,name),lbl));
       files.push({name:name+'-key.txt', data:_keyText()+'\n'});
     }
-    add(await _captureDownload(()=>saveJSON(),'session JSON'));
+    // The session holds every picture (16-bit samples too), so it can be most of the ZIP: a
+    // 78–85 MB package was 61 MB of session, and nothing said so (freeform6-18). Its size is
+    // in the toast and README, and ⌘K offers the package without it.
+    var _sessF=opts.noSession?null:await _captureDownload(()=>saveJSON(),'session JSON');
+    add(_sessF);
     add(await _captureDownload(()=>exportCSV(),'panel metadata CSV'));
     add(await _captureDownload(()=>exportReproLog(),'reproducibility log'));
     add(await _captureDownload(()=>exportR(),'R script'));
@@ -23038,7 +23103,8 @@ async function exportSubmissionPackage(){
           <p style="color:var(--muted)">${esc(_skipAdvice(skipped))} The same list is recorded in the package's README.txt.</p>
         </div>`);
     } else {
-      toast(`Submission package ready — ${files.length} files zipped`,'ok');
+      const mb=b=>(b/1048576).toFixed(b<1048576*10?1:0), zb=zip.byteLength||zip.length||0, sb=_sessF&&_sessF.data?_sessF.data.length:0;
+      toast(`Submission package ready — ${files.length} files zipped, ${mb(zb)} MB${opts.noSession?' (without the session file)':sb>5*1048576?` — ${mb(sb)} MB of it is the session file, which holds every picture so the figure reloads; ⌘K “Submission package without the session” leaves it out`:''}`,'ok');
     }
   }catch(e){ toast('Package failed: '+(e&&e.message||e),'err'); }
 }
@@ -23170,7 +23236,7 @@ Notes
 -----
 - Raster figures are rendered at the true target-DPI pixel count (supersampled).
 - TIFF is ${gc('export-tiff-lzw')?'LZW-compressed (lossless, horizontal differencing)':'uncompressed'} 8-bit RGB with the DPI tag set; PDF here is lossless (Flate).
-- session JSON embeds the images, so it reloads the whole figure in FigureLab.
+${(()=>{ const f=files.find(x=>/-session\.json$/i.test(x.name)); return f?`- session JSON (${(f.data.length/1048576).toFixed(1)} MB) embeds the images, so it reloads the whole figure in FigureLab; FigureLab's ⌘K “Submission package without the session” makes the ZIP without it.`:'- no session file: this package was made without it (⌘K “Submission package without the session”); save the session separately to reopen the figure.'; })()}
 - The R / Python scripts and metadata CSV document how each panel was processed
   — paste the key values into your methods section for reproducibility.
 - Everything was produced locally in your browser; no data was uploaded.`;
@@ -23272,6 +23338,10 @@ function _pptxFill(c){ const q=_pptxColor(c);
 // The typeface a CSS font family list names first, or Arial for a generic family.
 function _pptxTypeface(fam){
   const f=String(fam||'').split(',').map(s=>s.trim().replace(/^["']|["']$/g,'')).find(s=>s&&!/^(system-ui|-apple-system|BlinkMacSystemFont|sans-serif|serif|monospace|ui-sans-serif|ui-serif)$/i.test(s));
+  // The menu's Helvetica is drawn on screen as 'Helvetica Neue' (Arial after it), but the
+  // PowerPoint names one typeface and Windows has no Helvetica Neue: it substituted, while the
+  // check said Helvetica ✓ (freeform6-15). Helvetica is the face chosen; PowerPoint maps it.
+  if(f==='Helvetica Neue'&&/arial/i.test(String(fam))) return 'Helvetica';
   return f||'Arial';
 }
 const _pptxX=_xmlEsc;   // every PowerPoint part is XML: the one sanitiser
@@ -29512,6 +29582,8 @@ function _geoApply(key, raw){
     else if(key==='y') T.items.forEach(it=>it.move(0, px-b.y));
   }
   _ffArranged(); _geoSync(true);
+  if(T.kind==='el'){ const o=_ffPastEdge().find(q=>q.el===T.el);
+    if(o) toast(`${o.name} now runs ${o.by} px past the canvas’s ${o.side} edge and is cut there in every export — make the canvas ${o.side==='bottom'||o.side==='top'?'taller':'wider'} (Arrange › Canvas size) or move it`,'warn'); }
 }
 // Ctrl/⌘+A: every object and every annotation that can be moved.
 function _ffSelectAll(){

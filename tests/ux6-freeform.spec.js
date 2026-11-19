@@ -327,3 +327,97 @@ test('freeform6-05: trying to connect two drawn boxes says that marks cannot be 
   expect(await page.evaluate(() => document.getElementById('toast').textContent)).toMatch(/cannot be connected/);
   expect(errors).toEqual([]);
 });
+
+// ── freeform5-03 recheck ───────────────────────────────────────────────────────────
+test('freeform5-03: an object typed past the canvas bottom is said, and the check has a row with a fix', async ({ page }) => {
+  const errors = await loadApp(page);
+  await page.evaluate(HELPERS);
+  await seedFreeform(page, [{ type: 'image', x: 20, y: 600, w: 300, h: 150, label: 'F' }]);
+  const r = await page.evaluate(() => {
+    sv('fm-canvas-h', '800'); render();
+    selectedElems.clear(); selectedElems.add(0); updateElemPropsBar(); _geoSync(true);
+    _geoApply('h', '400');
+    const toastText = document.getElementById('toast').textContent;
+    checkCompliance();
+    const row = __rows().find(x => x.label === 'Objects past the canvas');
+    [...document.querySelectorAll('#info-modal-bg .compliance-row button')].find(b => /Enlarge the canvas/.test(b.textContent)).click();
+    __close();
+    return { toastText, row, h: gv('fm-canvas-h'), after: __row('Objects past the canvas') };
+  });
+  expect(r.toastText).toMatch(/F now runs 200 px past the canvas’s bottom edge/);
+  expect(r.row.icon).toBe('✗');
+  expect(r.row.text).toMatch(/F runs 200 px past the canvas’s bottom edge/);
+  expect(+r.h).toBe(1008);
+  expect(r.after).toBeNull();
+  expect(errors).toEqual([]);
+});
+
+// ── freeform5-02 / freeform3-15 recheck (and ISSUES "a freeform gene map's labels overprint") ──
+test('freeform5-02: a gene map whose labels overprint at a narrow printed width is told the height it needs, and given it', async ({ page }) => {
+  const errors = await loadApp(page);
+  await page.evaluate(HELPERS);
+  await seedFreeform(page, [{ type: 'image', x: 20, y: 20, w: 400, h: 300, label: 'A' }]);
+  const r = await page.evaluate(() => {
+    const feats = [['vpsU', 2, 700], ['vpsA', 720, 1900], ['vpsB', 1920, 3100], ['VC0919 protein', 3120, 3600], ['vpsD', 3620, 4900], ['vpsE', 4920, 6400],
+      ['VC0922 protein', 6420, 6900], ['vpsF', 6920, 8000], ['vpsG', 8020, 9100], ['vpsH', 9120, 10300], ['vpsI', 10320, 11500], ['VpsR binding region', 11520, 11900]]
+      .map(([name, start, end]) => ({ name, type: 'cds', start, end, strand: 1 }));
+    const map = _defaultGenemap(); map.length = 12000; map.features = feats; map.style.showLabels = true; map.style.showRuler = true;
+    addFreeformElement({ type: 'genemap', x: 20, y: 400, w: 446, h: 160, map, label: 'vps map', letter: 'F' });
+    sv('fm-canvas-w', '958'); sv('fm-canvas-h', '798'); sv('export-width-mm', '89'); render();
+    const row = __row('Text over text'), gm = freeformElements[1];
+    checkCompliance();
+    const btn = [...document.querySelectorAll('#info-modal-bg .compliance-row button')].find(b => /Make the map taller/.test(b.textContent));
+    if (btn) btn.click(); __close(); render();
+    return { row, h: gm.h, canvasH: +gv('fm-canvas-h'), after: __row('Text over text'), past: __row('Objects past the canvas') };
+  });
+  expect(r.row.text).toMatch(/needs H \d+ px \(now 160\)/);
+  expect(r.row.fixes).toContain('Make the map taller');
+  expect(r.h).toBeGreaterThan(160);
+  expect(r.canvasH).toBeGreaterThanOrEqual(400 + r.h);
+  expect(r.after).toBeNull();                              // nothing overprints any more
+  expect(r.past).toBeNull();                               // and nothing runs off the canvas
+  expect(errors).toEqual([]);
+});
+
+// ── freeform6-15, 6-16, 6-18 (polish) ─────────────────────────────────────────────
+test('freeform6-15: Helvetica is written as Helvetica in the PowerPoint', async ({ page }) => {
+  const errors = await loadApp(page);
+  const r = await page.evaluate(() => { sv('label-font', "'Helvetica Neue',Arial,sans-serif");
+    return [_pptxTypeface(gv('label-font')), _pptxTypeface('Arial,Helvetica,sans-serif'), _pptxTypeface("'Helvetica Neue'")]; });
+  expect(r).toEqual(['Helvetica', 'Arial', 'Helvetica Neue']);   // was "Helvetica Neue" for the menu's Helvetica
+  expect(errors).toEqual([]);
+});
+
+test('freeform6-16: a graphical abstract is not asked for panel letters', async ({ page }) => {
+  const errors = await loadApp(page);
+  await page.evaluate(HELPERS);
+  await seedFreeform(page, [{ type: 'image', x: 20, y: 20, w: 400, h: 300 }]);
+  const r = await page.evaluate(() => { applyDeliverable('graphicalAbstract'); __close(); render(); return __row('Panel labels'); });
+  expect(r.icon).not.toBe('✗');
+  expect(r.text).toMatch(/Does not apply — a graphical abstract canvas \(1328×531\)/);
+  expect(errors).toEqual([]);
+});
+
+test('freeform6-18: the package says how much of it is the session, and can be made without it', async ({ page }) => {
+  const errors = await loadApp(page);
+  await seedFreeform(page, [{ type: 'image', x: 20, y: 20, w: 400, h: 300, label: 'A', iw: 2400, ih: 1800 }]);
+  const r = await page.evaluate(async () => {
+    const unzipNames = async (bytes) => { const dv = new DataView(bytes.buffer), out = {}; let p = 0;
+      while (p + 30 <= bytes.length && dv.getUint32(p, true) === 0x04034b50) { const method = dv.getUint16(p + 8, true), cs = dv.getUint32(p + 18, true), nl = dv.getUint16(p + 26, true), el = dv.getUint16(p + 28, true);
+        const name = new TextDecoder().decode(bytes.subarray(p + 30, p + 30 + nl)), at = p + 30 + nl + el, raw = bytes.subarray(at, at + cs);
+        out[name] = method === 8 ? new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer()) : raw; p = at + cs; }
+      return out; };
+    const run = async (o) => { const rd = window.dl; let url = null; window.dl = (u) => { url = u; };
+      try { await exportSubmissionPackage(o); } finally { window.dl = rd; }
+      const z = await unzipNames(new Uint8Array(await (await fetch(url)).arrayBuffer()));
+      return { toast: document.getElementById('toast').textContent, names: Object.keys(z), readme: new TextDecoder().decode(z['README.txt']) }; };
+    return { full: await run(), small: await run({ noSession: true }) };
+  });
+  expect(r.full.toast).toMatch(/files zipped, [\d.]+ MB/);
+  expect(r.full.names.some(n => /-session\.json$/.test(n))).toBe(true);
+  expect(r.full.readme).toMatch(/session JSON \([\d.]+ MB\)/);
+  expect(r.small.names.some(n => /-session\.json$/.test(n))).toBe(false);
+  expect(r.small.toast).toMatch(/without the session file/);
+  expect(r.small.readme).toMatch(/no session file/);
+  expect(errors).toEqual([]);
+});

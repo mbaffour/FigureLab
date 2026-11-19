@@ -284,7 +284,7 @@ test('layered SVG in freeform: each image object is a layer, stacking kept, and 
   expect(errors).toEqual([]);
 });
 
-test('freeform with a magnified inset: the objects are flattened together, the inset painted, and the file says so', async ({ page }) => {
+test('freeform with a magnified inset: the object it is on is flattened with the inset painted, the others stay layers, and the file says so', async ({ page }) => {
   const errors = await loadApp(page);
   await seedFreeform(page, [
     { type: 'image', x: 40, y: 40, w: 200, h: 150, iw: 200, ih: 150, fill: '#2a6f3a', label: 'A' },
@@ -304,9 +304,11 @@ test('freeform with a magnified inset: the objects are flattened together, the i
     return { desc: doc.querySelector('desc').textContent, diff: __diff(await __raster(svg, P.width, P.height), P),
       panels: [...doc.documentElement.children].filter(g => g.id.startsWith('panel-')).length };
   });
-  // Separate layers would lose the magnified copy, which is painted from the pixels under it.
-  expect(r.panels).toBe(0);
-  expect(r.desc).toMatch(/flattened into one picture instead: A \(a magnified inset copies its pixels\); B/);
+  // Separate layers would lose the magnified copy, which is painted from the pixels under it:
+  // the picture it is on (A) is flattened with it; B, which it does not touch, stays a layer
+  // (every picture used to be flattened — freeform6-03).
+  expect(r.panels).toBe(1);
+  expect(r.desc).toMatch(/flattened into one picture instead: A \(a magnified inset copies its pixels\)\./);
   expect(r.diff.mad).toBeLessThan(1.5);
   expect(errors).toEqual([]);
 });
