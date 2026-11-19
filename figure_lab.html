@@ -3590,7 +3590,7 @@ async function decodeTIFF(input, page){
       const rps=tag(T,278,height), offs=tagArr(T,273,[]), counts=tagArr(T,279,[]);
       for(let s=0;s<offs.length;s++) await blit(bytes.subarray(offs[s],offs[s]+counts[s]), 0, s*rps);
     }
-    return { width, height, rgba: out, pages: pageOffsets.length, note: note.concat('JPEG-compressed').join('; '), umPerPx:_cal.umPerPx, calibSource:_cal.calibSource,
+    return { width, height, rgba: out, pages: pageOffsets.length, note: note.concat('JPEG-compressed').join('; '), umPerPx:_cal.umPerPx, calibSource:_cal.calibSource, calibUnread:_cal.calibUnread,
              deltaT:_cal.deltaT, acqTime:_cal.acqTime, timeSource:_cal.timeSource };
   }
 
@@ -3681,7 +3681,7 @@ async function decodeTIFF(input, page){
       rgba[base]=r; rgba[base+1]=g; rgba[base+2]=b; rgba[base+3]=a;
     }
   }
-  return { width, height, rgba, pages: pageOffsets.length, note: note.join('; '), umPerPx:_cal.umPerPx, calibSource:_cal.calibSource,
+  return { width, height, rgba, pages: pageOffsets.length, note: note.join('; '), umPerPx:_cal.umPerPx, calibSource:_cal.calibSource, calibUnread:_cal.calibUnread,
            cmyk: photometric===5 && spp>=4,
            deltaT:_cal.deltaT, acqTime:_cal.acqTime, timeSource:_cal.timeSource,
            chan:_cal.chan||null, bits:(sampleFormat===3?32:bitsPerSample),
@@ -3727,7 +3727,11 @@ async function decodeTIFF(input, page){
 // skipped (it's almost always print DPI, not a microscopy scale).
 function _tiffCalibration(T, le, page, T0){
   page=page|0; T0=T0||T;
-  const ascii=(t,src)=>{ src=src||T; if(!src[t]) return ''; try{ return new TextDecoder('utf-8').decode(Uint8Array.from(src[t].values)); }catch(e){ let s=''; for(const c of src[t].values){ if(c) s+=String.fromCharCode(c); } return s; } };
+  // UTF-8 first; a description with bytes that are not UTF-8 (a lone 0xB5 µ, as Latin-1
+  // writers save it) is read as Latin-1 instead of turning the µ into U+FFFD, which no
+  // unit matched. The decoder is not fatal by default, so its catch never ran.
+  const ascii=(t,src)=>{ src=src||T; if(!src[t]) return ''; const b=Uint8Array.from(src[t].values);
+    try{ return new TextDecoder('utf-8',{fatal:true}).decode(b).replace(/\0+$/,''); }catch(e){ let s=''; for(const c of b){ if(c) s+=String.fromCharCode(c); } return s; } };
   // OME-TIFF and ImageJ write their description into PAGE 0 only. Reading it from
   // the current page meant frames 2..N of a real Bio-Formats stack found no
   // PhysicalSizeX, fell through to the resolution tags, and — when those carry no
@@ -3740,19 +3744,34 @@ function _tiffCalibration(T, le, page, T0){
   const resUnit=T[296]?T[296].values[0]:2;
   const U={m:1e6,meter:1e6,metre:1e6,cm:1e4,centimeter:1e4,centimetre:1e4,mm:1e3,millimeter:1e3,millimetre:1e3,
            um:1,micron:1,microns:1,micrometer:1,micrometre:1,nm:1e-3,nanometer:1e-3,nanometre:1e-3,pm:1e-6};
-  const toUm=(v,u)=>{ if(!(v>0)) return 0; u=(u||'').toLowerCase().trim().replace(/[µμ]/g,'u');
+  // ImageJ and Fiji save their description the way java.util.Properties does, so a µm
+  // unit arrives as the six characters \u00B5m (or \u00b5m): decoded here, with the
+  // micro sign, the Greek mu and a plain u all read as micro. The escaped form was not
+  // read at all, so a Fiji TIFF in µm came in uncalibrated, and a same-size ⇄ Replace kept
+  // the old file's µm/px for it — a bar 22 % wrong (fluor6-01). Å is 1e-4 µm.
+  const unesc=u=>String(u||'').replace(/\\u([0-9a-fA-F]{4})/g,(_,h)=>String.fromCharCode(parseInt(h,16)));
+  const toUm=(v,u)=>{ if(!(v>0)) return 0; u=unesc(u).replace(/\0/g,'').trim();
+    if(/^(\u00c5|\u212b|angstrom|ångström|a)$/i.test(u)) return v*1e-4;
+    u=u.toLowerCase().replace(/[µμ]/g,'u');
     if(U[u]!=null) return v*U[u]; if(u==='u'||u.startsWith('um')||u.startsWith('mic')) return v; return 0; };
-  let umPerPx=0, src='';
+  let umPerPx=0, src='', unread='';
   let m=desc.match(/PhysicalSizeX\s*=\s*"([\d.eE+-]+)"/);                    // OME-TIFF
-  if(m){ const um=desc.match(/PhysicalSizeXUnit\s*=\s*"([^"]+)"/); const v=toUm(parseFloat(m[1]), um?um[1]:'um'); if(v){ umPerPx=v; src='OME-TIFF'; } }
+  if(m){ const um=desc.match(/PhysicalSizeXUnit\s*=\s*"([^"]+)"/); const v=toUm(parseFloat(m[1]), um?um[1]:'um'); if(v){ umPerPx=v; src='OME-TIFF'; }
+    else unread=`OME-TIFF PhysicalSizeX ${m[1]}${um?' '+unesc(um[1]):''}`; }
   if(!umPerPx && /ImageJ=/.test(desc) && xres>0){                            // ImageJ
-    const um=desc.match(/unit=([^\n\r]*)/); const v=toUm(1/xres, um?um[1]:'um'); if(v){ umPerPx=v; src='ImageJ'; } }
+    // unit= at the start of a line, so yunit= / zunit= are not read for it
+    const um=desc.match(/(?:^|[\n\r])unit=([^\n\r]*)/); const v=toUm(1/xres, um?um[1]:'um'); if(v){ umPerPx=v; src='ImageJ'; }
+    // A unit the description names but that is not a length FigureLab knows (not "pixel",
+    // which ImageJ writes for an uncalibrated image): the file says it is calibrated, so
+    // a replace must not keep another file's µm/px for it.
+    else if(um&&!/^\s*(pixels?|px|)\s*$/i.test(unesc(um[1]))) unread=`ImageJ unit “${unesc(um[1]).trim()}”`; }
   if(!umPerPx && T[34412] && T[34412].values && T[34412].values.length>=20){ // Zeiss LSM VoxelSizeX (metres)
     const b=Uint8Array.from(T[34412].values.slice(12,20)); const vx=new DataView(b.buffer).getFloat64(0, le);
     if(vx>0){ umPerPx=vx*1e6; src='ZeissLSM'; } }
   if(!umPerPx && xres>0 && resUnit===3){ umPerPx=1e4/xres; src='Resolution'; } // cm resolution
-  if(!(umPerPx>1e-4 && umPerPx<1e4)){ umPerPx=0; src=''; }                    // sanity: microscopy range
-  return { umPerPx, calibSource:src, chan:_omeChannel(desc, page), ..._tiffTime(T, T0, page, ascii) };
+  if(umPerPx&&!(umPerPx>1e-4 && umPerPx<1e4)){ if(src!=='Resolution') unread=`${src} pixel size ${(+umPerPx).toPrecision(3)} µm/px (outside the microscopy range)`; umPerPx=0; src=''; } // sanity: microscopy range
+  if(umPerPx>0) unread='';
+  return { umPerPx, calibSource:src, calibUnread:unread, chan:_omeChannel(desc, page), ..._tiffTime(T, T0, page, ascii) };
 }
 // The channel an OME-TIFF plane belongs to, from <Pixels DimensionOrder SizeZ SizeC SizeT>
 // and the <Channel Name Color> list: {name, lut} or null. Planes run in IFD order by the
@@ -3991,11 +4010,11 @@ async function _loadTIFFFile(f, fail){
     // are a PNG data URL, but that is an internal copy, not the source. A page of a
     // multi-page file records which page, and of how many (_sourceName).
     const toImg=_tiffResToImg;
-    const calibOf=(res,p)=>({umPerPx:res.umPerPx||0, source:res.calibSource||'', chan:res.chan||null, bits:res.bits||0,
+    const calibOf=(res,p)=>({umPerPx:res.umPerPx||0, source:res.calibSource||'', unread:res.calibUnread||'', chan:res.chan||null, bits:res.bits||0,
                          deltaT:(res.deltaT==null?null:res.deltaT), acqTime:(res.acqTime==null?null:res.acqTime), timeSource:res.timeSource||'',
                          page:p, pages:p?total:undefined,
                          importNotes:res.cmyk?['converted from CMYK to RGB for display (approximate, uncalibrated conversion)']:[]});
-    const calNote=r=> r.umPerPx>0 ? ` · scale auto-calibrated ${(+r.umPerPx).toPrecision(4)} µm/px (${r.calibSource})` : '';
+    const calNote=r=> r.umPerPx>0 ? ` · scale auto-calibrated ${(+r.umPerPx).toPrecision(4)} µm/px (${r.calibSource})` : r.calibUnread ? ` · its pixel size could not be read (${r.calibUnread}) — set the µm/px in ⚙` : '';
     if(pages>1){
       for(let p=0;p<pages;p++){
         const res = p===0 ? first : await decodeTIFF(buf,p);
@@ -4339,6 +4358,7 @@ function _commitImage(img,src,name,svgSource,calib,raw){
   const cat=(calib&&calib.acqTime!=null)?calib.acqTime:null; // absolute epoch ms
   const cts=(calib&&calib.timeSource)||'';
   const cpg=(calib&&calib.page>0)?{srcPage:calib.page, srcPages:calib.pages||undefined}:{};
+  if(calib&&calib.unread&&!cu) cpg._metaCalibUnread=calib.unread;   // a pixel size the file has but could not be read
   // An OME-TIFF names its channels and gives each a colour: the panel takes both, so a
   // 3-channel file opens as DAPI / GFP-LC3 / CellMask in their own colours instead of
   // three grey pages all called whatever the filename happens to contain.
@@ -4459,7 +4479,7 @@ function _decodeImageFile(f, page){
       const res=p===1?first:await decodeTIFF(buf,p-1);
       const it=await _tiffResToImg(res,f.name); if(!it) return null;
       return {img:it.img, src:it.src, name:f.name, svgSource:null, raw:res.raw||null, page:p, pages:total, pageMissing:page>total?page:0,
-        calib:{umPerPx:res.umPerPx||0, source:res.calibSource||'', chan:res.chan||null, bits:res.bits||0, deltaT:res.deltaT==null?null:res.deltaT,
+        calib:{umPerPx:res.umPerPx||0, source:res.calibSource||'', unread:res.calibUnread||'', chan:res.chan||null, bits:res.bits||0, deltaT:res.deltaT==null?null:res.deltaT,
           acqTime:res.acqTime==null?null:res.acqTime, timeSource:res.timeSource||'',
           page:total>1?p:0, pages:total>1?total:undefined,
           importNotes:res.cmyk?['converted from CMYK to RGB for display (approximate, uncalibrated conversion)']:[]}};
@@ -4496,7 +4516,7 @@ function _replacePlan(im, d){
   // toast says "… kept, but <what was not>" and then lists the rest — it used to read
   // "crop and label kept, but; caption note kept…" with nothing after "but".
   const note=(t,kind)=>{ notes.push(t); items.push({t, kind:kind||'info'}); };
-  let um=im.umPerPx||0, warn=false, dropped=null, keepHow=null;
+  let um=im.umPerPx||0, warn=false, dropped=null, keepHow=null, carried=null;
   // Where the old pixel size came from decides whether it can describe the new file. A
   // size measured on the old picture (its burned-in bar, two clicked points) is a fact
   // about that picture only: a TEM taken at twice the magnification has the same 2048 ×
@@ -4513,6 +4533,12 @@ function _replacePlan(im, d){
   if(c.umPerPx>0){
     if(Math.abs(um-c.umPerPx)>1e-9) note(`calibration ${(+c.umPerPx).toPrecision(4)} µm/px from the new file’s ${c.source||'metadata'}`);
     um=c.umPerPx;
+  } else if(um>0 && c.unread){
+    // The new file says it is calibrated, in a form FigureLab could not read: the old
+    // µm/px is not kept for it, whatever its size (fluor6-01).
+    note(`calibration cleared: the new file carries a pixel size FigureLab could not read (${c.unread}), so ${fmt(um)} from the old file is not kept — set it in ⚙ (µm/px) from the acquisition settings`,'warn');
+    dropped={um, how:cs.how||'', kind:cs.kind, why:'unread', unread:c.unread, newBarPx:(newBar()||{}).px||0};
+    um=0; warn=true;
   } else if(um>0 && !(ow===nw&&oh===nh)){
     note(`calibration cleared: the new file is ${nw}×${nh} px and the old one ${ow}×${oh}, so ${(+um).toPrecision(4)} µm/px may be wrong — calibrate it again`,'warn');
     dropped={um, how:cs.how||'', kind:cs.kind, why:'size', newBarPx:(newBar()||{}).px||0};
@@ -4531,7 +4557,14 @@ function _replacePlan(im, d){
       um=0; warn=true;
     } else {
       const how=cs.how||'set by hand';
-      note(`calibration ${fmt(um)} kept (${how}) — the new file has the same pixel dimensions and no pixel size of its own; if it was taken at another magnification, set it again in ⚙`,'kept');
+      // A size copied from another panel or read from the old file's metadata is a fact
+      // about another file: kept (the same camera gives the same size), but flagged in the
+      // compliance check and on the panel's row until it is confirmed or set again — a
+      // toast alone was missed, and a plate photo taken closer shipped a bar 30 % wrong
+      // under "All calibrated ✓" (phage6-06). An objective preset or a typed value
+      // describes the set-up, not a file, and is kept as before.
+      if(cs.kind==='copy'||cs.kind==='metadata'){ carried={um, how, kind:cs.kind}; warn=true; }
+      note(`calibration ${fmt(um)} kept (${how}) — the new file has the same pixel dimensions and no pixel size of its own; if it was taken at another magnification, set it again in ⚙${carried?' (✓ Check journal compliance flags it until you confirm it)':''}`,'kept');
       // The old file's metadata no longer describes the panel's file: say where the value
       // came from, or Methods calls it "set by hand" once the new file's (empty) metadata
       // is read in.
@@ -4577,7 +4610,7 @@ function _replacePlan(im, d){
   if(cn&&cn!=='Merge'&&!_capNoteAuto(im)) note(`caption note kept: “${short(cn)}” — edit it in ${ff?'the Props bar › Caption note':'⚙'} if it no longer fits`,'kept');
   const mn=String(im.metaNote||'').trim();
   if(mn&&!ff) note(`metadata note kept: “${short(mn)}” — edit it in ⚙ › Metadata note if it was about the old file`,'kept');
-  return {um, notes, items, warn, dims:`${nw}×${nh}`, nl, dropped, keepHow};
+  return {um, notes, items, warn, dims:`${nw}×${nh}`, nl, dropped, keepHow, carried};
 }
 // "… kept, but <what was not kept>. Also: <what was kept>" — one sentence per toast.
 function _replaceTail(plan, keptAll, keptSome, extra){
@@ -4607,11 +4640,14 @@ function _replaceInto(im, d){
   else if(kept&&kept.ok){ const t=`display range ${kept.now} (native values) kept`; plan.notes.unshift(t); plan.items.unshift({t, kind:'kept'}); }
   if(c.page>0){ im.srcPage=c.page; im.srcPages=c.pages||undefined; } else { delete im.srcPage; delete im.srcPages; }
   im._metaUmPerPx=c.umPerPx>0?c.umPerPx:0; im._metaCalibSource=c.source||'';
+  if(c.unread) im._metaCalibUnread=c.unread; else delete im._metaCalibUnread;
   im._metaDeltaT=c.deltaT!=null?c.deltaT:null; im._metaAcqTime=c.acqTime!=null?c.acqTime:null; im._metaTimeSource=c.timeSource||'';
   im.umPerPx=plan.um;
   if(plan.dropped) im._calibDropped={...plan.dropped, from:was, to:_sourceName(im)||d.name, at:new Date().toISOString()};
   else if(plan.um>0) delete im._calibDropped;
   if(plan.keepHow) im._calibHow=plan.keepHow;
+  if(plan.carried) im._calibKept={...plan.carried, from:was, to:_sourceName(im)||d.name, at:new Date().toISOString()};
+  else delete im._calibKept;
   // A projection's record names the panels it was computed from; this file is not that.
   im._projection=undefined; im._importCrop=undefined; im._sbSkip=undefined;
   // Where the old picture's burned-in bar or ruler sat says nothing about the new one.
@@ -6394,6 +6430,7 @@ function _syncSbBadges(){
     let h='';
     if(im&&im.sbOn&&!(im.umPerPx>0)) h=`<button type="button" class="f-calib-warn" data-calib="${idx}" style="font-size:9px;color:var(--warn);flex-shrink:0;background:none;border:1px solid var(--warn);border-radius:3px;padding:0 4px;cursor:pointer" title="This panel's scale bar is switched on but nothing can be drawn until you set µm/px. Click to calibrate — or switch the bar off with ✕ if this image has no scale (a blot, a chart, a photo).">⚠ calibrate</button><button type="button" class="f-sb-offbtn" data-sboff="${idx}" style="font-size:9px;color:var(--muted);background:none;border:1px solid var(--border);border-radius:3px;padding:0 3px;margin-left:2px;cursor:pointer" title="No scale bar on this panel">✕ bar</button>`;
     else if(im&&im._sbSkip) h=`<span style="font-size:9px;color:var(--danger);flex-shrink:0" title="${esc('Scale bar switched on but NOT drawn: '+im._sbSkip)}">⚠ no bar</span>`;
+    else if(_ckCalibKept(im)) h=`<button type="button" class="f-calib-kept" data-calib="${idx}" style="font-size:9px;color:var(--warn);flex-shrink:0;background:none;border:1px solid var(--warn);border-radius:3px;padding:0 4px;cursor:pointer" title="${esc(_calibKeptText(im, 'This panel')+'. Click to calibrate it again; or confirm it in Check › ✓ Check journal compliance (Scale-bar calibration).')}">⚠ µm/px kept</button>`;
     if(el._h!==h){ el.innerHTML=h; el._h=h; }
   });
 }
@@ -8447,7 +8484,7 @@ function splitChannelRow(srcIdx, again){
   // looking like one. Tone, caption and letter stay each part's own.
   const FRAME=['cropT','cropL','cropB','cropR','cropAngle','cropShape','rotate','flipH','flipV',
     'sbOn','sbDX','sbDY','cbar','cbarDX','cbarDY','metaNote',
-    '_metaUmPerPx','_metaCalibSource','_metaDeltaT','_metaAcqTime','_metaTimeSource','_calibHow','_calibCopy','_calibDropped'];
+    '_metaUmPerPx','_metaCalibSource','_metaDeltaT','_metaAcqTime','_metaTimeSource','_calibHow','_calibCopy','_calibDropped','_calibKept'];
   // Each part is its channel's file again: its own name, its native samples (so its
   // levels, intensity bar and measurements stay in camera counts) and its channel name.
   // Parts used to be new 8-bit images called "DAPI.png", "GFP.png", "RFP.png" — three
@@ -16196,6 +16233,11 @@ function _checkCompliance(asJ){
       if(sus.length) return {label:'Scale-bar calibration', ok:false, warn:true,
         note:`${esc(sus.map(im=>`${nmS(im)} (${im.name||'picture'})`).join(', '))} ${sus.length>1?'look':'looks'} like ${sus.length>1?'micrographs':'a micrograph'} — ${esc(_ckMicroWhy(sus[0]))} — with no calibration and no scale bar: calibrate ${sus.length>1?'them':'it'} and switch the bar on, or say a picture needs no scale (a photo of a plate, a gel)`,
         fix:{a:'calibrate',t:'Calibrate…'}, fix2:{a:'noscale',t:'No scale needed'}};
+      // A pixel size a replace carried over from another file, not yet confirmed (phage6-06).
+      const kept=_P.filter(_ckCalibKept);
+      if(kept.length) return {label:'Scale-bar calibration', ok:false, warn:true,
+        note:`calibration kept from another file — ${esc(kept.map(im=>_calibKeptText(im, nmS(im))).join('; '))}: confirm it if the new picture was taken with the same set-up, or calibrate it again`,
+        fix:{a:'confirmkept',t:'Same set-up — confirm'}, fix2:{a:'recalkept',t:'Calibrate…'}};
       return {label:'Scale-bar calibration', ok:true, warn:false, info:!anyOn, uncounted:!anyOn,
         note:anyOn?'All calibrated ✓':'Does not apply — no panel has a scale bar switched on, and none looks like a micrograph'};
     })(),
@@ -16359,6 +16401,24 @@ function _auditFix(action){
     const L=(layoutMode==='freeform'?freeformElements.filter(e=>e&&!e.hidden):_figurePanels()).filter(_ckCalibDropped);
     if(L.length){ pushUndo(); L.forEach(im=>{ im.noScale=true; im.sbOn=false; delete im._calibDropped; }); renderImgList(); scheduleRender(0);
       toast(`Marked as needing no scale: ${L.map(im=>_rtText(formatLabel(im.label))||'?').join(', ')} — no scale bar on ${L.length>1?'them':'it'}`,'ok'); }
+  }
+  else if(action==='confirmkept'){
+    const L=(layoutMode==='freeform'?freeformElements.filter(e=>e&&!e.hidden):_figurePanels()).filter(_ckCalibKept);
+    if(L.length){ pushUndo(); const at=new Date().toISOString(); L.forEach(im=>{ im._calibKept={...im._calibKept, ok:true, okAt:at}; });
+      logAction('confirmCalibration',{panels:L.map(im=>_rtText(formatLabel(im.label))||'?').join(', ')});
+      renderImgList(); scheduleRender(0);
+      toast(`Confirmed: ${L.map(im=>`${_rtText(formatLabel(im.label))||'?'} ${_fmtPxSize(im.umPerPx)}`).join(', ')} — the new picture${L.length>1?'s were':' was'} taken with the same set-up`,'ok'); }
+  }
+  else if(action==='recalkept'){
+    if(layoutMode==='freeform'){
+      const i=freeformElements.findIndex(e=>e&&!e.hidden&&_ckCalibKept(e));
+      if(i>=0){ if(m) m.remove(); selectedElems.clear(); selectedElems.add(i); if(typeof updateFreeformElemList==='function') updateFreeformElemList(); if(typeof updateElemPropsBar==='function') updateElemPropsBar(); scheduleRender(0);
+        toast(`${_rtText(formatLabel(freeformElements[i].label))||'This picture'} is selected — type its µm/px in the object bar above the canvas`,'ok'); return; }
+    } else {
+      const shown=new Set(_figurePanels());
+      const idx=images.findIndex(im=>im&&shown.has(im)&&_ckCalibKept(im));
+      if(idx>=0){ if(m) m.remove(); let b=null; try{ b=_findBurnedBar(images[idx].img); }catch(e){} if(b) autoDetectScaleBar(idx); else if(typeof openCalib==='function') openCalib(idx); return; }
+    }
   }
   else if(action==='recalreplaced'){
     // The first panel whose calibration a replace cleared: Auto-detect when the new
@@ -26585,7 +26645,7 @@ function _withRawSave(fn){ _rawSaveIds=new Map(); try{ return fn(); } finally{ _
 // Facts about the file's pixels. When a saved record is put back onto a file dropped
 // later, these are read off that file, never the record: a share link or a
 // settings-only save has no pixels to vouch for them.
-const _PANEL_FROM_FILE=['name','srcPage','srcPages','isVector','svgSource','_metaUmPerPx','_metaCalibSource',
+const _PANEL_FROM_FILE=['name','srcPage','srcPages','isVector','svgSource','_metaUmPerPx','_metaCalibSource','_metaCalibUnread',
   '_metaDeltaT','_metaAcqTime','_metaTimeSource','_importCrop','_projection'];
 // Which file — and which page of it — a record belongs to. A share link keeps these
 // while it drops every other fact about the file: without the page, a multi-page TIFF
@@ -28439,7 +28499,7 @@ function mergeTickedPanels(){
   pushUndo();
   const p=_freshPanel(base.img, base.src, base.name, 'tmp');
   for(const k of ['umPerPx','sbUm','sbUnit','sbOn','group',...FRAME,
-    '_metaUmPerPx','_metaCalibSource','_metaDeltaT','_metaAcqTime','_metaTimeSource'])
+    '_metaUmPerPx','_metaCalibSource','_metaDeltaT','_metaAcqTime','_metaTimeSource','_calibKept'])
     if(base[k]!==undefined) p[k]=base[k];
   p.lut=luts[0]; p.blackPt=base.blackPt||0; p.whitePt=base.whitePt??255;
   // Every channel keeps its file's native samples and channel name, so its levels stay
@@ -35489,7 +35549,7 @@ function _popOut(lost){
         // where its pixel size came from, its import notes and its replacements: the
         // Methods and PANEL_HISTORY of the popped-out figure read them from here
         ...(im._calibHow?{_calibHow:{...im._calibHow}}:{}), ...(im._calibCopy?{_calibCopy:{...im._calibCopy}}:{}),
-        ...(im._calibDropped?{_calibDropped:{...im._calibDropped}}:{}),
+        ...(im._calibDropped?{_calibDropped:{...im._calibDropped}}:{}), ...(im._calibKept?{_calibKept:{...im._calibKept}}:{}),
         ...(im._importNotes?{_importNotes:im._importNotes.slice()}:{}), ...(im._replaced?{_replaced:im._replaced.map(r=>({...r}))}:{}),
         captionNote:im.captionNote||'', metaNote:im.metaNote||''});
       // Its borders, as rectangles grouped with it.
@@ -39100,8 +39160,21 @@ function measureAndShowLineProfile(ctx,x0,y0,x1,y1){
 function _ckCalibDropped(im){ return !!(im&&im._calibDropped&&!(im.umPerPx>0)&&!im.noScale&&!im.sbBurnedIn); }
 function _calibDroppedText(im, L){
   const r=im._calibDropped||{};
-  const why=r.why==='size'?'the new file has other pixel dimensions':r.why==='bar'?'the new file’s burned-in bar has another length':'it was measured on the old picture';
+  const why=r.why==='size'?'the new file has other pixel dimensions':r.why==='bar'?'the new file’s burned-in bar has another length':r.why==='unread'?`the new file carries a pixel size FigureLab could not read (${r.unread||'unknown unit'})`:'it was measured on the old picture';
   return `${L}: ${_fmtPxSize(+r.um||0)}${r.how?` (${r.how})`:''} was set on ${r.from||'the old file'}, which ⇄ Replace image swapped for ${r.to||'another file'}; ${why}, so it was cleared — calibrate the new picture${r.newBarPx>0?` (it has a ${+(+r.newBarPx).toFixed(1)} px bar: 🔍 Auto-detect and say what length it shows)`:''}`;
+}
+// A µm/px ⇄ Replace image kept for a new file of the same pixel dimensions with no pixel
+// size of its own, when it came from another panel or from the old file's metadata —
+// until it is confirmed (✓ Check journal compliance) or the panel is calibrated again.
+function _ckCalibKept(im){
+  const k=im&&im._calibKept; if(!k||k.ok||!(im.umPerPx>0)||im.noScale||Math.abs(im.umPerPx-k.um)>1e-12) return false;
+  // calibrated again since (even to the same value): a newer record than the replace
+  const later=r=>r&&r.at&&r.at>k.at&&Math.abs((+r.um||0)-im.umPerPx)<1e-12;
+  return !(later(im._calibHow)||later(im._calibCopy));
+}
+function _calibKeptText(im, L){
+  const k=im._calibKept||{};
+  return `${L}: ${_fmtPxSize(+k.um||0)}${k.how?` (${k.how})`:''} was kept when ⇄ Replace image put ${k.to||'a new file'} in place of ${k.from||'the old one'}; the same pixel dimensions say nothing about the magnification`;
 }
 function _calibSourceOf(im){
   if(!im||!(im.umPerPx>0)) return {kind:'none', how:'', text:'uncalibrated'};
@@ -41224,6 +41297,7 @@ function readTIFFMetadata(idx){
     if(typeof logAction==='function') logAction('tiffMeta', { label: im.label, umPerPx: im._metaUmPerPx, source: im._metaCalibSource });
     return;
   }
+  if(im._metaCalibUnread){ toast(`Panel ${im.label}: the file carries a pixel size FigureLab could not read (${im._metaCalibUnread}) — type the µm/px in ⚙ from the acquisition settings, or use “🔬 Calibrate from image”.`, 'warn'); return; }
   toast(`No pixel-size metadata was found in Panel ${im.label}. Use “🔬 Calibrate from image” instead.`, 'warn');
 }
 
