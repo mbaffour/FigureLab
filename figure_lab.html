@@ -29953,9 +29953,10 @@ function _parseDelimited(text){
   // A plate laid out as the plate (an endpoint read, BioTek Gen5's "Results": a row ",1,2 …
   // 12" over rows A … H): no table to chart. It is found so the reading can say so — it
   // was drawn as a bar chart of the settings lines above it (charts6-02).
+  // (a grid that is the whole table, from its first line, is read as a table: a plate heatmap)
   let plateGrid=null;
   if(!instrument){ const ct=v=>String(v??'').trim();
-    for(let g=0;g<rows.length-3&&!plateGrid;g++){ const r=rows[g];
+    for(let g=1;g<rows.length-3&&!plateGrid;g++){ const r=rows[g];
       if(ct(r[0])!==''||ct(r[1])!=='1') continue;
       let n=1; while(ct(r[n+1])===String(n+1)) n++;
       if(n<6) continue;
@@ -31027,7 +31028,7 @@ function _chartDraw(el, emit){
   // Integrity: a non-zero bar baseline visually exaggerates differences — disclose it.
   if(stat.categories && stat.kind!=='box' && !yLog && axY.min!=null && axY.min!=='' && +axY.min>0)
     notes.push(`⚠ y-axis starts at ${axY.min}, not 0 — bar differences are visually exaggerated`);
-  if(stat.warn && stat.warn.dropped>0) notes.push(`${stat.warn.dropped} value${stat.warn.dropped>1?'s':''} at x ≤ 0 omitted (log X axis)`);
+  if(stat.warn && stat.warn.dropped>0) notes.push(`${stat.warn.dropped} value${stat.warn.dropped>1?'s':''} at x ≤0 omitted (log axis)`);
   // the floor written as the caption and the source data write it (it read 10¹ here and 10 there)
   if(floorN.means||floorN.values) notes.push(`○ ${_chartLogFloorWords(floorN)} drawn at the axis floor (${_fmtTick(ymin)}), open`);
   // An empty plot says why (a time column of text, no numeric values), on the figure.
@@ -31734,7 +31735,7 @@ function addChartElement(kind){
 // is. The chart cites the new file and is not "edited" — the round-5 tester pasted the new
 // file into the box, and the caption still named the old one, "edited in FigureLab" (charts5-11).
 // A text file's characters: UTF-8, else Windows-1252 — what Excel's plain "CSV" is in
-// western locales (é, µ, ñ). Read as UTF-8, every accent became "�" in the axis titles,
+// western locales (é, µ, ñ). Read as UTF-8, every accent became the replacement mark (U+FFFD) in the axis titles,
 // the names and the source data, with no word (newcomer6-02). → {text, enc}
 function _readTextFile(f){
   return f.arrayBuffer().then(buf=>{ const u8=new Uint8Array(buf);
