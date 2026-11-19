@@ -208,21 +208,29 @@ test('freeform6-03: one magnified inset flattens only the picture it is on in th
 });
 
 // ── freeform6-04 ───────────────────────────────────────────────────────────────────
-test('freeform6-04: the 16:9 slide exports its pictures at least 1920 px across, and a reloaded DPI is shown in its menu', async ({ page }) => {
+test('freeform6-04: the 16:9 slide exports its PowerPoint pictures at least as sharp as the slide, and a reloaded DPI is shown in its menu', async ({ page }) => {
   const errors = await loadApp(page);
   await seedFreeform(page, [{ type: 'image', x: 20, y: 20, w: 900, h: 500, label: 'A', iw: 3000, ih: 1600 }]);
-  const r = await page.evaluate(() => {
+  const r = await page.evaluate(async () => {
     applyDeliverable('slide169'); document.getElementById('info-modal-bg')?.remove(); render();
-    const pf = _physFacts(), c = renderExportCanvas(getExportDPI());
     const shown = s => { const e = document.getElementById(s); return e.selectedIndex >= 0 ? e.options[e.selectedIndex].textContent : ''; };
-    const out = { dpi: gv('export-dpi'), px: pf.px, exportW: c.width, menu: shown('export-dpi') };
+    const out = { menu: shown('export-dpi') };
+    // The PowerPoint's picture: its pixels across vs its share of the slide.
+    const rd = window.dl; let url = null; window.dl = (u, n) => { if (/\.pptx$/.test(n)) url = u; };
+    try { await exportPPTX(); } finally { window.dl = rd; }
+    const bytes = new Uint8Array(await (await fetch(url)).arrayBuffer()), dv = new DataView(bytes.buffer), z = {}; let q = 0;
+    while (q + 30 <= bytes.length && dv.getUint32(q, true) === 0x04034b50) { const m = dv.getUint16(q + 8, true), cs = dv.getUint32(q + 18, true), nl = dv.getUint16(q + 26, true), el = dv.getUint16(q + 28, true);
+      const name = new TextDecoder().decode(bytes.subarray(q + 30, q + 30 + nl)), at = q + 30 + nl + el, raw = bytes.subarray(at, at + cs);
+      z[name] = m === 8 ? new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer()) : raw; q = at + cs; }
+    out.media = Object.keys(z).filter(n => /ppt\/media\/.*\.png$/.test(n)).map(n => new DataView(z[n].buffer, z[n].byteOffset).getUint32(16));
     // a session saved with the old 96-dpi slide preset: its DPI is in the menu, not blank
     _applyFigControls({ exportDpi: '96', exportWidthMm: '338' });
     out.reload = { dpi: getExportDPI(), menu: shown('export-dpi'), mm: shown('export-width-mm') };
     return out;
   });
-  expect(r.exportW).toBeGreaterThanOrEqual(1920);          // was 1277 px for the 1920-px slide
   expect(r.menu).toMatch(/150/);
+  // the picture is 900 of the slide's 1920 px: at least 900 px across in the file (was ~600)
+  expect(Math.max(...r.media)).toBeGreaterThanOrEqual(900);
   expect(r.reload.dpi).toBe(96);
   expect(r.reload.menu).toMatch(/96/);                     // was blank
   expect(r.reload.mm).toMatch(/338/);
@@ -419,5 +427,77 @@ test('freeform6-18: the package says how much of it is the session, and can be m
   expect(r.small.names.some(n => /-session\.json$/.test(n))).toBe(false);
   expect(r.small.toast).toMatch(/without the session file/);
   expect(r.small.readme).toMatch(/no session file/);
+  expect(errors).toEqual([]);
+});
+
+// ── freeform6-21 ───────────────────────────────────────────────────────────────────
+test('freeform6-21: a freeform object\'s letter can go to another corner or above the picture, in every export', async ({ page }) => {
+  const errors = await loadApp(page);
+  await seedFreeform(page, [{ type: 'image', x: 100, y: 100, w: 300, h: 200, label: 'e', fill: '#ffffff' }]);
+  await page.evaluate(() => { selectedElems.clear(); selectedElems.add(0); updateElemPropsBar(); });
+  await page.selectOption('#ep-lpos', 'above');
+  await page.evaluate(HELPERS);
+  const r = await page.evaluate(async () => {
+    const el = freeformElements[0], L = _ffFurniture(el).label;
+    const out = { pos: el.letterPos, above: L.y + L.fs <= el.y, fill: L.fill };
+    // the layered SVG and the PDF write it there too (not clipped to the picture's layer)
+    sv('export-svg-mode', 'layered');
+    const svg = new TextDecoder().decode((await _captureDownload(() => exportSVG('f', 150, document.getElementById('fig-canvas')))).data);
+    const doc = new DOMParser().parseFromString(svg, 'image/svg+xml');
+    const t = [...doc.querySelectorAll('text')].find(e => e.textContent.trim() === formatLabel('e'));
+    out.svgY = t ? +t.getAttribute('y') : null; out.svgClip = t ? !!t.closest('[clip-path]') : null;
+    const pdf = await _captureDownload(() => _exportPDFWithText('t', 300, { lossless: true }));
+    const mb = __mediaBox(pdf.data), kp = mb[2] / canvasLogicalW;
+    const T = __pdfTexts(pdf.data).find(q => q.s === formatLabel('e'));
+    out.pdfY = T ? (mb[3] - T.y) / kp : null; out.top = el.y;
+    return out;
+  });
+  expect(r.svgY).not.toBeNull();
+  expect(r.svgY).toBeLessThan(r.top);
+  expect(r.svgClip).toBe(false);
+  expect(r.pdfY).not.toBeNull();
+  expect(r.pdfY).toBeLessThan(r.top);
+  expect(r.pos).toBe('above');
+  expect(r.above).toBe(true);                             // was always on the picture's top-left corner
+  await page.selectOption('#ep-lpos', 'br');
+  const r2 = await page.evaluate(() => { const el = freeformElements[0], L = _ffFurniture(el).label; return { x: L.x, y: L.y, fs: L.fs, ex: el.x + el.w, ey: el.y + el.h }; });
+  expect(r2.x).toBeGreaterThan(r2.ex - 60);
+  expect(r2.y + r2.fs).toBeGreaterThan(r2.ey - 12);
+  expect(errors).toEqual([]);
+});
+
+test('freeform6-01: a second, automatic inset does not clear the record of a bar the first one covers', async ({ page }) => {
+  const errors = await loadApp(page);
+  await page.evaluate(HELPERS);
+  await darkCalibrated(page);
+  await barOn(page);
+  const r = await page.evaluate(() => {
+    const W = canvasLogicalW, H = canvasLogicalH;
+    annotations.push({ type: 'inset', xf: 200 / W, yf: 140 / H, x2f: 320 / W, y2f: 220 / H, color: '#fff', width: 2, insetCorner: 'br' });
+    annotations.push({ type: 'inset', xf: 100 / W, yf: 300 / H, x2f: 160 / W, y2f: 340 / H, color: '#fff', width: 2, insetCorner: 'auto' });
+    render();
+    return { row: __row('Scale bar drawn'), cap: _captionText(), sb: !!_ffFurniture(freeformElements[0]).sb };
+  });
+  expect(r.sb).toBe(false);
+  expect(r.row.icon).toBe('✗');
+  expect(r.cap).not.toMatch(/Scale bar/);
+  expect(r.cap).toMatch(/Insets: the boxed regions enlarged/);
+  expect(errors).toEqual([]);
+});
+
+test('freeform6-01 (grid): the layered SVG leaves out a bar an inset covers, and keeps the other panel\'s', async ({ page }) => {
+  const errors = await loadApp(page);
+  await seedPanels(page, 2);
+  const r = await page.evaluate(async () => {
+    for (const im of images) { im.umPerPx = 0.1; im.sbOn = true; im.sbUm = 5; } sc('sb-text', true); render();
+    const pb = panelBounds[0], W = canvasLogicalW, H = canvasLogicalH;
+    annotations.push({ type: 'inset', xf: (pb.x + pb.w * 0.3) / W, yf: (pb.y + pb.h * 0.3) / H, x2f: (pb.x + pb.w * 0.45) / W, y2f: (pb.y + pb.h * 0.45) / H,
+      color: '#fff', width: 2, insetCorner: images[0]._sbCornerUsed });
+    render();
+    sv('export-svg-mode', 'layered');
+    const svg = new TextDecoder().decode((await _captureDownload(() => exportSVG('f', 150, document.getElementById('fig-canvas')))).data);
+    return { labels: (svg.match(/>5 µm</g) || []).length };
+  });
+  expect(r.labels).toBe(1);
   expect(errors).toEqual([]);
 });

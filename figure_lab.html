@@ -1002,7 +1002,7 @@ code{background:var(--bg);padding:1px 5px;border-radius:3px;font-size:10px;color
     <div class="divider"></div>
     </div><!-- /look-grid-only -->
     <div id="look-ff-note" style="display:none;font-size:10px;color:var(--muted);line-height:1.4;margin-bottom:6px">
-      In freeform, panel letters are the picture objects' labels (typed in the properties bar above the canvas): their size, colour, format and font are set above and under Typography. Position, background chips and panel tags are grid-only.</div>
+      In freeform, panel letters are the picture objects' labels (typed in the properties bar above the canvas): their size, colour, format and font are set above and under Typography. Each object's letter corner (or above it, off the picture) is Letter in the properties bar; background chips and panel tags are grid-only.</div>
     <div class="sec-lbl">Journal house style <span class="help-chip" tabindex="0" role="button" aria-label="About target journals" data-tip="Pick the journal the figure is for. FigureLab applies what that journal's own figure guide says where it is mechanical (printed width, font, type size, DPI, TIFF compression, file name) as one undo step, and ✓ Check journal compliance then checks the figure against that guide. Science, Cell and PNAS could only be read from secondary sources that disagree: they keep their size presets and their checks are marked unverified.">?</span></div>
     <div class="field"><label for="target-journal" title="The journal this figure is for. Saved with the figure; the compliance check and the Save dialog check against it.">Target journal</label>
       <select id="target-journal" onchange="_onTargetJournal(this.value)" style="width:150px" title="Choosing a journal applies its figure guide (width, font, type size, DPI, TIFF compression, file name) as one undo step. None checks against general guidance only.">
@@ -1489,6 +1489,7 @@ code{background:var(--bg);padding:1px 5px;border-radius:3px;font-size:10px;color
     <span class="ep-keep" style="color:var(--muted);font-size:10px">Props:</span>
     <span id="ep-empty" class="ep-keep" style="color:var(--muted);font-size:10px"></span>
     <label id="ep-label-wrap" style="display:flex;align-items:center;gap:3px">Label<input type="text" id="ep-label" style="width:70px;padding:2px 4px;background:var(--surf2);border:1px solid var(--border);border-radius:3px;color:var(--text);font-size:10px" oninput="updateElemProp('label',this.value)"></label>
+    <label id="ep-lpos-wrap" style="display:flex;align-items:center;gap:3px" title="Where this object's letter sits: a corner of the picture, or above it, off the picture">Letter<select id="ep-lpos" style="padding:1px 2px;font-size:10px" onchange="updateElemProp('letterPos',this.value==='tl'?undefined:this.value)"><option value="tl">↖</option><option value="tr">↗</option><option value="bl">↙</option><option value="br">↘</option><option value="above">above</option></select></label>
     <label style="display:flex;align-items:center;gap:3px">Opacity<input type="range" id="ep-opacity" min="0" max="1" step="0.05" value="1" style="width:60px" oninput="updateElemProp('opacity',+this.value);document.getElementById('ep-opacity-v').textContent=Math.round(this.value*100)+'%'"><code id="ep-opacity-v" style="width:32px">100%</code></label>
     <label style="display:flex;align-items:center;gap:3px">Color<input type="color" id="ep-color" value="#5b8dee" style="width:28px;height:22px;padding:0;border:none;cursor:pointer" oninput="updateElemProp('color',this.value)"></label>
     <div id="ep-text-props" style="display:none;align-items:center;gap:5px;flex-wrap:wrap;max-width:100%;min-width:0">
@@ -6684,7 +6685,7 @@ function _scaleBarsNotDrawn(){
   });
   else if(typeof freeformElements!=='undefined'){
     freeformElements.forEach(el=>{
-      if(el&&el._sbSkip) out.push({label:`object ${el.label||'(unlabelled)'}`, why:el._sbSkip, cover:!!el._sbCoverBy});
+      if(el&&el._sbSkip) out.push({label:el.label?`object ${el.label}`:`unlettered picture ${el.name?`“${el.name}”`:'(no file name)'}`, why:el._sbSkip, cover:!!el._sbCoverBy});
     });
   }
   return out;
@@ -28975,6 +28976,9 @@ function renderFreeform(canvas, ctx, S, opts){
 // they look. The canvas draws from this and the layered SVG and PowerPoint exports write
 // the same three as shapes and text, so they cannot disagree. Sets el._sbSkip as before.
 function _ffFurniture(el, o){
+  // An inset asking where the bar is (noInsets) leaves the object's own record alone: it
+  // cleared a covered bar's reason, and the check passed while no bar was drawn.
+  if(o&&o.noInsets&&!o._in){ const k=el._sbSkip, c=el._sbCoverBy; try{ return _ffFurniture(el, {noInsets:true, _in:true}); } finally{ el._sbSkip=k; el._sbCoverBy=c; } }
   const out={sb:null, sbText:null, label:null};
   el._sbSkip=null; if(!(o&&o.noInsets)) el._sbCoverBy=null;
   if(el.sbOn&&el.umPerPx>0){
@@ -29049,13 +29053,19 @@ function _ffFurniture(el, o){
     let fill=(_data&&!chip&&(gc('label-auto-color')||luma(lc)>160))?'#000000':lc;   // never white on a white chart
     // A clipped picture leaves its corner (where the letter sits) to the background: a
     // white letter there on a white canvas would vanish, so it takes the dark ink then.
-    if(!chip&&_ffClipped(el)&&el.cropShape!=='rounded'){ const bgL=luma(gv('bg-color')||'#ffffff'); if(Math.abs(luma(lc)-bgL)<90) fill=bgL>128?'#000000':'#ffffff'; }
-    out.label={kind:'panel', str, x:el.x+6, y:el.y+5, fs, font, fill, align:'left', baseline:'top', rot:0};
-    const R=_rtDrawRuns(str); if(R) out.label.runs=R;
+    // Its corner (el.letterPos, Props › Letter): top left as before, another corner, or above
+    // the object, off the picture — a letter's chip covered the first letter of an SVG
+    // schematic's own title in every export and could not be moved (freeform6-21).
+    const pos=el.letterPos||'tl', above=pos==='above';
+    if(!chip&&(above||(_ffClipped(el)&&el.cropShape!=='rounded'))){ const bgL=luma(gv('bg-color')||'#ffffff'); if(Math.abs(luma(lc)-bgL)<90) fill=bgL>128?'#000000':'#ffffff'; }
+    const R=_rtDrawRuns(str);
+    if(!_rulerMc) _rulerMc=document.createElement('canvas').getContext('2d');
+    _rulerMc.font=font; const tw=R?_rtLayout(_rulerMc,R,font).w:_rulerMc.measureText(str).width;
+    const lx=above?el.x+(chip?4:0):pos[1]==='r'?el.x+el.w-6-tw:el.x+6, ly=above?el.y-fs-(chip?6:4):pos[0]==='b'?el.y+el.h-5-fs:el.y+5;
+    out.label={kind:'panel', str, x:lx, y:ly, fs, font, fill, align:'left', baseline:'top', rot:0};
+    if(R) out.label.runs=R;
     if(chip){                                          // the dark chip the grid's letters wear
-      if(!_rulerMc) _rulerMc=document.createElement('canvas').getContext('2d');
-      _rulerMc.font=font; const tw=R?_rtLayout(_rulerMc,R,font).w:_rulerMc.measureText(str).width;
-      out.label.bg={x:el.x+2, y:el.y+3, w:tw+8, h:fs+6, r:3, fill:_ckChipFill(gc('label-auto-color'))};
+      out.label.bg={x:lx-4, y:ly-2, w:tw+8, h:fs+6, r:3, fill:_ckChipFill(gc('label-auto-color'))};
       if(gc('label-auto-color')) out.label.fill='#ffffff';
     }
   }
@@ -40116,6 +40126,7 @@ function updateElemPropsBar(){
   // Populate fields
   // A chart's or gene map's panel letter is its own field (its label is its name in the list).
   const lbl=document.getElementById('ep-label'); if(lbl) lbl.value=((isChart||isGenemap)?el.letter:el.label)||'';
+  { const lp=document.getElementById('ep-lpos'), lpw=document.getElementById('ep-lpos-wrap'); if(lpw) lpw.style.display=isText?'none':'flex'; if(lp) lp.value=el.letterPos||'tl'; }
   const op=document.getElementById('ep-opacity'); if(op){ op.value=el.opacity??1; document.getElementById('ep-opacity-v').textContent=Math.round((el.opacity??1)*100)+'%'; }
   const col=document.getElementById('ep-color'); if(col) col.value=el.color||(isText?'#111111':'#5b8dee');
   if(isText){
