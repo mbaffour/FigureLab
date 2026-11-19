@@ -310,3 +310,78 @@ test('fluor6-14: "(B) mNeonGreen (green)" and "(D) MAP2 (greyscale)"; fluor6-16:
   expect(alt).not.toContain('panel.');
   expect(errors).toEqual([]);
 });
+
+// ── charts6-12 / freeform6-13: the superscript advice fits where the superscript is ───────
+test('charts6-12 / freeform6-13: a superscript in a sample name gets name advice under Nature, a log axis keeps the plain-numbers advice', async ({ page }) => {
+  const errors = await loadApp(page);
+  await drop(page, 'cd.csv', 'population,Rep1,Rep2,Rep3\nCD4,60,62,58\nCD8,30,31,29\n');
+  await modal(page).locator('#chart-names [data-key="CD4"] input[type=text]').first().fill('CD4^{+}');
+  await apply(page);
+  await page.selectOption('#target-journal', 'nature');
+  let rows = await check(page);
+  let ts = rows.find(r => r.label === 'Text size');
+  expect(ts.text).toMatch(/CD4⁺/);
+  expect(ts.text).not.toMatch(/plain numbers/);
+  expect(ts.text).toMatch(/CD4\+ for CD4\^\{\+\} in a name/);
+  // a log axis: the plain-numbers advice stays
+  await page.evaluate(() => { const m = document.getElementById('info-modal-bg'); if (m) m.remove(); });
+  await drop(page, 'cfu.csv', 'Time (h),WT\n0,100000\n2,1000000\n4,10000000\n6,100000000\n');
+  await apply(page);
+  await page.evaluate(() => { const el = images.filter(p => p && p.type === 'chart')[1]; el.chart.kind = 'line'; el.chart.axes.y.log = true; el._chartKey = ''; el._chartStat = null;
+    const a = images.filter(p => p && p.type === 'chart')[0]; a.chart.names = {}; sv('sample-names', ''); render(); });
+  rows = await check(page);
+  ts = rows.find(r => r.label === 'Text size');
+  expect(ts.text).toMatch(/plain numbers/);
+  expect(errors).toEqual([]);
+});
+
+// ── charts6-19: the package's PDF counts as an export; charts2-19: the PDF's fonts, plainly ─
+test('charts6-19 / charts2-19: after the submission package the Export format row counts its PDF, and the Font row says the PDF does not embed fonts and what to do', async ({ page }) => {
+  const errors = await loadApp(page);
+  await seedGrid(page);
+  await page.selectOption('#target-journal', 'nature');
+  let rows = await check(page);
+  expect(rows.find(r => r.label === 'Export format').text).toMatch(/not exported yet this session/);
+  await page.evaluate(() => { const m = document.getElementById('info-modal-bg'); if (m) m.remove(); });
+  const z = await page.evaluate(async () => !!(await _captureDownload(() => exportSubmissionPackage())));
+  expect(z).toBe(true);
+  rows = await check(page);
+  const ef = rows.find(r => r.label === 'Export format');
+  expect(ef.ok, ef.text).toBe('✓');
+  expect(ef.text).toMatch(/exported as .*PDF \(lossless\).* since the figure last changed/);
+  const font = rows.find(r => r.label === 'Font');
+  expect(font.text).toMatch(/does not embed them, so a preflight that asks for embedded fonts flags it: send the TIFF, or embed them in a PDF editor/);
+  expect(errors).toEqual([]);
+});
+
+// ── newcomer6-12: a turned group name cut at the panel's edge is reported in Chart room ───
+test('newcomer6-12: renaming a group to "Mild-to-moderate psoriasis" in a short chart — Chart room names the cut group name', async ({ page }) => {
+  const errors = await loadApp(page);
+  await drop(page, 'thickness.csv', 'group,Rep1,Rep2,Rep3\nHealthy control,55,60,52\nMild,130,140,120\nSevere psoriasis,290,300,280\n');
+  await modal(page).locator('#chart-kind').selectOption('beeswarm');
+  await apply(page);
+  await page.evaluate(() => { sv('panel-h', 220); sv('panel-w', 300); render(); });
+  await openChart(page);
+  await modal(page).locator('#chart-names [data-key="Mild"] input[type=text]').first().fill('Mild-to-moderate psoriasis');
+  await apply(page);
+  const rows = await check(page);
+  const cr = rows.find(r => r.label === 'Chart room');
+  expect(cr, 'a Chart room row').toBeTruthy();
+  expect(cr.text).toMatch(/group name “Mild-to-moderate psoriasis”, turned to fit, is cut at the panel’s edge/);
+  expect(errors).toEqual([]);
+});
+
+// ── phage6-08: named rulers reach the caption and Methods ───────────────────────────────
+test('phage6-08: zone diameters measured with named rulers are in the caption, and Methods says how they were measured', async ({ page }) => {
+  const errors = await loadApp(page);
+  await page.evaluate(async () => { const c = document.createElement('canvas'); c.width = 400; c.height = 300; const x = c.getContext('2d'); x.fillStyle = '#dda'; x.fillRect(0, 0, 400, 300);
+    const src = c.toDataURL(); await new Promise(r => { const im = new Image(); im.onload = () => { _commitImage(im, src, 'KP01_MH_disk_20261115.jpg'); r(); }; im.src = src; });
+    images[0].umPerPx = 50; images[0].captionNote = 'Disk diffusion, KP-01 on Mueller–Hinton agar'; render();
+    const pb = panelBounds[0], map = _panelSourceMap(pb, images[0]), W = canvasLogicalW, H = canvasLogicalH;
+    [['CIP5', 20, 120], ['GEN10', 60, 140], ['GEN10', 100, 150]].forEach(([n, y, x2]) => { pushUndo(); annotations.push({ type: 'ruler', xf: (map.dx + 20) / W, yf: (map.dy + y) / H, x2f: (map.dx + x2) / W, y2f: (map.dy + y) / H, color: '#fff', width: 2, rulerName: n }); _rulerBind(annotations[annotations.length - 1]); });
+    render(); });
+  const t = await page.evaluate(() => ({ cap: _captionText(), meth: generateMethodsParagraph() }));
+  expect(t.cap).toMatch(/\(A\) Disk diffusion, KP-01 on Mueller–Hinton agar\..*CIP5 [\d.]+ mm \(n = 1\) and GEN10 [\d.]+ ± [\d.]+ mm \(mean ± SD, n = 2\)\./);
+  expect(t.meth).toMatch(/Lengths in panel A \(CIP5 and GEN10\) were measured in FigureLab with a ruler/);
+  expect(errors).toEqual([]);
+});

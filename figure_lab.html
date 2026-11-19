@@ -6102,7 +6102,7 @@ function _refreshPreflight(){
     : (fmt==='pdf'||fmt==='pdf-lossless')
     // Says what the PDF's text is and is not: real, named fonts, not embedded. The freeform
     // PDF used to have no text at all and nothing here said so.
-    ? `Panel letters, labels, text annotations, text boxes and the words of charts and gene maps are written as <b>real, selectable text</b> in the PDF's standard fonts (Helvetica, Times or Courier, whichever matches the figure's font; Greek letters and signs such as Δ, φ, −, ≥ in the standard Symbol font). The fonts are named in the file, <b>not embedded</b>: every PDF reader supplies them (so the letters look like Helvetica, not Arial), but a journal preflight that requires all fonts embedded will flag them. Text with characters none of them has (✓, CJK, emoji)${layoutMode==='freeform'?' and text on a turned object':''} stays in the picture. Pictures, lines and shapes are pixels at ${dpi} DPI.`
+    ? `Panel letters, labels, text annotations, text boxes and the words of charts and gene maps are written as <b>real, selectable text</b> in the PDF's standard fonts (Helvetica, Times or Courier, whichever matches the figure's font; Greek letters and signs such as Δ, φ, −, ≥ in the standard Symbol font). The fonts are named in the file, <b>not embedded</b>: every PDF reader supplies them (so the letters look like Helvetica, not Arial), but a journal preflight that requires all fonts embedded will flag them — then send the TIFF (its text is pixels in the figure's own font), or embed them in a PDF editor (Acrobat: Preflight › Embed fonts). Text with characters none of them has (✓, CJK, emoji)${layoutMode==='freeform'?' and text on a turned object':''} stays in the picture. Pictures, lines and shapes are pixels at ${dpi} DPI.`
     : `Text, lines & annotations are <b>rasterised</b> at ${dpi} DPI.`;
   const warns=[];
   if(dpi<300) warns.push({t:'warn',m:`${dpi} DPI is below the 300 DPI most journals require for print.`});
@@ -20566,8 +20566,14 @@ function _ckScriptLow(k, min, maxPt){
     if(need>cur&&(maxPt==null||need*fMax<=maxPt+0.05)&&need<=48) raiseTo=need;
     else if(need>cur&&maxPt!=null&&need*fMax>maxPt+0.05) titleStuck=true;
   }
+  // Plain numbers fix a log axis's 10ⁿ ticks only; a superscript in a sample name (CD4⁺) or a
+  // title's unit (mg⁻¹) was sent to that switch, which does nothing for it (charts6-12, freeform6-13).
+  const tick=t.of==='chart'&&/[“"](?:[-−]?[\d.]+\s*[×x]\s*)?10(?:[⁻⁰¹²³⁴⁵⁶⁷⁸⁹]+[”"]|\^\{?[-−]?\d)/.test(String(t.where||''));
+  const inName=(t.of==='chart'||t.of==='genemap')&&!tick;
+  const nameFix=`write it at full size where it was typed — CD4+ for CD4^{+} in a name, “per mg” for mg^{−1} in a title — or keep it and say so to the journal (it is in a name or title, not in a log axis’s numbers)`;
   return {pt, raiseTo, note:`Superscripts and subscripts print at ${Math.round(_RT_SCRIPT*100)}% of their text: the smallest, ${esc(t.where)}, is ${_ckF1(pt)} pt, below ${_ckF1(min)} pt — `
-    +(titleStuck?`the text size that lifts them to ${_ckF1(min)} pt prints the chart titles (a tenth larger) above ${_ckF1(maxPt)} pt, so no text size clears both: ${t.of==='chart'?'label the axis in plain numbers (Chart dialog › “plain numbers” beside log Y), ':''}write the exponent out at full size in the data, or keep them and say so to the journal — this row warns, it does not fail`
+    +(inName&&(titleStuck||stuck)?`no text size inside the range lifts it${stuck?` (${_ckF1(maxPt)} pt text gives ${_ckF1(maxPt*_RT_SCRIPT)} pt)`:''}, so ${nameFix}`
+      :titleStuck?`the text size that lifts them to ${_ckF1(min)} pt prints the chart titles (a tenth larger) above ${_ckF1(maxPt)} pt, so no text size clears both: ${t.of==='chart'?'label the axis in plain numbers (Chart dialog › “plain numbers” beside log Y), ':''}write the exponent out at full size in the data, or keep them and say so to the journal — this row warns, it does not fail`
       :stuck?`no text size inside the range lifts them (${_ckF1(maxPt)} pt text gives ${_ckF1(maxPt*_RT_SCRIPT)} pt), so write ${t.of==='chart'?'the axis in plain numbers (Chart dialog › “plain numbers” beside log Y)':'the exponent out'} at full size, or keep them and say so to the journal`
       :raiseTo?`text at ${_ckF1(raiseTo)} pt (Look › Typography › Text size) brings them to ${_ckF1(min)} pt — “Text to ${_ckF1(raiseTo)} pt” sets it; all chart text grows with it, so check the charts still fit their cells — or write the exponent out at full size`
       :`a ${t.of==='lanetable'?'larger lane-table size':t.of==='chart'||t.of==='genemap'?'larger text size (Look › Typography › Text size)':'larger size for that text'} raises them, or write the exponent out at full size`)};
@@ -21346,9 +21352,10 @@ function _chartFitRow(){
     const run=_chartFitOverlaps(f);
     if(run.length) bits.push(run.map(o=>`${o.what} run together (${o.ex.map(t=>`“${esc(t)}”`).join(', ')})`).join('; ')+' — give it more room or fewer, shorter names');
     if(f.titleCut) bits.push('its Y title is longer than the panel is tall and is cut — a shorter Y title or a taller panel');
+    if(f.catCut&&f.catCut.length) bits.push(`group name${f.catCut.length>1?'s':''} ${f.catCut.map(t=>`“${esc(t)}”`).join(', ')}, turned to fit, ${f.catCut.length>1?'are':'is'} cut at the panel’s edge — a shorter name, or a taller or wider cell`);
     if(bits.length){ bad.push(`${nm(el)}: ${bits.join('; ')}`);
       // what more room means for it: a taller cell, a wider one, or both
-      if(_isDataPanel(el)&&layoutMode!=='freeform') grid.push({el, wide:run.some(o=>o.what!=='tick labels'), tall:f.plotH<Math.max(3*f.T, 0.25*f.H)||run.some(o=>o.what==='tick labels')||f.titleCut||f.cut.length>0}); }
+      if(_isDataPanel(el)&&layoutMode!=='freeform') grid.push({el, wide:run.some(o=>o.what!=='tick labels'), tall:f.plotH<Math.max(3*f.T, 0.25*f.H)||run.some(o=>o.what==='tick labels')||f.titleCut||f.cut.length>0||(f.catCut||[]).length>0}); }
   });
   if(!bad.length) return null;
   // The button does what the advice says: a taller cell, with the row the span needs added
@@ -21468,7 +21475,7 @@ function _journalRows(J, g){
     // Scale-bar and intensity-bar text follow the label font (_barFontFamily).
     rows.push({label:'Font', ok:!off.length, src,
       note:(off.length?`${off.map(u=>`${esc(u.where)} in ${esc(u.name)}`).join('; ')} — `:`${esc(use.map(u=>u.name).filter((v,i,a)=>a.indexOf(v)===i).join(', '))} ✓ — `)
-        +`${nm}: ${J.fontNote}. In FigureLab's PDF the text names the standard Helvetica, Times or Courier (and Symbol for Greek), not embedded; the TIFF, PNG and SVG keep this font`,
+        +`${nm}: ${J.fontNote}. In FigureLab's PDF the text names the standard Helvetica, Times or Courier (and Symbol for Greek) and does not embed them, so a preflight that asks for embedded fonts flags it: send the TIFF, or embed them in a PDF editor (Acrobat: Preflight › Embed fonts); the TIFF, PNG and SVG keep this font`,
       fix:off.length?{a:'jfont',t:`Use ${_fontName(_journalFontValue(J))}`}:null});
   }
   if(J.letters){
@@ -22621,6 +22628,10 @@ async function exportSubmissionPackage(){
     files.push({name:'README.txt', data:_packageManifest(name,dpi,files,_prov,skipped,textChecks)});
     const zip=await _zipMake(files);
     dl(URL.createObjectURL(new Blob([zip],{type:'application/zip'})), name+'-submission-package.zip');
+    // The figure went out in each format the package holds: the Export format row read
+    // "not exported yet" beside a package with figure.pdf in it (charts6-19).
+    { const fx=n=>files.some(f=>f.name===n); const got=[['png',name+'.png'],['tiff',name+'.'+_tiffExt()],['pdf-lossless',name+'.pdf'],['svg',name+'.svg']].filter(([,n])=>fx(n)).map(([f])=>f);
+      if(got.length){ _ckExports=_ckExports.filter(e=>e.at===_ckEdits&&!got.includes(e.fmt)).concat(got.map(f=>({fmt:f, at:_ckEdits}))); if(!_lastExportFmt) _lastExportFmt=got.includes('pdf-lossless')?'pdf-lossless':got[0]; } }
     logAction('submissionPackage',{files:files.length, skipped:skipped.map(s=>s.label)});
     // An incomplete package must say so. The toast used to report success whatever
     // was missing, and a dropped TIFF is then found by the journal, not the author.
@@ -31279,7 +31290,7 @@ function _chartDraw(el, emit){
   // What fits, for Check › compliance (_chartFitRow): the plot's height and the legend
   // names cut at the panel's edge.
   // labels: the boxes of tick labels and category names as drawn, for words that run together.
-  const fit={W, H, plotH:ph, T, cut:[], labels:[], titleCut:false}; try{ Object.defineProperty(el,'_chartFit',{value:fit, writable:true, configurable:true, enumerable:false}); }catch(e){}
+  const fit={W, H, plotH:ph, T, cut:[], catCut:[], labels:[], titleCut:false}; try{ Object.defineProperty(el,'_chartFit',{value:fit, writable:true, configurable:true, enumerable:false}); }catch(e){}
   // The Y title is centred on the plot, but never runs up under the panel letter: a two-line
   // title longer than the plot started above it, and its first words sat under "B" (blot4-07).
   let yTitleCy=py0+ph/2;
@@ -31340,6 +31351,9 @@ function _chartDraw(el, emit){
     else cats.forEach((c,ci)=>emit.text(String(c), xCenter(ci), py1+14*u, font(T), ink, 'center', 'alphabetic'));
     // turned 40°, neighbours run together when the band is narrower than a line of text across them
     cats.forEach((c,ci)=>{ const w=tw_(c,font(T)), x=xCenter(ci);
+      // a turned name whose start runs past the panel's bottom or left edge is cut there in
+      // every export ("…-to-moderate psoriasis", newcomer6-12)
+      if(rotateXLabels){ const a=40*Math.PI/180; if(py1+9*u+w*Math.sin(a)+T*0.4>H+0.5||x-w*Math.cos(a)-T*0.3<-0.5) fit.catCut.push(_rtText(String(c))); }
       fit.labels.push(rotateXLabels?{kind:'cat', s:_rtText(String(c)), rot:true, l:x-band*0.32, r:x+band*0.32, t:0, b:0, room:band*Math.sin(40*Math.PI/180)}
         :{kind:'cat', s:_rtText(String(c)), l:x-w/2, r:x+w/2, t:py1+14*u-T, b:py1+14*u}); });
     // The top of what each category draws, for its significance bracket.
@@ -38331,7 +38345,9 @@ function _rulerStats(rows){
     const n=g.um.length, mean=g.um.reduce((s,v)=>s+v,0)/n;
     const sd=n>1?Math.sqrt(g.um.reduce((s,v)=>s+(v-mean)*(v-mean),0)/(n-1)):null;   // n−1, as the ROI stats
     const f=_rulerFmt(mean, g.im.umPerPx), fac=_sbUnitFactor(f.unit);
-    return {name:g.name, panel:g.panel, n, umMean:mean, umSd:sd, unit:f.unit,
+    // im: the picture, which the caption and Methods select by — without it no named ruler ever
+    // reached either (phage6-08)
+    return {name:g.name, panel:g.panel, im:g.im, n, umMean:mean, umSd:sd, unit:f.unit,
       mean:+(mean/fac).toFixed(f.d), sd:sd==null?null:+(sd/fac).toFixed(f.d),
       meanText:(mean/fac).toFixed(f.d), sdText:sd==null?'':(sd/fac).toFixed(f.d)};
   });
@@ -38700,6 +38716,9 @@ function _measMethodsSentences(P, nm){
     const on=/^raw /.test(c.source||'')?`the file's native ${String(c.source).replace(/^raw /,'')} samples`:/^source/.test(c.source||'')?"the image's own pixels at source resolution, before display adjustments":'the 8-bit display';
     S.push(`Objects in panel ${nm(im)} were counted in FigureLab by an intensity threshold (${c.polarity==='dark'?'pixels darker than':'pixels at or above'} ${c.threshold} on a 0–255 scale, on ${on})${c.roi==='ellipse'?', inside an ellipse drawn around the dish, objects cut by its edge being left out':''}; touching objects count as one${c.dia&&/^(µm|mm)$/.test(c.dia.unit)?', and each object’s size is given as the diameter of the circle of the same area':''}.`);
   });
+  // Named rulers: how their lengths were measured (the caption gives the values).
+  const R=typeof _rulerStats==='function'?_rulerStats():[], withR=P.filter(im=>R.some(g=>g.im===im||(g.im&&g.im.fromPanel!=null&&g.im.fromPanel===im.id)));
+  if(withR.length) S.push(`Lengths in panel${withR.length>1?'s':''} ${_listAnd(withR.map(nm))} (${_listAnd([...new Set(R.filter(g=>withR.some(im=>g.im===im||(g.im&&g.im.fromPanel===im.id))).map(g=>_rtText(g.name)))])}) were measured in FigureLab with a ruler drawn between two points on the figure, its ends mapped back to the image's own pixels and multiplied by the panel's pixel size; repeated rulers of one name are given as mean ± SD (n − 1).`);
   return S;
 }
 // ── Which picture a measurement was made on ─────────────────────
