@@ -2892,7 +2892,7 @@ const ALPHABET   = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
 // journal's rules clamp it again); where it states none (eLife, EMBO J) these are plain
 // readable sizes, and the toast says the journal gave none.
 const PRESETS = {
-  nature:  {panelW:300,panelH:300,gapH:4,gapV:4,labelPt:7,axisPt:7,textPt:7,sbH:3,bgColor:'#ffffff',mTop:30,mLeft:50},
+  nature:  {panelW:300,panelH:300,gapH:4,gapV:4,labelPt:8,axisPt:7,textPt:7,sbH:3,bgColor:'#ffffff',mTop:30,mLeft:50},
   science: {panelW:260,panelH:260,gapH:3,gapV:3,labelPt:8,axisPt:8,textPt:7,sbH:3,bgColor:'#ffffff',mTop:28,mLeft:45},
   cell:    {panelW:320,panelH:320,gapH:5,gapV:5,labelPt:8,axisPt:8,textPt:7,sbH:4,bgColor:'#ffffff',mTop:35,mLeft:55},
   poster:  {panelW:500,panelH:500,gapH:12,gapV:12,labelPt:24,axisPt:20,textPt:18,sbH:8,bgColor:'#ffffff',mTop:50,mLeft:70},
@@ -20169,7 +20169,10 @@ const JOURNALS={
     oneHalf:{min:120,max:136},            // 1.5 column: a secondary source only, so never a pass
     widthOpts:['89','183'], maxH:170,
     fonts:['Arial','Helvetica'], fontNote:'Arial or Helvetica, kept as editable text (not outlined); sequences in a monospace font',
-    ptMin:5, ptMax:7,
+    // Panel letters have a rule of their own, outside the 5–7 pt of all other text (Preparing
+    // figures — our specifications, read 19 Nov 2026): the preset set them 7 pt upper-case and
+    // the Text size row failed 8 pt letters (newcomer6-11, charts6-14).
+    ptMin:5, ptMax:7, letters:{pt:8, bold:true, upright:true, lower:true, note:'panel letters 8 pt bold, upright (not italic), lower-case a, b, c'},
     dpiPhoto:null, dpiLine:null, dpiMax:null,
     dpiNote:'no resolution is stated for main figures, which should be vector; Extended Data at most 300 dpi',
     colour:'RGB', colourNote:'RGB, not CMYK (Extended Data)',
@@ -20565,16 +20568,19 @@ function _ckLaneFollowHeadings(h0, h1){
 const _TEXT_FIXABLE=new Set(['panel','tag','title','col','row','group','ann','key','fftext','chart','genemap','sb','cbar']);
 // The kinds Look › Typography › Text size sets.
 const _TEXT_PT_KINDS=new Set(['chart','genemap','sb','cbar','key']);
+// A journal that gives panel letters a size of their own (Nature: 8 pt, other text 5–7 pt).
+const _jLetterPt=J=>J&&J.letters&&J.letters.pt||null;
 function _journalTextReport(J, ptPerPx){
-  const by=new Map();
+  const by=new Map(), LP=_jLetterPt(J);
   _figTextSizes().forEach(t=>{ if(t.kind==='script') return; const pt=t.fs*ptPerPx, g=by.get(t.kind)||{min:Infinity,max:-Infinity};
     g.min=Math.min(g.min,pt); g.max=Math.max(g.max,pt); by.set(t.kind,g); });
-  const bad=[...by].filter(([,g])=>(J.ptMin!=null&&g.min<J.ptMin-0.05)||(J.ptMax!=null&&g.max>J.ptMax+0.05));
+  const offL=(k,g)=>LP&&k==='panel'?(Math.abs(g.min-LP)>0.05||Math.abs(g.max-LP)>0.05):null;
+  const bad=[...by].filter(([k,g])=>offL(k,g)??((J.ptMin!=null&&g.min<J.ptMin-0.05)||(J.ptMax!=null&&g.max>J.ptMax+0.05)));
   const f=v=>v.toFixed(1);
   // the largest text, named when the range is exceeded at the top (the smallest was named
   // when 7.7 pt titles failed Nature's 5–7 pt: newcomer3-03)
-  const L=_figTextSizes().filter(t=>t.kind!=='script'), lg=L.length?L.reduce((a,b)=>b.fs>a.fs?b:a):null;
-  const over=J.ptMax!=null&&bad.some(([,g])=>g.max>J.ptMax+0.05), under=J.ptMin!=null&&bad.some(([,g])=>g.min<J.ptMin-0.05);
+  const L=_figTextSizes().filter(t=>t.kind!=='script'&&!(LP&&t.kind==='panel')), lg=L.length?L.reduce((a,b)=>b.fs>a.fs?b:a):null;
+  const over=bad.some(([k,g])=>LP&&k==='panel'?g.max>LP+0.05:(J.ptMax!=null&&g.max>J.ptMax+0.05)), under=bad.some(([k,g])=>LP&&k==='panel'?g.min<LP-0.05:(J.ptMin!=null&&g.min<J.ptMin-0.05));
   return { by, bad, over, under, largest:lg?{pt:lg.fs*ptPerPx, kind:lg.kind, where:lg.where||''}:null,
     fixable:bad.some(([k])=>_TEXT_FIXABLE.has(k)), smallest:_figSmallestText(ptPerPx),
     list:[...by].map(([k,g])=>`${_TEXT_KIND[k]||k} ${g.min===g.max||Math.abs(g.max-g.min)<0.05?f(g.min):f(g.min)+'–'+f(g.max)} pt`).join(', '),
@@ -20612,10 +20618,12 @@ function _journalTextStep(J){
     if(J.ptMin!=null&&v<J.ptMin-0.05) v=J.ptMin; if(J.ptMax!=null&&v>J.ptMax+0.05) v=J.ptMax;
     if(v!==cur) st.maps.push([el,v]); });
   if(kinds.has('panel')||kinds.has('tag')){
-    // letters draw at no less than 7 px and tags at 0.8 of the letter size
-    const p=gf('label-size'), drawn=Math.max(7,p); let L=Math.max(7,fit(drawn));
-    if(7>hi+1e-9) st.letterFloor=true;
-    if(kinds.has('tag')) while(Math.max(7,Math.round(L*0.8))<lo-1e-9 && L+1<=hi+1e-9) L++;
+    // letters draw at no less than 7 px and tags at 0.8 of the letter size; a journal's own
+    // letter size (Nature 8 pt) is set exactly
+    const p=gf('label-size'), drawn=Math.max(7,p), LP=_jLetterPt(J);
+    let L=Math.max(7,LP?Math.round(LP/k*100)/100:fit(drawn));
+    if(7>(LP?LP/k:hi)+1e-9) st.letterFloor=true;
+    if(kinds.has('tag')&&!LP) while(Math.max(7,Math.round(L*0.8))<lo-1e-9 && L+1<=hi+1e-9) L++;
     if(L!==drawn) st.label=L;
   }
   const heads=['col','row','group'].some(x=>kinds.has(x)), title=kinds.has('title');
@@ -20776,11 +20784,7 @@ function _applyJournalRules(J, w0){
     if(gv('axis-font')&&!J.fonts.includes(_fontName(gv('axis-font')))){ sv('axis-font',''); did.push('headings in the same font'); }
     if(_journalFixFreeformFonts(J)) did.push('freeform text in the same font');
   }
-  if(J.letters){
-    if(_fontName(gv('label-font'))!==J.letters.font){ sv('label-font',_JFONT_VALUE[J.letters.font]); did.push(`${J.letters.font} letters`); }
-    if(J.letters.bold&&!gc('label-bold')){ sc('label-bold',true); did.push('bold letters'); }
-    if(J.letters.upper&&!['ABC','custom'].includes(gv('label-format'))){ sv('label-format','ABC'); did.push('upper-case letters'); }
-  }
+  if(J.letters) _jLettersApply(J.letters, did);
   if(J.lzw&&!gc('export-tiff-lzw')){ sc('export-tiff-lzw',true); did.push('LZW TIFF'); }
   // The name the author typed is remembered when a journal renames the files ("Figure 1" →
   // PLOS's "Fig1"), said in the toast and the package README, and given back when the figure
@@ -20795,6 +20799,28 @@ function _applyJournalRules(J, w0){
   if(_journalClampText(J)) did.push(`text ${J.ptMin}–${J.ptMax} pt`);
   const pf=document.getElementById('pf-lzw'); if(pf) pf.checked=gc('export-tiff-lzw');
   return did;
+}
+
+// A journal's letter rule, where it is mechanical: font, bold, upright, case. The size is
+// set by the text fit (_journalTextStep), which knows the printed width.
+function _jLettersApply(L, did){
+  if(L.font&&_fontName(gv('label-font'))!==L.font){ sv('label-font',_JFONT_VALUE[L.font]); did.push(`${L.font} letters`); }
+  if(L.bold&&!gc('label-bold')){ sc('label-bold',true); did.push('bold letters'); }
+  if(L.upright&&gc('label-italic')){ sc('label-italic',false); did.push('upright letters'); }
+  if(L.upper&&!['ABC','custom'].includes(gv('label-format'))){ sv('label-format','ABC'); did.push('upper-case letters'); }
+  if(L.lower&&!['abc','custom'].includes(gv('label-format'))){ sv('label-format','abc'); did.push('lower-case letters a b c'); }
+}
+// What is off in the figure's letters against the rule, in words.
+function _jLettersBad(J, ptPerPx){
+  const L=J.letters, bad=[];
+  if(L.font&&_fontName(gv('label-font'))!==L.font) bad.push(`set in ${esc(_fontName(gv('label-font')))}`);
+  if(L.bold&&!gc('label-bold')) bad.push('not bold');
+  if(L.upright&&gc('label-italic')) bad.push('italic');
+  if(L.upper&&!['ABC','custom'].includes(gv('label-format'))) bad.push('not upper-case');
+  if(L.lower&&!['abc','custom'].includes(gv('label-format'))) bad.push(gv('label-format')==='ABC'?'upper-case (A B C)':'not lower-case a b c');
+  if(L.pt&&ptPerPx>0){ const P=_figTextSizes().filter(t=>t.kind==='panel').map(t=>t.fs*ptPerPx);
+    if(P.length&&P.some(v=>Math.abs(v-L.pt)>0.05)) bad.push(`${Math.min(...P).toFixed(1)} pt`); }
+  return bad;
 }
 
 // ── Colour accessibility ──
@@ -21339,7 +21365,7 @@ function _journalRows(J, g){
   else rows.push({label:'Printed height', ok:true, info:!!J.heightNote, src:J.heightNote?src:'', note:`${f1(hMm)} mm${J.heightNote?` · ${nm}: ${J.heightNote}`:''}`});
   // type size
   if(J.ptMin!=null||J.ptMax!=null){
-    const tr=_journalTextReport(J,pf.ptPerPx), rng=J.ptNote||`${J.ptMin}–${J.ptMax} pt`;
+    const tr=_journalTextReport(J,pf.ptPerPx), rng=(J.ptNote||`${J.ptMin}–${J.ptMax} pt`)+(_jLetterPt(J)?` (panel letters ${_jLetterPt(J)} pt)`:'');
     // Fit is offered only when it would change something and can finish: the title is
     // drawn 4 px larger than the headings, and letters no smaller than 7 px, and when
     // either makes the range unreachable at this width the note says so instead.
@@ -21354,7 +21380,7 @@ function _journalRows(J, g){
     const edge=_ckEdgeTextNote(); const extraE=extra+(edge?`. ${edge.note}`:'');
     rows.push({label:'Text size', ok:!tr.bad.length&&!lt&&!sc&&!edge, warn:!tr.bad.length&&!!(lt||sc||edge)&&!(lt&&lt.fail), src,
       fix2:lt&&lt.button?{a:'cklanetext',t:`Lane tables to ${_ckF1(lt.toPt)} pt`}:scFix,
-      note:tr.bad.length ? `${esc(tr.badList)} at final print size — ${tr.over&&!tr.under&&tr.largest?`largest: ${_smallTxt(tr.largest)}`:`smallest: ${_smallTxt(tr.smallest)}${tr.over&&tr.largest?`, largest: ${_smallTxt(tr.largest)}`:''}`} — ${nm}: ${rng}${tr.bad.some(([k])=>!_TEXT_FIXABLE.has(k))?'. Some of this text has a size of its own that Fit does not set: change it where it was made':''}${titleClash?`. The title is drawn 4 px larger than the headings, so at this width both cannot sit inside ${rng} — drop the title or change the printed width`:''}${floorBad?`. Panel letters are drawn no smaller than 7 px, which prints at ${(7*pf.ptPerPx).toFixed(1)} pt at this printed width — above ${J.ptMax} pt, so no letter size reaches the range here; ${narrow?`a printed width of ${narrow} mm brings them inside`:'a narrower printed width brings them inside'}`:''}${extraE}`
+      note:tr.bad.length ? `${esc(tr.badList)} at final print size — ${tr.over&&!tr.under&&tr.largest?`largest: ${_smallTxt(tr.largest)}`:`smallest: ${_smallTxt(tr.smallest)}${tr.over&&tr.largest?`, largest: ${_smallTxt(tr.largest)}`:''}`} — ${nm}: ${rng}${tr.bad.some(([k])=>!_TEXT_FIXABLE.has(k))?'. Some of this text has a size of its own that Fit does not set: change it where it was made':''}${titleClash?`. The title is drawn 4 px larger than the headings, so at this width both cannot sit inside ${rng} — drop the title or change the printed width`:''}${floorBad?`. Panel letters are drawn no smaller than 7 px, which prints at ${(7*pf.ptPerPx).toFixed(1)} pt at this printed width — above ${_jLetterPt(J)||J.ptMax} pt, so no letter size reaches the range here; ${narrow?`a printed width of ${narrow} mm brings them inside`:'a narrower printed width brings them inside'}`:''}${extraE}`
         : (tr.list?`${esc(tr.list)}${lt||sc||edge?'':' ✓'} (smallest: ${_smallTxt(tr.smallest)}) — ${nm}: ${rng}${extraE}`:`No text ✓ — ${nm}: ${rng}`),
       fix:canFit?{a:'jtext',t:`Fit ${rng.split(' (')[0]}`}:(narrow&&!titleClash?{a:'jnarrow',t:`Set ${narrow} mm`}:(lt&&lt.span?{a:'cklanespan',t:`Widen ${lt.span.name}`}:(edge&&edge.movable?{a:'cktextedge',t:'Move inside'}:null)))});
   } else rows.push(_textFloorRow(pf.ptPerPx, J));
@@ -21370,12 +21396,9 @@ function _journalRows(J, g){
       fix:off.length?{a:'jfont',t:`Use ${_fontName(_journalFontValue(J))}`}:null});
   }
   if(J.letters){
-    const L=J.letters, bad=[];
-    if(_fontName(gv('label-font'))!==L.font) bad.push(`set in ${esc(_fontName(gv('label-font')))}`);
-    if(L.bold&&!gc('label-bold')) bad.push('not bold');
-    if(L.upper&&!['ABC','custom'].includes(gv('label-format'))) bad.push('not upper-case');
+    const L=J.letters, bad=_jLettersBad(J, pf.ptPerPx);
     rows.push({label:'Panel letters', ok:!bad.length, src,
-      note:(bad.length?bad.join(', '):'upper-case bold Helvetica ✓')+` — ${nm}: ${J.fontNote}. Font embedding is not checked and not done: FigureLab’s PDF names the base-14 Helvetica without embedding it, and TIFF and PNG hold no fonts`,
+      note:(bad.length?bad.join(', '):(L.note?'as asked':'upper-case bold Helvetica')+' ✓')+` — ${nm}: ${L.note||J.fontNote}`+(L.font?'. Font embedding is not checked and not done: FigureLab’s PDF names the base-14 Helvetica without embedding it, and TIFF and PNG hold no fonts':''),
       fix:bad.length?{a:'jletters',t:'Fix letters'}:null});
   }
   // resolution
@@ -21577,8 +21600,7 @@ function _journalFix(action){
   if(action==='jfont'){ pushUndo(); const v=_journalFontValue(J); if(v&&!J.fonts.includes(_fontName(gv('label-font')))) sv('label-font',v);
     if(gv('axis-font')&&!J.fonts.includes(_fontName(gv('axis-font')))) sv('axis-font','');
     _journalFixFreeformFonts(J); render(); return true; }
-  if(action==='jletters'){ pushUndo(); sv('label-font',_JFONT_VALUE[J.letters.font]); if(J.letters.bold) sc('label-bold',true);
-    if(J.letters.upper&&!['ABC','custom'].includes(gv('label-format'))) sv('label-format','ABC'); render(); return true; }
+  if(action==='jletters'){ pushUndo(); _jLettersApply(J.letters, []); if(_jLetterPt(J)) _journalClampText(J); render(); return true; }
   if(action==='jtext'){
     // Converge or refuse: a Fit that cannot finish, or would change nothing, records no
     // undo step and leaves Redo alone.

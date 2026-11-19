@@ -96,7 +96,8 @@ const { step, expect, btn } = L;
     const st = await p.evaluate(() => ({ j: document.getElementById('target-journal').value, w: document.getElementById('export-width-mm').value, t: document.getElementById('toast').textContent }));
     expect(/nature/i.test(st.j) && +st.w === 89, JSON.stringify(st));
     // ux4: the toast says the width once, as chosen: "kept" only for a width set before the preset
-    expect(/^Nature preset applied — printed width 89 mm — the widest that keeps it within 170 mm tall, Arial — letters 7 pt/.test(st.t), 'toast: ' + st.t);
+    // ux6: Nature's own letter rule — 8 pt bold upright lower-case a, b, c (newcomer6-11)
+    expect(/^Nature preset applied — printed width 89 mm — the widest that keeps it within 170 mm tall, Arial, lower-case letters a b c — letters 8 pt/.test(st.t), 'toast: ' + st.t);
     expect(!/kept at 183/.test(st.t), 'toast: ' + st.t);
     return 'Target journal ' + st.j + ', printed width ' + st.w + ' mm — toast: ' + st.t;
   });
@@ -225,10 +226,11 @@ const { step, expect, btn } = L;
   });
 
   // ISSUES (round 3) "Look › Label format is not counted as a change": re-checked on this build
-  await step(T, 'ISSUES: after the export, Look › Label format a b c — the Export format row, and what one Ctrl/⌘+Z undoes', async () => {
+  // ux6: under Nature the letters are already a b c, so the change tried is A B C
+  await step(T, 'ISSUES: after the export, Look › Label format A B C — the Export format row, and what one Ctrl/⌘+Z undoes', async () => {
     await L.openSection(T, 'Look');
     const cols0 = await p.evaluate(() => document.getElementById('cols').value);
-    await p.locator('#label-format').selectOption({ label: 'a b c' }); await p.waitForTimeout(400);
+    await p.locator('#label-format').selectOption({ label: 'A B C' }); await p.waitForTimeout(400);
     await L.openSection(T, 'Check');
     await btn(T, '✓ Check journal compliance').click();
     const rep = p.locator('#info-modal-bg'); await rep.waitFor({ state: 'visible' });
@@ -239,7 +241,7 @@ const { step, expect, btn } = L;
     const after = await p.evaluate(() => ({ fmt: document.getElementById('label-format').selectedOptions[0].text, cols: document.getElementById('cols').value }));
     T._lf = { row: row.slice(1), after, cols0 };
     // still open: the label-format change is not counted (the row stays ✓); fixed: one undo takes back only it
-    expect(row[1] === '✓' && /since the figure last changed/.test(row[2] || '') && after.fmt === 'A B C' && after.cols === cols0, JSON.stringify(T._lf));
+    expect(row[1] === '✓' && /since the figure last changed/.test(row[2] || '') && after.fmt === 'a b c' && after.cols === cols0, JSON.stringify(T._lf));
     return JSON.stringify(T._lf);
   });
 

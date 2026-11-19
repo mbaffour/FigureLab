@@ -35,8 +35,8 @@ async function setup(page, n = 4) {
 }
 const closeModal = page => page.evaluate(() => { const m = document.getElementById('info-modal-bg'); if (m) m.remove(); });
 // Every text item's size at final print size, in pt, read the way the report reads it.
-const PT_RANGE = page => page.evaluate(() => { render(); const k = _physFacts().ptPerPx;
-  const pts = _figTextSizes().map(t => t.fs * k); return { min: Math.min(...pts), max: Math.max(...pts), n: pts.length }; });
+const PT_RANGE = (page, skip = [], only = '') => page.evaluate(([skip, only]) => { render(); const k = _physFacts().ptPerPx;
+  const pts = _figTextSizes().filter(t => !skip.includes(t.kind) && (!only || t.kind === only)).map(t => t.fs * k); return { min: Math.min(...pts), max: Math.max(...pts), n: pts.length }; }, [skip, only]);
 
 // ── No target journal: the report the app always gave ────────────────────────────
 // The expected rows were captured from the build before this change
@@ -96,10 +96,12 @@ test('each verified journal applies exactly its own page, as one undo step', asy
   expect(nature.dpi).toBe('300');                                 // no main-figure DPI stated: the preset's own
   expect(nature.lzw).toBe(false);
   expect(nature.name).toBe('figure');
+  expect(nature.fmt).toBe('abc');                                  // 8-pt bold, upright, lower-case a, b, c (round 6)
   await page.evaluate(() => applyPreset('nature'));
-  let pt = await PT_RANGE(page);
-  expect(pt.min).toBeGreaterThanOrEqual(5 - 0.05);                // 5–7 pt at final size
+  let pt = await PT_RANGE(page, ['panel']);
+  expect(pt.min).toBeGreaterThanOrEqual(5 - 0.05);                // 5–7 pt at final size for all other text
   expect(pt.max).toBeLessThanOrEqual(7 + 0.05);
+  expect((await PT_RANGE(page, [], 'panel')).max).toBeCloseTo(8, 1);   // panel letters 8 pt
   await page.evaluate(() => { undo(); });
 
   // PLOS names the file Fig<N> from the figure's own number (round 3, F10: never Fig1 for every figure)
