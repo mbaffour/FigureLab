@@ -144,3 +144,212 @@ test('phage6-06 / fluor6-01: a µm/px a same-size Replace keeps from another fil
   expect(await complianceRow(page, /^\W*Scale-bar calibration/)).toMatch(/All calibrated/);
   expect(errors).toEqual([]);
 });
+
+// A slide scanner's snapshot: H&E-pink tissue with nuclei, and in the bottom-left a white
+// label box holding a black bar of `bar` px and its "250 µm" label. `side` / `below` are the
+// box's margins beside and under the bar (side < 0: no box). JPEG, so edges ring.
+async function scannerJpeg(page, o) {
+  return page.evaluate((o) => {
+    const { W, H, bar, side, below, label, inverse } = { W: 3072, H: 2048, bar: 566, side: 40, below: 34, label: '250 µm', inverse: false, ...o };
+    const c = document.createElement('canvas'); c.width = W; c.height = H; const x = c.getContext('2d');
+    x.fillStyle = 'rgb(226,150,190)'; x.fillRect(0, 0, W, H);
+    let s = 7; const rnd = () => { s = (s * 16807) % 2147483647; return s / 2147483647; };
+    x.fillStyle = 'rgb(110,60,140)'; for (let k = 0; k < 1500; k++) { x.beginPath(); x.ellipse(rnd() * W, rnd() * H, 6 + rnd() * 4, 4 + rnd() * 3, rnd() * 3, 0, 7); x.fill(); }
+    const bx = 100, by = H - 110, bh = 17, fpx = 52;
+    const ink = inverse ? '#fff' : '#000', box = inverse ? '#000' : '#fff';
+    if (side >= 0) { x.fillStyle = box; x.fillRect(bx - side, by - fpx - 50, bar + 2 * side, fpx + 50 + bh + below); }
+    x.fillStyle = ink; x.fillRect(bx, by, bar, bh);
+    x.font = `${fpx}px Arial, Helvetica, sans-serif`; x.textAlign = 'center'; x.textBaseline = 'alphabetic'; x.fillText(label, bx + bar / 2, by - 18);
+    const m = x.measureText(label);
+    return { b64: c.toDataURL('image/jpeg', 0.9).split(',')[1], labelH: Math.round(m.actualBoundingBoxAscent + m.actualBoundingBoxDescent) };
+  }, o);
+}
+const jpg = (b64, name) => ({ name, mimeType: 'image/jpeg', buffer: Buffer.from(b64, 'base64') });
+
+test('newcomer6-04: Auto-detect measures the black bar, not the white label box behind it, at every padding — and the dialog shows what it measured', async ({ page }) => {
+  test.setTimeout(120000);
+  const errors = await loadApp(page);
+  const out = [];
+  // side × below padding grid (0 = a box flush with the bar's ends), a box-less bar, a white
+  // bar on a black box, and a 6144 px scan (detected on a 4096 px copy)
+  const cases = [];
+  for (const side of [0, 10, 40]) for (const below of [6, 20, 34]) cases.push({ side, below });
+  cases.push({ side: -1, below: 0 }, { side: 40, below: 34, inverse: true }, { W: 6144, H: 1400, side: 40, below: 34 }, { W: 6144, H: 1400, side: 10, below: 20, bar: 453, label: '100 µm' });
+  for (const o of cases) {
+    const { b64, labelH } = await scannerJpeg(page, o);
+    const r = await page.evaluate(async (b64) => { const img = new Image(); await new Promise(r => { img.onload = r; img.src = 'data:image/jpeg;base64,' + b64; });
+      const b = _findBurnedBar(img); return b && { px: b.px, bright: b.bright, label: _burnedLabelPx(img, b) }; }, b64);
+    out.push({ o, r, labelH });
+  }
+  for (const { o, r, labelH } of out) {
+    const want = o.bar || 566;
+    // was: 585.9 px (10 px sides, box ≥ 20 px under the bar) and 666.9 px (40 px sides): the box
+    expect([JSON.stringify(o), r && Math.abs(r.px - want) <= 1.5]).toEqual([JSON.stringify(o), true]);
+    expect([JSON.stringify(o), r.bright]).toEqual([JSON.stringify(o), !!o.inverse]);
+    // newcomer6-09: the label inside the box is found (it was missed beside the box)
+    if (o.side > 0) expect([JSON.stringify(o), r.label > labelH * 0.75 && r.label < labelH * 1.35]).toEqual([JSON.stringify(o), true]);
+  }
+  // The dialog: "a dark bar 566 px", and a crop of the picture with the measured bar outlined
+  const { b64 } = await scannerJpeg(page, { side: 40, below: 34 });
+  await dropFiles(page, [jpg(b64, 'HE_P03_control_20x.jpg')]);
+  await page.evaluate(() => autoDetectScaleBar(0));
+  const dlg = page.locator('#sbdetect-modal');
+  await expect(dlg).toContainText(/A dark bar 566 px long/);
+  await expect(dlg).toContainText(/outlined in red below/);
+  const crop = await dlg.locator('canvas.sbd-crop').evaluate(c => ({ w: c.width, h: c.height, bar: c.dataset.bar }));
+  expect(crop.w).toBeGreaterThan(100);
+  expect(crop.bar.split(',').map(Number).slice(0, 3)).toEqual([100, expect.any(Number), 566]);
+  await dlg.locator('.sbd-val').fill('250');
+  await dlg.getByRole('button', { name: 'Apply' }).click();
+  expect(Math.abs(await page.evaluate(() => images[0].umPerPx) - 250 / 566)).toBeLessThan(0.001);
+  expect(errors).toEqual([]);
+});
+
+test('newcomer6-09 / newcomer6-08: a kept scanner bar’s label is measured on Text size, and ⇉ Same µm/px keeps the matching bar in the other scans instead of drawing a second', async ({ page }) => {
+  test.setTimeout(90000);
+  const errors = await loadApp(page);
+  const { b64 } = await scannerJpeg(page, { W: 6144, H: 1400, side: 40, below: 34 });
+  await dropFiles(page, [jpg(b64, 'HE_P03_control_20x.jpg'), jpg(b64, 'HE_P11_psoriasis-leve_20x.jpg'), jpg(b64, 'HE_P17_psoriasis-grave_20x.jpg')]);
+  // A: Auto-detect › Keep the bar in the image › 250 µm
+  await page.evaluate(() => autoDetectScaleBar(0));
+  const dlg = page.locator('#sbdetect-modal');
+  await dlg.locator('input[name="sbd-draw"][value="keep"]').check();
+  await dlg.locator('.sbd-val').fill('250'); await dlg.getByRole('button', { name: 'Apply' }).click();
+  // ⌘K-style copy to B and C
+  await page.evaluate(() => { renderImgList(); document.querySelectorAll('#img-list .panel-pick').forEach(c => { c.checked = true; }); copyCalibrationToTicked(0); render(); });
+  const t = await shownToast(page);
+  // was: "0.3749 µm/px from A → B (250 µm bar), C (250 µm bar)", FigureLab's bar drawn beside the scanner's
+  expect(t).toMatch(/B \(its own 250 µm bar in the image kept, none drawn\), C \(its own 250 µm bar in the image kept, none drawn\)/);
+  expect(await page.evaluate(() => images.map(im => [!!im.sbOn, !!im.sbBurnedIn]))).toEqual([[false, true], [false, true], [false, true]]);
+  expect(await page.evaluate(() => _captionText())).not.toMatch(/\(B\)[^(]*Scale bar, 250 µm/);
+  // three across a 183 mm Nature page: each prints about 58 mm wide, its 52 px label ~1.5 pt
+  await page.evaluate(() => { sv('cols', '3'); sv('rows', '1'); onLayoutChange(); const sel = document.getElementById('export-width-mm'); sel.value = '183'; sel.dispatchEvent(new Event('change')); render(); });
+  const row = await complianceRow(page, /^\W*Text size/);
+  // was: "Text size ✓ … scale-bar text 7.0 pt", nothing about the label in the picture
+  expect(row).toMatch(/scale-bar label burned into the pictures of A \(about [0-9.]+ pt\), B \(about [0-9.]+ pt\), C \(about [0-9.]+ pt\) prints below 6 pt/);
+  expect(errors).toEqual([]);
+});
+
+test('phage6-14: “Draw FigureLab’s bar instead” crops the image’s own bar off; two bars shown at once are named on Scale bar drawn, with one-click fixes', async ({ page }) => {
+  test.setTimeout(90000);
+  const errors = await loadApp(page);
+  const { b64 } = await scannerJpeg(page, { W: 6144, H: 1400, side: 40, below: 34 });
+  await dropFiles(page, [jpg(b64, 'HE_P03_control_20x.jpg'), jpg(b64, 'HE_P11_psoriasis-leve_20x.jpg')]);
+  // A: the default "Also draw FigureLab's bar" — two bars on one picture
+  await page.evaluate(() => autoDetectScaleBar(0));
+  await page.locator('#sbdetect-modal .sbd-val').fill('250'); await page.locator('#sbdetect-modal').getByRole('button', { name: 'Apply' }).click();
+  let row = await complianceRow(page, /^\W*Scale bar drawn/);
+  // was: "Every enabled scale bar is drawn ✓"
+  expect(row).toMatch(/two scale bars on A — the bar burned into the picture \(250 µm\) and FigureLab’s own/);
+  await page.evaluate(() => checkCompliance());
+  await page.locator('#info-modal-bg').getByRole('button', { name: 'Crop the image’s bar off' }).click();
+  expect(await shownToast(page)).toMatch(/The image’s own bar cropped off A \(bottom [0-9.]+ %\)/);
+  const cb = await page.evaluate(() => images[0].cropB);
+  expect(cb).toBeGreaterThan(8); expect(cb).toBeLessThan(25);
+  expect(await complianceRow(page, /^\W*Scale bar drawn/)).toMatch(/Every enabled scale bar is drawn/);
+  // B: keep the bar in the image, then Text size › Draw FigureLab’s bar instead
+  await page.evaluate(() => autoDetectScaleBar(1));
+  await page.locator('#sbdetect-modal input[name="sbd-draw"][value="keep"]').check();
+  await page.locator('#sbdetect-modal .sbd-val').fill('250'); await page.locator('#sbdetect-modal').getByRole('button', { name: 'Apply' }).click();
+  await page.evaluate(() => { sv('cols', '2'); sv('rows', '1'); onLayoutChange(); const sel = document.getElementById('export-width-mm'); sel.value = '89'; sel.dispatchEvent(new Event('change')); render(); });
+  await page.evaluate(() => checkCompliance());
+  await page.locator('#info-modal-bg').getByRole('button', { name: 'Draw FigureLab’s bar instead' }).first().click();
+  // was: "… the image’s own bar is still in the picture: crop it out in ⚙ › Crop if you want one bar", and two bars in every export
+  expect(await shownToast(page)).toMatch(/the image’s own bar cropped off B \(bottom [0-9.]+ %\)/);
+  expect(await page.evaluate(() => [images[1].sbOn, !!images[1].sbBurnedIn, images[1].cropB > 8])).toEqual([true, false, true]);
+  expect(await complianceRow(page, /^\W*Scale bar drawn/)).toMatch(/Every enabled scale bar is drawn/);
+  // Undo the crop on A: two bars again, and "Keep the image’s bar only" leaves one
+  await page.evaluate(() => { images[0].cropB = 0; render(); checkCompliance(); });
+  await page.locator('#info-modal-bg').getByRole('button', { name: 'Keep the image’s bar only' }).click();
+  expect(await page.evaluate(() => [images[0].sbOn, images[0].sbBurnedIn && images[0].sbBurnedIn.um])).toEqual([false, 250]);
+  expect(errors).toEqual([]);
+});
+
+// Two channels of one field (16-bit, ImageJ 0.065 µm/px), merged as the tester did.
+async function mergedField(page, W, H, seed, umpp) {
+  const a = rods(W, H, seed), b = rods(W, H, seed + 1);
+  await dropFiles(page, [tif(tiff16(a, W, H, ij(Buffer.from('micron')), 1 / umpp), `C1-f${seed}_Phase.tif`), tif(tiff16(b, W, H, ij(Buffer.from('micron')), 1 / umpp), `C2-f${seed}_mNeonGreen.tif`)]);
+  await page.evaluate(() => { images[1].lut = 'green'; renderImgList(); document.querySelectorAll('#img-list .panel-pick').forEach(c => { c.checked = true; }); mergeTickedPanels(); render(); });
+  return page.evaluate(() => images.findIndex(im => im && !im.excluded && (im.channels || []).length));
+}
+
+test('fluor6-02: ⇄ Replace on a merge’s base with a file of another size flags the old field’s channels — toast, compliance and Methods', async ({ page }) => {
+  const errors = await loadApp(page);
+  const mi = await mergedField(page, 256, 256, 1, 0.065);
+  expect(mi).toBeGreaterThanOrEqual(0);
+  // the 512 px EMCCD phase file of another field over the 256 px sCMOS merge
+  await replaceWith(page, mi, tif(tiff16(rods(128, 128, 9), 128, 128, ij(Buffer.from('micron')), 1 / 0.16), 'C1-iXon_f3_Phase.tif'));
+  const t = await shownToast(page);
+  // was: "3 channel overlays kept from the old field — if they belonged to it, use ⇄ …" as a kept item
+  expect(t).toMatch(/1 channel overlay of the old field is 256×256 px and the new picture 128×128 px — another field at another pixel size, stretched over it/);
+  const row = await complianceRow(page, /^\W*Merge channels match/);
+  expect(row).toMatch(/the base is 128×128 px but .* \(256×256 px\) is not/);
+  const methods = await page.evaluate(() => generateMethodsParagraph());
+  expect(methods).not.toMatch(/each cropped to the same field of view/);
+  expect(methods).toMatch(/has other pixel dimensions than the base image and was scaled to its field/);
+  expect(errors).toEqual([]);
+});
+
+test('fluor6-03: a display range kept across a camera swap that saturates the new file is said in the toast and flagged by Adjustment sanity', async ({ page }) => {
+  const errors = await loadApp(page);
+  const W = 256, H = 256;
+  await dropFiles(page, [tif(tiff16(rods(W, H, 1), W, H, ij(Buffer.from('micron')), 1 / 0.065), 'C1-ORCA_f1_Phase.tif')]);
+  await page.evaluate(() => { _setLevelNative(images[0], 'white', 2600); _setLevelNative(images[0], 'black', 300); render(); });
+  expect(await complianceRow(page, /^\W*Adjustment sanity/)).toMatch(/Within normal range/);
+  // EMCCD file reading 2300–7300 counts
+  const em = rods(W, H, 2).map(v => v + 2400 + (v > 1000 ? 2600 : 0));
+  await replaceWith(page, 0, tif(tiff16(em, W, H, ij(Buffer.from('micron')), 1 / 0.065), 'C1-iXon888_f4_Phase.tif'));
+  // was: "display range 300–2600 (native values) kept", nothing more
+  expect(await shownToast(page)).toMatch(/100 % of the new file’s pixels are above White \(2600\) — it reads 2800–7600, so the kept range saturates it/);
+  expect(await complianceRow(page, /^\W*Adjustment sanity/)).toMatch(/display range saturates the picture — A: 100 % of pixels at or above White \(2600; the file reads 2800–7600\)/);
+  expect(errors).toEqual([]);
+});
+
+test('phage6-15 / phage6-10: one sentence about the new picture’s own bar, and the old rulers removed in one click', async ({ page }) => {
+  const errors = await loadApp(page);
+  const tem = async (barPx, seed) => page.evaluate(([barPx, seed]) => { const W = 1024, H = 800, c = document.createElement('canvas'); c.width = W; c.height = H;
+    const x = c.getContext('2d'); x.fillStyle = 'rgb(150,150,150)'; x.fillRect(0, 0, W, H); x.fillStyle = 'rgb(70,70,70)';
+    for (let i = 0; i < 6; i++) { x.beginPath(); x.arc(100 + i * 140, 120 + (seed * 53 + i * 71) % 400, 22, 0, 7); x.fill(); }
+    x.fillStyle = '#000'; x.fillRect(0, H - 64, W, 64); x.fillStyle = '#fff'; x.fillRect(W - 60 - barPx, H - 30, barPx, 7);
+    return c.toDataURL('image/png').split(',')[1]; }, [barPx, seed]);
+  const png = (b64, name) => ({ name, mimeType: 'image/png', buffer: Buffer.from(b64, 'base64') });
+  await dropFiles(page, [png(await tem(323, 1), 'Talos_A.png')]);
+  const bar = await page.evaluate(() => { const b = _findBurnedBar(images[0].img); applyScaleDetect(0, b.px, 0.2, { bar: b, keep: true });
+    // two rulers on the picture
+    for (let k = 0; k < 2; k++) annotations.push({ type: 'ruler', x1: 100 + k * 50, y1: 100, x2: 200 + k * 50, y2: 100, rulerPanel: images[0].id, color: '#ff8800' });
+    _staleMeasurements; render(); return b.px; });
+  expect(bar).toBeGreaterThan(300);
+  await replaceWith(page, 0, png(await tem(374, 2), 'Talos_B.png'));
+  const t = await shownToast(page);
+  expect(t).toMatch(/the new picture has a 374 px bar/);
+  // was: also "the old image’s burned-in scale bar is not in this one"
+  expect(t).not.toMatch(/not in this one/);
+  expect(await page.evaluate(() => annotations.filter(a => a.type === 'ruler' && a.rulerStale).length)).toBe(2);
+  // Measurements row › Remove the old rulers; the other annotations stay
+  await page.evaluate(() => { annotations.push({ type: 'text', text: 'KP07', x: 10, y: 10 }); checkCompliance(); });
+  await page.locator('#info-modal-bg').getByRole('button', { name: 'Remove the old rulers' }).click();
+  expect(await page.evaluate(() => [annotations.filter(a => a.type === 'ruler').length, annotations.filter(a => a.type === 'text').length])).toEqual([0, 1]);
+  expect(await shownToast(page)).toMatch(/2 rulers drawn on the old picture removed/);
+  expect(errors).toEqual([]);
+});
+
+test('fluor6-04: an inset’s pixel size is described as its parent’s (read from ImageJ metadata), and its history starts from the parent’s first file', async ({ page }) => {
+  const errors = await loadApp(page);
+  const W = 128, H = 128;
+  await dropFiles(page, [tif(tiff16(rods(W, H, 1), W, H, ij(Buffer.from('micron')), 1 / 0.065), 'C1-ORCA_f1_Phase.tif')]);
+  await page.evaluate(() => { selectedPanel = 0; addLinkedInset(0.1, 0.1, 0.4, 0.4); render(); });
+  // ⇄ Replace the parent with the EMCCD file (another size, its own 0.16 µm/px)
+  await replaceWith(page, 0, tif(tiff16(rods(64, 64, 2), 64, 64, ij(Buffer.from('\\u00B5m', 'latin1')), 1 / 0.16), 'C1-iXon_f3_Phase.tif'));
+  const r = await page.evaluate(() => { render(); const ins = images.find(im => im.insetOf != null), J = _rtText(formatLabel(ins.label));
+    const hist = _panelHistoryText(); const i = hist.indexOf(`── ${J} ──`), j = hist.indexOf('\n── ', i + 5);
+    return { J, methods: generateMethodsParagraph(), block: hist.slice(i, j < 0 ? undefined : j), um: ins.umPerPx }; });
+  expect(r.um).toBe(0.16);
+  // was: "set by hand for panel B (0.16 µm per pixel)"
+  expect(r.methods).not.toMatch(new RegExp(`set by hand for panel ${r.J}`));
+  expect(r.methods).toMatch(/read from ImageJ metadata for panels A and B/);
+  // was: "import: file=C1-iXon_f3_Phase.tif" and "calibrate: … source=set by hand"
+  expect(r.block).toMatch(/import: file=C1-ORCA_f1_Phase\.tif/);
+  expect(r.block).toMatch(/parentReplaced: from=C1-ORCA_f1_Phase\.tif, to=C1-iXon_f3_Phase\.tif/);
+  expect(r.block).not.toMatch(/source=set by hand/);
+  expect(errors).toEqual([]);
+});

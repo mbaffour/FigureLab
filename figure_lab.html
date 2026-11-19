@@ -4599,7 +4599,9 @@ function _replacePlan(im, d){
   const rs=_rulersOf(im);
   if(rs.length){ note(`${rs.length} ruler${rs.length>1?'s':''} drawn on the old picture ${rs.length>1?'give':'gives'} no length until ${rs.length>1?'they are':'it is'} dragged onto the new one`,'warn'); warn=true; }
   const lostCh=(im.channels||[]).length;
-  if(lostCh) note(`${lostCh} channel overlay${lostCh>1?'s':''} kept from the old field — if ${lostCh>1?'they':'it'} belonged to it, use ⇄ beside each channel in ⚙ › Channels to swap ${lostCh>1?'them':'it'} too (their ranges are kept)`,'kept');
+  const odd=(im.channels||[]).filter(ch=>ch&&ch.img&&((ch.img.naturalWidth||ch.img.width)!==nw||(ch.img.naturalHeight||ch.img.height)!==nh));
+  if(odd.length){ note(`${odd.length} channel overlay${odd.length>1?'s':''} of the old field ${odd.length>1?'are':'is'} ${(odd[0].img.naturalWidth||odd[0].img.width)}×${(odd[0].img.naturalHeight||odd[0].img.height)} px and the new picture ${nw}×${nh} px — another field at another pixel size, stretched over it: ⇄ beside each channel in ⚙ › Channels swaps in the same field’s file (✓ Check journal compliance fails it until then)`,'warn'); warn=true; }
+  else if(lostCh) note(`${lostCh} channel overlay${lostCh>1?'s':''} kept from the old field — if ${lostCh>1?'they':'it'} belonged to it, use ⇄ beside each channel in ⚙ › Channels to swap ${lostCh>1?'them':'it'} too (their ranges are kept)`,'kept');
   // The caption and metadata notes were written for the old picture; they stay, and are
   // named, so a gel's note does not go on captioning a swim plate unseen (newcomer3-09),
   // nor the old plate's lab-book page on the new photo's metadata row (charts4-08). A
@@ -4637,7 +4639,12 @@ function _replaceInto(im, d){
   if(c.bits>8) im.srcBits=c.bits; else if(d.raw==null) delete im.srcBits;
   const kept=_reapplyNative(im, plan.nl);
   if(kept&&kept.moved){ const t=`display range ${kept.was} could not be kept exactly: it is ${kept.now} now`; plan.notes.push(t); plan.items.push({t, kind:'warn'}); plan.warn=true; }
-  else if(kept&&kept.ok){ const t=`display range ${kept.now} (native values) kept`; plan.notes.unshift(t); plan.items.unshift({t, kind:'kept'}); }
+  else if(kept&&kept.ok){ const t=`display range ${kept.now} (native values) kept`; plan.notes.unshift(t); plan.items.unshift({t, kind:'kept'});
+    // …but a range set for another camera may not fit this file at all (fluor6-03).
+    const cl=_clipShare(im);
+    if(cl&&(cl.hi>=0.3||cl.lo>=0.999)){ const r=_rawOf(im), f=v=>_fmtCounts(v,r);
+      const t2=`${Math.round((cl.hi>=0.3?cl.hi:cl.lo)*100)} % of the new file’s pixels are ${cl.hi>=0.3?`above White (${f(cl.w)})`:`below Black (${f(cl.b)})`} — it reads ${f(cl.min)}–${f(cl.max)}, so the kept range ${cl.hi>=0.3?'saturates':'blanks'} it: set Black/White for this file in ⚙`;
+      plan.notes.push(t2); plan.items.push({t:t2, kind:'warn'}); plan.warn=true; } }
   if(c.page>0){ im.srcPage=c.page; im.srcPages=c.pages||undefined; } else { delete im.srcPage; delete im.srcPages; }
   im._metaUmPerPx=c.umPerPx>0?c.umPerPx:0; im._metaCalibSource=c.source||'';
   if(c.unread) im._metaCalibUnread=c.unread; else delete im._metaCalibUnread;
@@ -4651,8 +4658,13 @@ function _replaceInto(im, d){
   // A projection's record names the panels it was computed from; this file is not that.
   im._projection=undefined; im._importCrop=undefined; im._sbSkip=undefined;
   // Where the old picture's burned-in bar or ruler sat says nothing about the new one.
-  if(im.sbBurnedIn){ const t='the old image’s burned-in scale bar is not in this one — 🔍 Auto-detect or switch its bar on'; plan.notes.push(t); plan.items.push({t, kind:'info'}); }
-  delete im.sbAvoid; delete im.sbBurnedIn;
+  // Said once: a toast read both "the new picture has a 374 px bar" and "the old image’s
+  // burned-in scale bar is not in this one" (phage6-15).
+  if(im.sbBurnedIn&&!(plan.dropped&&plan.dropped.newBarPx>0)){
+    if(d._bar===undefined){ try{ d._bar=_findBurnedBar(d.img)||null; }catch(e){ d._bar=null; } }
+    const t=d._bar?`the old picture’s burned-in bar was its scale bar; the new one has a ${+d._bar.px.toFixed(1)} px bar of its own — 🔍 Auto-detect it in ⚙ to keep it as the scale bar`:'the old picture’s burned-in bar was its scale bar, and no bar was found in the new one — switch FigureLab’s bar on in ⚙';
+    plan.notes.push(t); plan.items.push({t, kind:'info'}); }
+  delete im.sbAvoid; delete im.sbBurnedIn; delete im._sbBurnedAt;
   im._adjCache=undefined; im._adjKey=undefined; im._cropCache=undefined; im._cropKey=undefined;
   // A new array, never a push: undo snapshots share the old one by reference.
   im._replaced=[...(im._replaced||[]), {from:was, to:_sourceName(im)||d.name, at:new Date().toISOString(),
@@ -4714,6 +4726,7 @@ async function replacePanelImage(pid, f){
   // A cleared calibration is made again from the new picture in one step: its bar is
   // found, and the user says what length it shows (phage5-01).
   if(plan.dropped&&plan.dropped.newBarPx>0) toastAction(msg, 'warn', '🔍 Calibrate on its bar…', ()=>{ const k=_pidx(pid); if(k>=0) autoDetectScaleBar(k); });
+  else if(annotations.some(a=>a&&a.type==='ruler'&&a.rulerStale&&_withInsets(im).some(p=>p.id===a.rulerPanel))) toastAction(msg, 'warn', '🗑 Remove the old rulers', ()=>removeStaleRulers(pid));
   else toast(msg, (plan.warn||pm)?'warn':'ok');
   return true;
 }
@@ -6488,6 +6501,32 @@ function _reapplyNative(o, nl){
   _setLevelNative(o,'white',nl.w); _setLevelNative(o,'black',nl.b);
   const now=_rangeText(o);
   return now===nl.text ? {ok:true, now} : {moved:true, was:nl.text, now};
+}
+// The share of a picture's (or channel's) native samples at or above its White point,
+// and at or below its Black: {hi, lo, min, max} in 0–1, or null without native samples.
+// A range kept across a camera swap put 92 % of an EMCCD phase field above White, and the
+// compliance check passed it as "Within normal range" (fluor6-03). Sampled, and cached.
+const _clipShareMemo=new WeakMap();   // native samples → {key, val}: nothing stored on the panel
+function _clipShare(o){
+  const r=_rawOf(o); if(!r||!r.data||!r.data.length) return null;
+  const nl=_nativeLevels(o); if(!nl) return null;
+  const key=`${nl.b}|${nl.w}|${r.data.length}|${r.w}x${r.h}`;
+  const hit=_clipShareMemo.get(r); if(hit&&hit.key===key) return hit.val;
+  const D=r.data, n=D.length, st=Math.max(1,Math.floor(n/60000)); let hi=0, lo=0, k=0, mn=Infinity, mx=-Infinity;
+  for(let i=0;i<n;i+=st){ const v=D[i]; if(v>=nl.w) hi++; if(v<=nl.b) lo++; if(v<mn) mn=v; if(v>mx) mx=v; k++; }
+  const out={hi:hi/k, lo:lo/k, min:mn, max:mx, b:nl.b, w:nl.w};
+  _clipShareMemo.set(r,{key, val:out}); return out;
+}
+// Shown pictures (and merge channels) most of whose pixels sit at White or Black: [text].
+function _ckClipped(P){
+  const out=[];
+  (P||[]).forEach(im=>{ if(!im||im.type==='chart'||im.type==='genemap') return;
+    const L=_rtText(formatLabel(im.label))||'?';
+    [im,...(im.channels||[])].forEach((o,ci)=>{ const c=_clipShare(o); if(!c) return;
+      const who=ci?`${L} (${_capChanName(o)||'channel '+(ci+1)})`:L;
+      if(c.hi>=0.3) out.push(`${who}: ${Math.round(c.hi*100)} % of pixels at or above White (${_fmtCounts(c.w,_rawOf(o))}; the file reads ${_fmtCounts(c.min,_rawOf(o))}–${_fmtCounts(c.max,_rawOf(o))})`);
+      else if(c.lo>=0.999) out.push(`${who}: ${Math.round(c.lo*100)} % of pixels at or below Black (${_fmtCounts(c.b,_rawOf(o))}; the file reads ${_fmtCounts(c.min,_rawOf(o))}–${_fmtCounts(c.max,_rawOf(o))}) — it shows blank`); }); });
+  return out;
 }
 // The range a channel already has elsewhere in the figure — another panel, or a merge's
 // channel, of the same channel with native samples — for a channel added or swapped in.
@@ -16153,6 +16192,7 @@ function _checkCompliance(asJ){
   // while the label line beside it already counted the shown panels only.
   const uncal=_P.filter(im=>im.sbOn&&!(im.umPerPx>0)).length;
   const _sbNotDrawn=_scaleBarsNotDrawn();
+  const _twoBars=layoutMode==='freeform'?[]:_P.filter(_ckTwoBars);
   const _Gc=gridGeom();
   const _rowHs=_Gc ? (Array.isArray(_Gc.ph)?_Gc.ph:[_Gc.ph]) : [gi('panel-h')];
   const _minRowH=Math.min(..._rowHs);
@@ -16160,6 +16200,7 @@ function _checkCompliance(asJ){
   // the printed-width target, and dpi/96 is only the right scale without one.
   const exportPx=W*H*Math.pow(_pf.scale,2);
   const extreme=_P.filter(im=>(im.gamma&&(im.gamma<0.4||im.gamma>2.5))||im.brightness>2||im.brightness<0.4||im.contrast>2).length;
+  const _clipped=_ff?[]:_ckClipped(_P);
   // Insets likewise: an orphaned inset that is hidden cannot mislead a reader.
   const _orphanInsets=_shownPanels.filter(im=>im.insetOrphaned).length;
   const _linkedInsets=_shownPanels.filter(im=>im.insetOf).length;
@@ -16244,13 +16285,18 @@ function _checkCompliance(asJ){
     // A calibrated bar that falls outside the drawable range is simply not painted —
     // no bar, no label, no handle. Calibration alone therefore cannot be the test:
     // a mistyped µm/px used to ship a figure with no scale bar and a green report.
-    {label:'Scale bar drawn', ok:_sbNotDrawn.length===0, warn:false,
+    {label:'Scale bar drawn', ok:_sbNotDrawn.length===0&&!_twoBars.length, warn:!_sbNotDrawn.length&&_twoBars.length>0,
       note:_sbNotDrawn.length
         ? `${_sbNotDrawn.length} scale bar(s) enabled but NOT drawn — ${_sbNotDrawn.map(s=>`${esc(s.label)}: ${esc(s.why)}`).join('; ')}`
+        : _twoBars.length
+        ? `two scale bars on ${esc(_listAnd(_twoBars.map(im=>_rtText(formatLabel(im.label))||'?')))} — the bar burned into the picture (${esc(_listAnd(_twoBars.map(im=>{ const b=_sbBurnedGeom(im); return b&&b.um>0?_sbLabel({sbUm:b.um,sbUnit:_sbUnitFor(b.um)}):'in the image'; })))}) and FigureLab’s own: keep one — the image’s bar as the scale bar, or FigureLab’s with the old one cropped off`
         : (_P.some(im=>im.sbOn&&im.umPerPx>0)?(uncal?'Every calibrated scale bar is drawn (the uncalibrated ones above are not)':'Every enabled scale bar is drawn ✓'):'Does not apply — no calibrated scale bar is switched on'),
+      fix:!_sbNotDrawn.length&&_twoBars.length?{a:'twobarskeep',t:'Keep the image’s bar only'}:null,
+      fix2:!_sbNotDrawn.length&&_twoBars.some(im=>_sbCropOffPct(im)!=null)?{a:'twobarscrop',t:'Crop the image’s bar off'}:null,
       info:!_sbNotDrawn.length&&!_P.some(im=>im.sbOn&&im.umPerPx>0), uncounted:!_sbNotDrawn.length&&!_P.some(im=>im.sbOn&&im.umPerPx>0),
       ...(_sbNotDrawn.some(s=>s.cover)?{fix:{a:'insetclear',t:'Move the inset clear'}}:{})},
-    {label:'Adjustment sanity', ok:extreme===0, warn:extreme>0, note:extreme?`${extreme} panel(s) with extreme brightness/contrast/gamma`:'Within normal range ✓'},
+    {label:'Adjustment sanity', ok:extreme===0&&!_clipped.length, warn:extreme>0||_clipped.length>0,
+      note:(extreme?`${extreme} panel(s) with extreme brightness/contrast/gamma`:'')+(_clipped.length?`${extreme?'; ':''}display range saturates the picture — ${esc(_clipped.join('; '))}: set Black/White for ${_clipped.length>1?'these files':'this file'} in ⚙ (a range kept from another camera or file does not fit it)`:'')||'Within normal range ✓'},
     // Compared panels showing the same channel at different display ranges is the
     // classic silent unfairness: the reader assumes GFP in A and GFP in B were shown the
     // same way. A warning, not a failure — sometimes it is deliberate, and the caption
@@ -16298,6 +16344,7 @@ function _checkCompliance(asJ){
   { const gr=_gelComplianceRow(_shownPanels); if(gr) checks.push(gr); }
   { const cr=_chartDataComplianceRow(); if(cr) checks.push(cr); }
   { const mr=_measComplianceRow(); if(mr) checks.push(mr); }
+  { const mm=_mergeMatchRow(_P); if(mm) checks.push(mm); }
   { const cf=_chartFitRow(); if(cf) checks.push(cf); }
   { const sr=_chartSigRow(); if(sr) checks.push(sr); }
   checks.push(_reuseComplianceRow());
@@ -16391,6 +16438,17 @@ function _auditFix(action){
   else if(action==='ckkeycolours'){ _ckKeyColoursFix(); }
   else if(_CK_LAYOUT_FIX[action]){ _ckFix(action); }
   else if(action==='sboffuncal'){ scaleBarsOffUncalibrated(); }
+  else if(action==='twobarskeep'||action==='twobarscrop'){
+    const L=_figurePanels().filter(_ckTwoBars);
+    if(L.length){ pushUndo(); const done=[], no=[];
+      L.forEach(im=>{ const nm=_rtText(formatLabel(im.label))||'?', b=_sbBurnedGeom(im);
+        if(action==='twobarskeep'){ im.sbOn=false; im.sbBurnedIn={um:b&&b.um>0?b.um:im.sbUm, unit:_sbUnitFor(b&&b.um>0?b.um:im.sbUm)}; done.push(nm); }
+        else { const pct=_sbCropOffPct(im); if(pct!=null){ im.cropB=pct; im._cropCache=undefined; im._cropKey=undefined; done.push(`${nm} (bottom ${_ckF1(pct)} %)`); } else no.push(nm); } });
+      renderImgList(); scheduleRender(0);
+      toast(action==='twobarskeep'?`The bar in the image is the scale bar of ${_listAnd(done)} — FigureLab’s is off`
+        :`${done.length?`The image’s own bar cropped off ${_listAnd(done)} — ⚙ › Crop gives it back`:''}${no.length?`${done.length?'; ':''}${_listAnd(no)}: the bar is not at the bottom edge, so crop it in ⚙ › Crop`:''}`, no.length?'warn':'ok'); }
+  }
+  else if(action==='rmstalerulers'){ if(m) m.remove(); removeStaleRulers(); return; }
   else if(action==='noscale'){
     // The pictures the row asked about need no scale: marked, one undo step, kept with the figure.
     const L=(layoutMode==='freeform'?freeformElements.filter(e=>e&&!e.hidden):_figurePanels()).filter(_ckMicrographNoScale);
@@ -22066,7 +22124,25 @@ function _measComplianceRow(){
   if(!ms.length&&!rs.length) return null;
   const notes=ms.map(m=>`${esc(_measName(m))}${m.panel?` on panel ${esc(m.panel)}`:''} was made on ${esc(m.stale.was||'the old picture')}, since replaced by ${esc(m.stale.now||'another file')} — left out of the CSV; measure again or remove it (× in Measure)`);
   if(rs.length) notes.push(`${rs.length} ruler${rs.length>1?'s were':' was'} drawn on a picture since replaced — no length is printed until ${rs.length>1?'they are':'it is'} dragged onto the new one`);
-  return {label:'Measurements', ok:false, warn:true, note:notes.join('; ')};
+  return {label:'Measurements', ok:false, warn:true, note:notes.join('; '), fix:rs.length?{a:'rmstalerulers',t:'Remove the old rulers'}:null};
+}
+_GENERAL_ROWS.push('Merge channels match');
+// A merge's channels that are not the size of its base: another field, stretched over it.
+// ⇄ on a channel refuses such a file, but ⇄ Replace image on the merge's base took one and
+// left the old field's channels on it, with only a toast to say so (fluor6-02).
+function _mergeMismatch(im){
+  const b=im&&(im.img||im._imgEl); if(!b||!(im.channels||[]).length) return [];
+  const bw=b.naturalWidth||b.width, bh=b.naturalHeight||b.height;
+  return im.channels.filter(c=>c&&c.img&&((c.img.naturalWidth||c.img.width)!==bw||(c.img.naturalHeight||c.img.height)!==bh));
+}
+function _mergeMatchRow(P){
+  const bad=(P||[]).filter(im=>_mergeMismatch(im).length);
+  if(!bad.length) return null;
+  const d=o=>`${o.naturalWidth||o.width}×${o.naturalHeight||o.height}`;
+  return {label:'Merge channels match', ok:false, warn:false,
+    note:bad.map(im=>{ const L=esc(_rtText(formatLabel(im.label))||'?'), ch=_mergeMismatch(im);
+      return `${L}: the base is ${d(im.img||im._imgEl)} px but ${esc(_listAnd(ch.map(c=>`${_capChanName(c)||c.name||'a channel'} (${d(c.img)} px)`)))} ${ch.length>1?'are':'is'} not — another field at another pixel size, stretched over it`; }).join('; ')
+      +' — replace those channels with the same field’s files (⇄ beside each in ⚙ › Channels) or remove them'};
 }
 _GENERAL_ROWS.push('Chart room');
 // Compliance: a chart drawn too small for what it holds — its plot squeezed to a sliver by
@@ -23026,6 +23102,11 @@ function _syncInsetFromParent(inset){
   // the new field while its Images row, metadata.csv and PANEL_HISTORY named the old one,
   // and said its 16-bit samples were "not retained" (fluor4-03).
   inset.name=p.name; inset.srcBits=p.srcBits;
+  // …and where its pixel size came from, and the parent's replacements: Methods said "set by
+  // hand for panel J" for an inset of a parent read from ImageJ metadata, and J's history
+  // named the old file with no replace step (fluor6-04).
+  for(const k of ['_metaUmPerPx','_metaCalibSource','_metaCalibUnread','_calibHow','_calibCopy','_calibDropped','_calibKept']){
+    if(p[k]!==undefined) inset[k]=p[k]; else delete inset[k]; }
   if(p.srcPage){ inset.srcPage=p.srcPage; inset.srcPages=p.srcPages; } else { delete inset.srcPage; delete inset.srcPages; }
   if(newPic){ inset._adjCache=undefined; inset._adjKey=undefined; inset._compCache=undefined; inset._compKey=undefined;
     inset._cropCache=undefined; inset._cropKey=undefined; }
@@ -23086,7 +23167,10 @@ function _panelHistory(im, letter){
   // A merge's channel swaps (⇄ beside a channel) are listed with the channel they changed
   // and that channel's own native samples — they are not the panel's base file.
   const R=im._replaced||[], RB=R.filter(r=>!r.channel);
-  const first=RB.length?RB[0]:null;
+  // An inset's first file is its parent's first: its import named the parent's new file, as
+  // if it had always shown it (fluor6-04). The parent's swaps follow as parentReplaced.
+  const PR=im.insetOf!=null?((_findPanelById(im.insetOf)||{})._replaced||[]).filter(r=>!r.channel):[];
+  const first=RB.length?RB[0]:(PR.length?PR[0]:null);
   ops.push(first
     ? {op:'import', file:first.from||'(unnamed)', ...(first.fromPixels?{pixels:first.fromPixels}:{}), ...(first.fromNotes&&first.fromNotes.length?{converted:first.fromNotes.join('; ')}:{})}
     : {op:'import', file:_sourceName(im)||'(unnamed)', pixels:dims, nativeSamples:native, ...(im._importNotes&&im._importNotes.length?{converted:im._importNotes.join('; ')}:{})});
@@ -25437,8 +25521,17 @@ function copyCalibrationToTicked(srcIdx){
   // The copies draw the source's bar length — the bar burned into it when that is its scale
   // bar — so two compared micrographs do not ship a 5 µm and a 10 µm bar (newcomer4-02).
   const len=src.sbBurnedIn&&src.sbBurnedIn.um>0?{um:src.sbBurnedIn.um, unit:src.sbBurnedIn.unit||_sbUnitFor(src.sbBurnedIn.um)}:(src.sbUm>0?{um:src.sbUm, unit:src.sbUnit||_sbUnitFor(src.sbUm)}:null);
+  // A source whose scale bar is the one burned into it hands that choice on to a picture
+  // with a bar of the same length burned in (the same scanner's snapshots): it used to get
+  // FigureLab's bar drawn beside its own — two bars on B and C, one on A (newcomer6-08).
+  const sb=src.sbBurnedIn?_sbBurnedGeom(src):null;
   ticked.forEach(i=>{ const im=images[i]; im.umPerPx=src.umPerPx; im._calibCopy={from, fromId:src.id, fromFile:_sourceName(src)||'', how, um:src.umPerPx, at:new Date().toISOString()};
-    if(len){ im.sbUm=len.um; im.sbUnit=len.unit; } _afterCalibration(im); names.push(`${_rtText(formatLabel(im.label))||'?'} (${_sbLabel(im)} bar)`); });
+    let own=null; if(sb&&!im.sbBurnedIn){ try{ own=_findBurnedBar(im.img); }catch(e){} if(own&&!(Math.abs(own.px/sb.px-1)<=0.015)) own=null; }
+    if(own){ im.sbBurnedIn={...src.sbBurnedIn}; im.sbOn=false; im._sbBurnedAt=_sbBurnedRecord(im.img, own, src.sbBurnedIn.um);
+      const W=im.img.naturalWidth||im.img.width, H=im.img.naturalHeight||im.img.height; im.sbAvoid={x0:own.x-W*0.03, x1:own.x+own.px+W*0.03, y0:own.y-H*0.09, y1:own.y+H*0.04};
+      names.push(`${_rtText(formatLabel(im.label))||'?'} (its own ${_sbLabel({sbUm:src.sbBurnedIn.um,sbUnit:_sbUnitFor(src.sbBurnedIn.um)})} bar in the image kept, none drawn)`); return; }
+    if(im.sbBurnedIn){ names.push(`${_rtText(formatLabel(im.label))||'?'} (its ${_sbLabel({sbUm:im.sbBurnedIn.um,sbUnit:im.sbBurnedIn.unit||_sbUnitFor(im.sbBurnedIn.um)})} bar in the image)`); return; }
+    if(len){ im.sbUm=len.um; im.sbUnit=len.unit; } _afterCalibration(im); names.push(`${_rtText(formatLabel(im.label))||'?'} (${_sbLabel(im)} bar${sb?' drawn':''})`); });
   renderImgList(); scheduleRender(0);
   logAction('copyCalibration',{from, to:names.join(', '), umPerPx:src.umPerPx});
   toast(`${_fmtPxSize(src.umPerPx)} from ${from} → ${names.join(', ')}`,'ok');
@@ -26219,7 +26312,9 @@ function generateMethodsParagraph(){
   P.filter(im=>im.channels&&im.channels.some(c=>c.img)).forEach(im=>{
     // The base image plus each channel that has pixels; a channel without them is not drawn.
     const n=1+im.channels.filter(c=>c.img).length;
-    S.push(`Panel ${nm(im)} is a composite of ${n} channels combined by screen blending, each cropped to the same field of view.`);
+    const odd=_mergeMismatch(im);
+    S.push(odd.length?`Panel ${nm(im)} is a composite of ${n} channels combined by screen blending; ${_listAnd(odd.map(c=>_capChanName(c)||c.name||'a channel'))} ${odd.length>1?'have':'has'} other pixel dimensions than the base image and ${odd.length>1?'were':'was'} scaled to its field.`
+      :`Panel ${nm(im)} is a composite of ${n} channels combined by screen blending, each cropped to the same field of view.`);
     // A merged channel's own display range is an adjustment too; it used to be left out,
     // so a merge whose GFP channel was stretched read as unadjusted.
     // Channels kept at their own bit depth are stated in their own values with the rest
@@ -39358,6 +39453,7 @@ function _rulerTableRefresh(){
       </table>
       ${st.length?`<div class="ruler-stats" style="font-size:10px;margin-top:4px;line-height:1.5">${st.map(s=>
         `<div><b>${esc(s.name)}</b> · panel ${esc(s.panel)}: n = ${s.n}, ${s.meanText}${s.n>1?` ± ${s.sdText}`:''} ${esc(s.unit)}${s.n>1?' (mean ± SD)':''}</div>`).join('')}</div>`:''}
+      ${rows.some(r=>r.m.status==='stale')?`<button class="btn ruler-rm-stale" onclick="removeStaleRulers()" style="width:100%;justify-content:center;margin-top:4px" title="Rulers drawn on a picture ⇄ Replace image has since swapped give no length; remove them all in one step (the other rulers and annotations stay)">🗑 Remove ${rows.filter(r=>r.m.status==='stale').length} ruler${rows.filter(r=>r.m.status==='stale').length>1?'s':''} drawn on the old picture</button>`:''}
       <button class="btn" onclick="exportRulerCSV()" style="width:100%;justify-content:center;margin-top:4px" title="Every ruler with its panel, length and unit, the repeated-measurement summary, and a header stating where each panel's calibration came from">⬇ Ruler lengths CSV</button>
       <div style="font-size:9px;color:var(--muted);line-height:1.35;margin-top:3px">Lengths are measured in the panel's source pixels and its µm/px. An uncalibrated panel, or one turned, flipped, shape-cropped or merged, gets no length.</div>`;
   }
@@ -39372,6 +39468,21 @@ document.addEventListener('change', e=>{
   t.blur(); renderAnnotationList(); scheduleRender(0);
 });
 
+// The rulers left on a replaced picture, removed in one undo step: they were flagged, but
+// clearing six of them took six clicks in Annotations, and Annotate › Clear took the strain
+// labels too (phage6-10). `pid` limits it to one panel's.
+function removeStaleRulers(pid){
+  const ids=pid!=null?_withInsets(images[_pidx(pid)]||{}).map(p=>p.id):null;
+  const gone=annotations.filter(a=>a&&a.type==='ruler'&&a.rulerStale&&(!ids||ids.includes(a.rulerPanel)));
+  if(!gone.length){ toast('No ruler drawn on an old picture is left','ok'); return 0; }
+  pushUndo();
+  annotations=annotations.filter(a=>!gone.includes(a));
+  if(typeof selectedAnnotation!=='undefined') selectedAnnotation=-1;
+  logAction('removeStaleRulers',{n:gone.length});
+  renderAnnotationList(); scheduleRender(0); _rulerTableRefresh();
+  toast(`${gone.length} ruler${gone.length>1?'s':''} drawn on the old picture removed — Ctrl/⌘+Z brings ${gone.length>1?'them':'it'} back`,'ok');
+  return gone.length;
+}
 function exportRulerCSV(){
   const csv=_rulerCSV();
   if(!csv){ toast('No rulers on the figure — draw one with ⊢ Ruler','warn'); return; }
@@ -40848,14 +40959,33 @@ function _findBurnedBar(img){
   // the rows just above and below a bar are not the bar: most of their pixels over its
   // span are far from its value
   const unlike=(y,x0,x1,v)=>{ if(y<0||y>=RH) return y>=RH; let n=0, m=0; for(let x=x0;x<x1;x++){ m++; if(Math.abs(G[y*W+x]-v)>=T*0.6) n++; } return m>0&&n/m>=0.75; };
-  let best=null;
+  const cands=[];
   done.forEach(b=>{
     const h=b.y1-b.y0, len=Math.min(...b.rows.map(r=>r.x1-r.x0));
     if(h<minH||h>Math.max(3,len*0.3)) return;
     const xa=Math.max(...b.rows.map(r=>r.x0)), xb=Math.min(...b.rows.map(r=>r.x1));
-    if(xb-xa<minLen) return;
     if(!unlike(b.y0-1,xa,xb,b.v)||!unlike(b.y1,xa,xb,b.v)) return;
-    if(!best||len>best.len||(len===best.len&&b.y0>best.y0)) best={...b, len, xa, xb};
+    cands.push({...b, len, xa, xb});
+  });
+  // A bar on a backing box — a slide scanner's black bar on a white label box — leaves a
+  // strip of the box beside it (the margin under the bar, or over it) that looks like a
+  // bar too: one value, thin, picture below it, the bar above it, and LONGER than the bar
+  // by the box's side padding. It won as the longest, and a 566-px bar measured 586–667 px
+  // (3.5–18 % low µm/px, newcomer6-04). A strip that touches a bar of the other kind lying
+  // within its span is that bar's backing, not a bar.
+  // A box flush with the bar's ends makes a strip as long as the bar: it is the backing when
+  // the bar has the box's value on both sides (box above it, the strip below).
+  const near=(y,xa,xb,v)=>[y-1,y,y+1].some(yy=>{ if(yy<0||yy>=RH) return false; let n=0,m=0; for(let x=xa;x<xb;x++){ m++; if(Math.abs(G[yy*W+x]-v)<T*0.6) n++; } return m>0&&n/m>=0.75; });
+  const enclosed=(d,v)=>near(d.y0-2,d.xa,d.xb,v)&&near(d.y1+1,d.xa,d.xb,v);
+  const backing=b=>cands.some(d=>d!==b&&d.sign!==b.sign&&d.xa>=b.xa-3&&d.xb<=b.xb+3&&
+    (Math.abs(d.y0-b.y1)<=3||Math.abs(b.y0-d.y1)<=3)&&(d.len<b.len-3||(d.len<=b.len+3&&enclosed(d,b.v))));
+  // The longest wins; of equal lengths, the thickest — a thick bar's anti-aliased top and
+  // bottom rows make one-row boxes of their own, and the lowest of those was measured.
+  let best=null;
+  const th=b=>b.y1-b.y0;
+  cands.forEach(b=>{
+    if(b.xb-b.xa<minLen||backing(b)) return;
+    if(!best||b.len>best.len+2||(Math.abs(b.len-best.len)<=2&&(th(b)>th(best)||(th(b)===th(best)&&b.y0>best.y0)))) best=b;
   });
   if(!best) return null;
   // Measure on the full-resolution rows inside the box (its edge rows left out when it
@@ -40880,7 +41010,7 @@ function _findBurnedBar(img){
     lens.push((z-a-1)+el+er+fl+fr); starts.push(fx0+a-fl);
   }
   lens.sort((p,q)=>p-q); const px=lens[lens.length>>1];
-  return {px:Math.round(px*10)/10, x:Math.round(starts[0]), y:Math.round((ya+yb)/2), bright:best.sign>0};
+  return {px:Math.round(px*10)/10, x:Math.round(starts[0]), y:Math.round((ya+yb)/2), bright:best.sign>0, top:fy0, h:Math.max(1,fy1-fy0)};
 }
 // The height of the label printed with a burned-in bar (its "10 µm"), in source px, or
 // null. Read on the rows above the bar, over its span: past the bar's own rows and the gap
@@ -40892,7 +41022,10 @@ function _burnedLabelPx(img, bar){
   try{
     const W=img.naturalWidth||img.width, H=img.naturalHeight||img.height;
     if(!bar||!(W>0&&H>0)||!(bar.px>4)) return null;
-    const len=bar.px, x0=Math.max(0,Math.round(bar.x-len*0.1)), x1=Math.min(W,Math.round(bar.x+len*1.1));
+    // Over the bar's own span: a window 10 % wider took in the picture beside a scanner's
+    // label box (H&E nuclei read as ink in the gap above the bar), so the label of a bar on
+    // a white box was not found and its 1.4 pt print passed the Text size row (newcomer6-09).
+    const len=bar.px, x0=Math.max(0,Math.round(bar.x+2)), x1=Math.min(W,Math.round(bar.x+len-2));
     const yTop=Math.max(0,Math.round(bar.y-Math.max(len*1.2,H*0.25))), yBot=Math.min(H,Math.round(bar.y+2));
     const w=x1-x0, h=yBot-yTop; if(w<4||h<4) return null;
     const c=document.createElement('canvas'); c.width=w; c.height=h;
@@ -40935,10 +41068,63 @@ function _ckDrawOwnBars(list){
   list=(list||[]).filter(e=>e&&e.im&&e.im.sbBurnedIn);
   if(!list.length) return 0;
   pushUndo();
-  list.forEach(({im})=>{ const b=im.sbBurnedIn; im.sbUm=b.um; im.sbUnit=b.unit||_sbUnitFor(b.um); delete im.sbBurnedIn; im.sbOn=true; });
+  // The image's own bar is cropped off in the same click when it sits at the bottom edge
+  // (an info strip, a scanner's label box): two "100 nm" bars went into every export,
+  // and the check passed them (phage6-14). Elsewhere it is said, and the check names it.
+  const cut=[], left=[];
+  list.forEach(e=>{ const {im}=e; _sbBurnedGeom(im); const b=im.sbBurnedIn; im.sbUm=b.um; im.sbUnit=b.unit||_sbUnitFor(b.um); delete im.sbBurnedIn; im.sbOn=true;
+    const pct=_sbCropOffPct(im); if(pct!=null){ im.cropB=pct; im._cropCache=undefined; im._cropKey=undefined; cut.push(`${e.label} (bottom ${_ckF1(pct)} %)`); } else left.push(e.label); });
   renderImgList(); render();
-  toast(`FigureLab’s scale bar drawn on ${_listAnd(list.map(e=>e.label))} at the figure’s text size, clear of the bar in the image (${_listAnd(list.map(e=>_sbLabel(e.im)))}) — the image’s own bar is still in the picture: crop it out in ⚙ › Crop if you want one bar`,'ok');
+  toast(`FigureLab’s scale bar drawn on ${_listAnd(list.map(e=>e.label))} at the figure’s text size (${_listAnd(list.map(e=>_sbLabel(e.im)))})${cut.length?` — the image’s own bar cropped off ${_listAnd(cut)}; ⚙ › Crop gives it back`:''}${left.length?` — the image’s own bar is still in the picture of ${_listAnd(left)}, clear of FigureLab’s: crop it out in ⚙ › Crop if you want one bar`:''}`,left.length?'warn':'ok');
   return list.length;
+}
+// Where a burned-in bar sits in its picture (source px), what it shows and the height of its
+// label: recorded when Auto-detect measures it, so FigureLab's own bar drawn beside a bar
+// still in the picture is named (phage6-14), the bar can be cropped off in one click, and
+// a copied calibration can keep a matching bar in another picture (newcomer6-08).
+function _sbBurnedRecord(img, b, um){
+  const W=img.naturalWidth||img.width, H=img.naturalHeight||img.height, h=b.h||2, top=b.top!=null?b.top:Math.round(b.y-h/2);
+  let lab=null; try{ lab=_burnedLabelPx(img, b); }catch(e){}
+  return {x:b.x, top, h, px:b.px, bright:!!b.bright, um:+um||0, labelPx:lab||0, w0:W, h0:H};
+}
+// The burned-in bar of a picture, recorded or (for a bar kept in the image before this was
+// recorded) found again; null when there is none or the picture has changed since.
+function _sbBurnedGeom(im){
+  const img=im&&(im.img||im._imgEl); if(!img) return null;
+  const W=img.naturalWidth||img.width, H=img.naturalHeight||img.height, r=im._sbBurnedAt;
+  if(r&&r.px>0) return (r.w0===W&&r.h0===H)?r:null;
+  if(!im.sbBurnedIn) return null;
+  let b=null; try{ b=_findBurnedBar(img); }catch(e){}
+  return b?(im._sbBurnedAt=_sbBurnedRecord(img, b, im.sbBurnedIn.um)):null;
+}
+// Is that bar inside the part of the picture the figure shows?
+function _sbBurnedVisible(im){
+  const b=_sbBurnedGeom(im); if(!b) return false;
+  const g=_cropGeom(im); if(g.rotated) return true;
+  const ox=Math.min(b.x+b.px, g.sx+g.sw)-Math.max(b.x, g.sx), oy=Math.min(b.top+b.h, g.sy+g.sh)-Math.max(b.top, g.sy);
+  return ox>=b.px*0.5&&oy>0;
+}
+// FigureLab's bar drawn on a picture whose own burned-in bar is still shown: two bars.
+function _ckTwoBars(im){ return !!(im&&_scaleBarDrawn(im)&&!im.sbBurnedIn&&_sbBurnedVisible(im)); }
+// The bottom crop (%) that takes a burned-in bar, its label and the box or strip behind it
+// off the picture, or null when the bar is not near the bottom edge (over 25 % to cut).
+function _sbCropOffPct(im){
+  const b=_sbBurnedGeom(im), img=im&&(im.img||im._imgEl); if(!b||!img) return null;
+  const W=img.naturalWidth||img.width, H=img.naturalHeight||img.height;
+  let y=Math.floor(b.top-(b.labelPx>0?b.labelPx*1.6:b.h*3)-2);
+  try{
+    // Up through the label box or info strip behind it: rows of one even value over the bar's span.
+    const x0=Math.max(0,Math.round(b.x)), w=Math.max(1,Math.min(W-x0,Math.round(b.px))), y0=Math.max(0,Math.floor(H*0.7)), hh=Math.max(1,y-y0);
+    if(y>y0){ const c=document.createElement('canvas'); c.width=w; c.height=hh; const x=c.getContext('2d',{willReadFrequently:true});
+      x.drawImage(img,x0,y0,w,hh,0,0,w,hh); const d=x.getImageData(0,0,w,hh).data;
+      const row=r=>{ let s=0,s2=0; for(let i=0;i<w;i++){ const k=(r*w+i)*4, v=(d[k]+d[k+1]+d[k+2])/3; s+=v; s2+=v*v; } const m=s/w; return {m, sd:Math.sqrt(Math.max(0,s2/w-m*m))}; };
+      const ref=row(hh-1);
+      if(ref.sd<12){ let r=hh-1; while(r>0){ const q=row(r-1); if(q.sd>=12||Math.abs(q.m-ref.m)>20) break; r--; } y=y0+r; } }
+  }catch(e){}
+  y-=Math.max(2,Math.round(H*0.004));
+  const pct=(H-y)/H*100;
+  if(!(pct>0)||pct>25) return null;
+  return Math.max(+im.cropB||0, Math.ceil(pct*10)/10);
 }
 function autoDetectScaleBar(imgIdx){
   const im=images[imgIdx]; if(!im||!im.img) return;
@@ -40953,9 +41139,10 @@ function autoDetectScaleBar(imgIdx){
   modal.innerHTML=`<div class="modal" style="max-width:460px;padding:22px">
     <div style="font-weight:600;margin-bottom:10px">Scale bar found</div>
     <div style="font-size:12px;color:var(--muted);margin-bottom:10px">
-      A ${bar.bright?'bright':'dark'} bar <b>${+bar.px.toFixed(1)} px</b> long (measured on the full-resolution image, row ${bar.y}).<br>
+      A ${bar.bright?'bright':'dark'} bar <b>${+bar.px.toFixed(1)} px</b> long (measured on the full-resolution image, row ${bar.y}) — outlined in red below; if that is not the bar, Cancel and use 🔬 Calibrate from image.<br>
       What length does it show?
     </div>
+    <canvas class="sbd-crop" style="display:block;max-width:100%;margin:0 0 10px;border:1px solid var(--border);border-radius:4px;background:#888"></canvas>
     ${btns}
     <div style="font-size:11px;margin:6px 0 2px;display:flex;flex-direction:column;gap:3px">
       <label style="display:flex;gap:6px;align-items:flex-start"><input type="radio" name="sbd-draw" value="draw" checked> <span>Also draw FigureLab's bar — in a corner clear of this one, so the two do not overlap</span></label>
@@ -40974,7 +41161,27 @@ function autoDetectScaleBar(imgIdx){
   modal.querySelector('.sbd-ok').addEventListener('click',()=>{ const v=parseFloat(modal.querySelector('.sbd-val').value);
     if(!(v>0)){ toast('Type the bar’s length','warn'); return; } done(v*_sbUnitFactor(modal.querySelector('.sbd-unit').value)); });
   modal.querySelector('.sbd-cancel').addEventListener('click',()=>modal.remove());
+  // What was measured, on the picture: a scanner's white label box behind a black bar was
+  // measured instead of the bar, and nothing on screen showed which (newcomer6-04).
+  _sbdDrawCrop(modal.querySelector('.sbd-crop'), im.img, bar);
   document.body.appendChild(modal);
+}
+// A crop of the picture around a found bar, the bar outlined, at most 410 px wide.
+function _sbdDrawCrop(cv, img, bar){
+  try{
+    if(!cv||!img||!bar) return;
+    const W=img.naturalWidth||img.width, H=img.naturalHeight||img.height, len=bar.px, bh=bar.h||Math.max(2,len*0.03);
+    const top=bar.top!=null?bar.top:bar.y-bh/2;
+    const x0=Math.max(0,Math.floor(bar.x-len*0.2)), x1=Math.min(W,Math.ceil(bar.x+len*1.2));
+    const y0=Math.max(0,Math.floor(top-Math.max(len*0.3,bh*4))), y1=Math.min(H,Math.ceil(top+bh+Math.max(len*0.15,bh*2)));
+    if(!(x1>x0&&y1>y0)) return;
+    const k=Math.min(1,410/(x1-x0),200/(y1-y0));
+    cv.width=Math.max(1,Math.round((x1-x0)*k)); cv.height=Math.max(1,Math.round((y1-y0)*k));
+    const c=cv.getContext('2d'); c.drawImage(img,x0,y0,x1-x0,y1-y0,0,0,cv.width,cv.height);
+    c.strokeStyle='#ff1f3d'; c.lineWidth=2;
+    c.strokeRect((bar.x-x0)*k-2,(top-y0)*k-2,len*k+4,bh*k+4);
+    cv.dataset.bar=`${Math.round(bar.x)},${Math.round(top)},${+len.toFixed(1)},${Math.round(bh)}`;
+  }catch(e){}
 }
 function applyScaleDetect(imgIdx,barPx,um,opts){
   opts=opts||{};
@@ -40988,6 +41195,7 @@ function applyScaleDetect(imgIdx,barPx,um,opts){
   // clear of it: it used to be drawn exactly on top of it (newcomer3-01).
   const b=opts.bar, W=(im.img&&(im.img.naturalWidth||im.img.width))||0, H=(im.img&&(im.img.naturalHeight||im.img.height))||0;
   if(b&&W&&H) im.sbAvoid={x0:b.x-W*0.03, x1:b.x+barPx+W*0.03, y0:b.y-H*0.09, y1:b.y+H*0.04};
+  if(b&&W&&H) im._sbBurnedAt=_sbBurnedRecord(im.img, b, um);
   const inImg=_sbLabel({sbUm:um,sbUnit:_sbUnitFor(um)});
   let _sbInk='';
   if(opts.keep){
