@@ -385,7 +385,8 @@ async function card(T, i, { open = false } = {}) {
     await btn(T, '✦ Generate Caption').click();
     await p.waitForTimeout(500);
     const cap = await p.locator('#caption-out').inputValue();
-    expect(/\(C\) PhoA western blot/.test(cap) && /\(D\) Plaques/.test(cap) && /\(A\) DAPI/.test(cap), cap);
+    // ux6: Nature's letters are lower-case a, b, c (newcomer6-11), so the caption reads (a), (c), (d)
+    expect(/\(C\) PhoA western blot/i.test(cap) && /\(D\) Plaques/i.test(cap) && /\(A\) DAPI/i.test(cap), cap);
     return cap.slice(0, 120) + '…';
   });
 
@@ -504,7 +505,7 @@ async function card(T, i, { open = false } = {}) {
     await p.waitForTimeout(500);
     const cap = await p.locator('#caption-out').inputValue();
     const meth = await p.locator('#methods-out').inputValue();
-    const s = (cap.match(/The image in panel A is reused[^.]*\./) || [])[0];
+    const s = (cap.match(/The image in panel A is reused[^.]*\./i) || [])[0];
     expect(s && /reused from/.test(meth), 'caption: ' + cap.slice(-160));
     const R = await report(T);
     const r = row(R, 'Image reuse across figures');
@@ -679,7 +680,7 @@ async function card(T, i, { open = false } = {}) {
     const cap = await q.locator('#caption-out').inputValue();
     const capFlag = await q.locator('#caption-stale').isVisible();
     const mflag = q.locator('#methods-stale');
-    expect(/\(A\) GFP/.test(cap) && !capFlag, 'caption did not follow the swap: ' + cap.slice(0, 120));
+    expect(/\(A\) GFP/i.test(cap) && !capFlag, 'caption did not follow the swap: ' + cap.slice(0, 120));
     expect(await mflag.isVisible() && /same day/.test(await q.locator('#methods-out').inputValue()), 'Methods flag not shown');
     const mtxt = (await mflag.innerText()).trim();
     expect(/✎ Rewrite \(replaces your edits\) · Keep mine/.test(mtxt), mtxt);
@@ -705,11 +706,11 @@ async function card(T, i, { open = false } = {}) {
     await L.openSection(T, 'Export');
     const f = q.getByLabel('Name of the green channel');
     await f.fill('LC3'); await f.press('Tab');
-    await q.waitForFunction(() => /\(A\) LC3 \(green\)/.test(document.getElementById('caption-out').value), null, { timeout: 2000 });
+    await q.waitForFunction(() => /\(A\) LC3 \(green\)/i.test(document.getElementById('caption-out').value), null, { timeout: 2000 });
     const kt = await q.locator('#key-text').inputValue();
     const cap = await q.locator('#caption-out').inputValue();
     expect(/LC3 \(green\)/.test(kt) && /DAPI \(blue\)/.test(kt) && !/GFP-LC3/.test(kt) && !(await q.locator('#caption-stale').isVisible()), kt);
-    return `key text: ${kt} | caption: ${(cap.match(/\(A\)[^.]*\./) || [''])[0]}`;
+    return `key text: ${kt} | caption: ${(cap.match(/\(A\)[^.]*\./i) || [''])[0]}`;
   });
 
   await step(T, '8.2c Right-click panel A › ✕ Remove panel: the toast says the letters now skip A and offers 🔤 Relabel A, B, C…; Ctrl/⌘+Z brings A back', async () => {
@@ -727,7 +728,7 @@ async function card(T, i, { open = false } = {}) {
     const t = ((await q.locator('#toast').textContent()) || '').trim();
     const bt = await q.locator('#toast button').allInnerTexts();
     const n1 = await q.evaluate(() => images.filter(Boolean).filter(i => !i.excluded).length);
-    expect(/The letters now skip A/.test(t) && bt.some(x => /Relabel A, B, C/.test(x)) && n1 === 3, t + ' | ' + bt.join('|') + ' | ' + n1);
+    expect(/The letters now skip A/i.test(t) && bt.some(x => /Relabel A, B, C/.test(x)) && n1 === 3, t + ' | ' + bt.join('|') + ' | ' + n1);
     await q.waitForTimeout(400);
     const m1 = await q.evaluate(figState);
     await q.locator('#canvas-wrap').click({ position: { x: 5, y: 5 } }).catch(() => {});
@@ -1057,7 +1058,8 @@ async function card(T, i, { open = false } = {}) {
       const c = t.match(/Compared (\d+) of (\d+) panels/); return !/Comparing with/.test(t) && c && +c[2] >= n - 1; }, nP, { timeout: 180000 });
     await q.waitForTimeout(500);
     const t = await m.innerText();
-    const re = new RegExp('Panel ' + lbl + ' ↔ ' + path.basename(fig1Panel).replace(/\./g, '\\.') + '[^\\n]*');
+    // ux6: under Nature the figure's letters are a b c, while this dialog still writes "Panel G"
+    const re = new RegExp('Panel ' + lbl + ' ↔ ' + path.basename(fig1Panel).replace(/\./g, '\\.') + '[^\\n]*', 'i');
     const hit = (t.match(re) || [])[0];
     const oos = (t.match(/\d+ pairs? (was|were) not checked at (its|their) scale — the other image is outside 0\.1–10× the panel's size[^\n]*/) || [])[0];
     expect(hit && !/similar layout/.test(hit), 'no finding for the exported panel: ' + t.slice(0, 1500));

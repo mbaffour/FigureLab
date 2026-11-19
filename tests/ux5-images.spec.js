@@ -253,7 +253,7 @@ test('fluor5-01, fluor5-13, fluor5-04: a grey channel renamed under Channel name
   await expect(grey).toHaveValue('Cy5');
   await page.evaluate(() => { const i = document.querySelector('#key-names-ui .key-name-in[data-lut="grey"]'); i.value = 'MAP2'; i.dispatchEvent(new Event('change')); render(); });
   const cap = await page.evaluate(() => _captionText());
-  expect(cap).toContain(`(${d}) MAP2.`);                          // was "(D) Cy5."
+  expect(cap).toContain(`(${d}) MAP2 (greyscale).`);              // was "(D) Cy5."; its colour word since round 6 (fluor6-14)
   expect(cap).not.toMatch(/Cy5/);
   expect(cap).toMatch(new RegExp(`\\(${m}\\) Merge of DAPI \\(blue\\), GCaMP6s \\(green\\) and MAP2 \\(grey\\)`));   // was "… and MAP2"
   // ⚙ › Caption note shows the name the caption uses

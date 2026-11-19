@@ -757,13 +757,13 @@ const LANE_X = [348.75, 798.75];          // two sample lanes along the band row
     await L.openSection(T, 'Check');
     await btn(T, '✓ Check journal compliance').click(); await p.waitForTimeout(800);
     const ts = rowOf(await readReport(), 'Text size');
-    expect(ts.icon === '✗' && /drawn smaller than its table’s size to fit its lanes/.test(ts.note) && ts.buttons.includes('Widen A'), JSON.stringify(ts));
+    expect(ts.icon === '✗' && /drawn smaller than its table’s size to fit its lanes/.test(ts.note) && ts.buttons.some(b => /^Widen a$/i.test(b)), JSON.stringify(ts));   // ux6: Nature's letters are a b c (newcomer6-11)
     await L.toasts(T);
-    await p.locator('#info-modal-bg .compliance-row', { hasText: 'Text size' }).locator('button', { hasText: 'Widen A' }).click(); await p.waitForTimeout(800);
+    await p.locator('#info-modal-bg .compliance-row', { hasText: 'Text size' }).locator('button', { hasText: /^Widen a$/i }).click(); await p.waitForTimeout(800);
     const wt = await L.toasts(T);
     const ts2 = rowOf(await readReport(), 'Text size');
     await p.keyboard.press('Escape');
-    expect(/^Panel A now spans all \d columns, so its lanes are wider — Ctrl\+Z undoes it/.test(wt) && ts2.icon === '✓', wt + ' | ' + JSON.stringify(ts2));
+    expect(/^Panel A now spans all \d columns, so its lanes are wider — Ctrl\+Z undoes it/i.test(wt) && ts2.icon === '✓', wt + ' | ' + JSON.stringify(ts2));
     return `before: "${ts.note.slice(0, 90)}…"; Widen A → "${wt}"; after: "${ts2.note.slice(0, 90)}…"`;
   });
 

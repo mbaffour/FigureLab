@@ -726,7 +726,8 @@ const { step, expect, btn } = L;
     const g = p.getByLabel('Name of the Cy5 picture channel');
     await g.fill('MAP2'); await g.press('Enter'); await p.waitForTimeout(500);
     const cap = await caption4();
-    expect(/\(D\) MAP2\./.test(cap) && /\(E\) Merge of DAPI \(blue\), GCaMP6s \(green\), mCherry \(magenta\) and MAP2 \(grey\)/.test(cap) && !/Cy5/.test(cap), 'caption: ' + cap.slice(0, 600));
+    // ux6: a grey channel beside coloured ones says so, "(D) MAP2 (greyscale)." (fluor6-14)
+    expect(/\(D\) MAP2 \(greyscale\)\./.test(cap) && /\(E\) Merge of DAPI \(blue\), GCaMP6s \(green\), mCherry \(magenta\) and MAP2 \(grey\)/.test(cap) && !/Cy5/.test(cap), 'caption: ' + cap.slice(0, 600));
     await btn(T, '✎ Write Methods paragraph').click(); await p.waitForTimeout(500);
     const m = await p.locator('#methods-out').inputValue();
     expect(/MAP2 in greyscale/.test(m), 'Methods: ' + (m.match(/[^.]*greyscale[^.]*\./g) || [m.slice(0, 300)]).join(' '));
@@ -740,7 +741,7 @@ const { step, expect, btn } = L;
     const cap2 = await caption4();
     expect(/merge E takes it for the same file’s channel/.test(tc), 'chip toast: ' + tc);
     expect(/\(B\) GCaMP6f \(green\)\./.test(cap2) && /\(E\) Merge of DAPI \(blue\), GCaMP6f \(green\)/.test(cap2) && !/GCaMP6s/.test(cap2), 'caption after GCaMP6f: ' + cap2.slice(0, 600));
-    return `${lay}; key "${k}"; caption "(D) MAP2." "(E) Merge of … and MAP2 (grey)"; Methods "${(m.match(/[^.;]*MAP2 in greyscale[^.;]*/) || [''])[0].trim()}"; chip toast "${tc}"`;
+    return `${lay}; key "${k}"; caption "(D) MAP2 (greyscale)." "(E) Merge of … and MAP2 (grey)"; Methods "${(m.match(/[^.;]*MAP2 in greyscale[^.;]*/) || [''])[0].trim()}"; chip toast "${tc}"`;
   });
 
   await step(T, '20c. The merge\'s ⚙ › Channels: the mCherry name box › Homer1-mCherry (this merge only); × on MAP2 leaves three channels and Channels per merge passes', async () => {
