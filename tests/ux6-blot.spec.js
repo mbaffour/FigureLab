@@ -16,14 +16,14 @@ const W = 760, PITCH = 120, X0 = 80, HALF = 34;
 const ymw = mw => 70 + (Math.log10(260) - Math.log10(mw)) / (Math.log10(260) - Math.log10(8)) * 640;
 const LADDER = [[100, 1.0], [70, 2.2], [55, 1.0], [35, 1.0], [25, 1.1]];
 // rows [top, bottom) of the full 760-row scan each strip is cut from
-function make(bands, { top, bottom, seed = 1, gain = 1, bg = 1800, noise = 200, smileLane = null, smile = 0 }) {
+function make(bands, { top, bottom, seed = 1, gain = 1, bg = 1800, noise = 200, smileLane = null, smile = 0, blob = 0, x0 = X0 }) {
   const H = bottom - top, R = rng(seed), img = new Float64Array(W * H);
   const lp = (x, xc) => 1 / (1 + Math.exp((Math.abs(x - xc) - HALF) / 5 * 2.2));
   for (let r = 0; r < H; r++) { const y = r + top; for (let x = 0; x < W; x++) { let s = 0;
-    for (const [li, mw, amp, sy] of bands) { const xc = X0 + PITCH * li; if (Math.abs(x - xc) > HALF + 25) continue;
+    for (const [li, mw, amp, sy] of bands) { const xc = x0 + PITCH * li; if (Math.abs(x - xc) > HALF + 25) continue;
       let ym = ymw(mw); if (smileLane === li) ym += smile * ((x - xc) / HALF) ** 2 - smile * 0.4;
       const d = (y - ym) / sy; if (Math.abs(d) > 8) continue; s += gain * amp * lp(x, xc) * Math.exp(-0.5 * d * d); }
-    img[r * W + x] = bg + 900 * (x / W) + s + R.n() * noise; } }
+    img[r * W + x] = bg + 900 * (x / W) + blob * Math.exp(-(((x - 600) / 220) ** 2 + ((y - 250) / 180) ** 2)) + s + R.n() * noise; } }
   const out = new Uint16Array(W * H); for (let i = 0; i < out.length; i++) out[i] = Math.max(0, Math.min(65535, Math.round(img[i]))); return { px: out, H };
 }
 const ladder = () => LADDER.map(([m, k]) => [0, m, 9000 * k, 4.0]);
@@ -276,5 +276,35 @@ test('blot6-11 / blot5-11 / blot2-09: an unlettered strip with a row label is na
   // S1 page title
   const t = await page.evaluate(() => { const c = _s1PageCanvas(images[1], { forPdf: true }); return (c._s1 && c._s1.title) || JSON.stringify(c.items || c._items || '').slice(0, 400); });
   expect(t).toMatch(/The Input: GAPDH strip — uncropped original/);
+  expect(errors).toEqual([]);
+});
+
+test('blot6-07: an empty lane beside faint lanes on an uneven membrane — six lanes on the pitch, the faint lane not 140 px wide, and no advice to type 7 lanes', async ({ page }) => {
+  const errors = await loadApp(page);
+  const Lin = [1.00, 0.72, 1.25, 0.90, 1.05];
+  const inFLAG = make(ladder().concat([2, 3, 4, 5].map(li => [li, li === 3 ? 68 : 78, 9000 * Lin[li - 1] * (li === 3 ? 0.9 : 1), 4.2])), { top: 225, bottom: 420, seed: 631, blob: 700, noise: 260 });
+  await addStrips(page, [tif('rep1_input_blot-FLAG.tif', inFLAG)]);
+  const r = await page.evaluate(() => { runGelAnalysis(0); const a = images[0].gelAnalysis; return { lanes: a.lanes.map(L => [L.x0, L.x1, !!L.inferred]), note: _gelLaneNote(a), wide: _gelWideLanes(a) }; });
+  expect(r.lanes.length).toBe(6);
+  expect(r.lanes[1][2]).toBe(true);                                    // the EV lane, inferred
+  r.lanes.forEach(([x0, x1], i) => { const c = X0 + PITCH * i; expect(Math.abs((x0 + x1) / 2 - c)).toBeLessThan(12); expect(x1 - x0).toBeLessThan(110); });
+  expect(r.wide).toEqual([]);
+  expect(r.note).not.toMatch(/type 7 in Lanes/);
+  expect(errors).toEqual([]);
+});
+test('blot6-04: a smiling reference lane — its curved band is flagged and its box widened, so the ratios to it are not 4% high', async ({ page }) => {
+  const errors = await loadApp(page);
+  await addStrips(page, [tif('rep1_IP-antiFLAG_blot-HA.tif', ipHA(1, { smileLane: 2, smile: 7 })), tif('straight.tif', ipHA(1))]);
+  const r = await page.evaluate(() => [0, 1].map(i => { runGelAnalysis(i); gelSetLadder(i, 0, '55, 35, 25'); gelSetRefLane(i, 2);
+    const R = _gelRows(images[i].gelAnalysis), at = (li, k) => R.find(q => q.laneIdx === li && Math.abs(q.kda - k) < k * 0.1);
+    return { k212a: at(4, 32).relRef, dpdz: at(3, 32).relRef, hc: at(4, 50).relRef, curved: R.filter(q => q.curved).map(q => [q.lane, q.kda && Math.round(q.kda), q.curved]),
+      table: (openGelAnalysis(i), document.getElementById('gel-table').innerText), csv: gelCSV(i) }; }));
+  // The straight copy is the truth the smiling one must match
+  expect(r[1].curved).toEqual([]);
+  near(r[0].k212a, r[1].k212a, 0.02); near(r[0].hc, r[1].hc, 0.02);
+  expect(r[0].curved.every(c => c[0] === 3)).toBe(true);
+  expect(r[0].curved.length).toBeGreaterThanOrEqual(2);
+  expect(r[0].table).toMatch(/curved \(smile [\d.]+ px\), box widened/);
+  expect(r[0].csv).toMatch(/# Curved bands: lane 3 band \d/);
   expect(errors).toEqual([]);
 });

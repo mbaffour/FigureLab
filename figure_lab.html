@@ -8963,8 +8963,23 @@ function _gelFindLanes(S,W,H,forceN){
     if(regular&&ks.filter(k=>k===1).length>=2){
       const unit=d.reduce((s,v)=>s+v,0)/ks.reduce((s,v)=>s+v,0);
       const lw=Math.round(_gelMedian(lanes.map(L=>L.c1-L.c0+1)));
-      const widthsOK=lanes.every(L=>Math.abs((L.c1-L.c0+1)-lw)<=Math.max(3,0.25*lw));
       info.pitch=unit;
+      // A faint lane whose edges never fall back to the background between its neighbours
+      // runs into them (an empty lane beside it, an uneven membrane): 140 px for 85 px lanes,
+      // and the advice was to type one lane more on a blot that had them all (blot6-07). On a
+      // regular pitch, a lane over 1.5× the usual width that runs into a neighbour (no gap of
+      // background between them) and whose centre sits on the pitch is one lane: it is given
+      // the usual width, centred where the pitch puts it. A strong lane that is merely wide
+      // (its soft edges reach further) keeps its edges.
+      { const idx=[0]; ks.forEach((k,i)=>idx.push(idx[i]+k));
+        const norm=lanes.map((L,i)=>i).filter(i=>(lanes[i].c1-lanes[i].c0+1)<=1.3*lw);
+        if(norm.length>=2){ const off=norm.reduce((q,i)=>q+cs[i]-unit*idx[i],0)/norm.length;
+          lanes.forEach((L,i)=>{ const w=L.c1-L.c0+1, g=off+unit*idx[i];
+            const touch=(i>0&&L.c0<=lanes[i-1].c1+1)||(i<lanes.length-1&&L.c1+1>=lanes[i+1].c0);
+            if(w<=1.5*lw||!touch||Math.abs(cs[i]-g)>0.2*unit) return;
+            const c0=Math.max(0,Math.round(g-lw/2)), c1=Math.min(W-1,Math.round(g+lw/2)-1);
+            (info.trimmed=info.trimmed||[]).push({c0:L.c0,c1:L.c1,n0:c0,n1:c1}); L.c0=c0; L.c1=c1; cs[i]=(c0+c1+1)/2; }); } }
+      const widthsOK=lanes.every(L=>Math.abs((L.c1-L.c0+1)-lw)<=Math.max(3,0.25*lw));
       // An empty lane leaves no signal, and numbering would silently skip it: a gap that
       // is a whole multiple of the pitch gets its missing lanes, marked inferred.
       const out=[];
@@ -9301,9 +9316,37 @@ function _gelDetectBands(a,ctx){
     { const hit=(i0,i1)=>{ for(let i=i0;i<=i1;i++){ const y=fr.sy+i+0.5; if(m.Ds[i]>=thr&&!kept.some(b=>y>=b.y0&&y<b.y1)) return true; } return false; };
       const top=hit(0,Math.min(2,fr.H-1)), bot=hit(Math.max(0,fr.H-3),fr.H-1);
       L.edgeSignal=top&&bot?'top and bottom':top?'top':bot?'bottom':undefined; }
+    // A smiling (or frowning) lane bends a band's crown: its ends sit lower (or higher)
+    // than its middle, and a box drawn from the lane's middle cuts them off — the reference
+    // lane of a co-IP read 4% low and every ratio 4% high, with no flag (blot6-04). The bend
+    // is measured; the box is widened by it on that side (never into a neighbour) and the
+    // band is flagged.
+    kept.forEach((b,k)=>{ const dy=_gelCrownBend(ctx,m,b,sig,k>0?kept[k-1].y1:null,k<kept.length-1?kept[k+1].y0:null); if(dy==null||Math.abs(dy)<Math.max(1.5,0.12*(b.y1-b.y0))) return;
+      b.curved=Math.round(dy*10)/10; const ext=GEL_BEND_WIDEN*Math.abs(dy), grow=Math.round(ext);
+      if(dy>0) b.y1=Math.min(fr.sy+fr.H, k<kept.length-1?kept[k+1].y0:Infinity, b.y1+grow);
+      else b.y0=Math.max(fr.sy, k>0?kept[k-1].y1:-Infinity, b.y0-grow); });
     _gelApplyBaseline(a,m,kept);
     L.bands=kept.map(b=>_gelQuantBand(a,ctx,m,b));
   });
+}
+// The box grows by the whole bend: on the tester's smiling co-IP lane that brought the
+// reference band from 4.4% low to within 0.5% (half the bend left it 1.7% low).
+const GEL_BEND_WIDEN=1;
+// How far a band's ends (the outer fifths of the lane) sit below (+) or above (−) its
+// middle, in rows: the signal-weighted centre of each part over the band's rows and a
+// margin. null for a band too faint to tell, or a lane too narrow.
+function _gelCrownBend(ctx,m,b,sig,lo,hi){
+  const fr=ctx.fr, W=fr.W, w=m.c1-m.c0+1; if(w<12) return null;
+  // A neighbouring band (a doublet's other half) is never read as this band's ends.
+  const pad=Math.max(2,Math.round((b.y1-b.y0)/2));
+  const r0=Math.max(0,Math.round(b.y0-fr.sy)-pad,lo!=null?Math.round(lo-fr.sy):0), r1=Math.min(fr.H-1,Math.round(b.y1-fr.sy)-1+pad,hi!=null?Math.round(hi-fr.sy)-1:fr.H-1);
+  let pk=0; for(let r=r0;r<=r1;r++) pk=Math.max(pk,m.D[r]); if(pk<20*sig) return null;
+  const cen=(c0,c1)=>{ let sw=0, sy=0; for(let r=r0;r<=r1;r++){ let s=0, n=0; for(let c=c0;c<=c1;c++){ const v=ctx.S[r*W+c]; if(v===v){ s+=v; n++; } }
+      if(!n) continue; const d=s/n-m.B[r]; if(d>0.2*pk){ sw+=d; sy+=d*r; } } return sw>0?sy/sw:null; };
+  const q=Math.max(2,Math.floor(w/5)), mid=Math.floor(w*3/8);
+  const L=cen(m.c0+1,m.c0+q), R=cen(m.c1-q,m.c1-1), C=cen(m.c0+mid,m.c1-mid);
+  if(L==null||R==null||C==null) return null;
+  return (L+R)/2-C;
 }
 function _gelRequantLane(a,ctx,li){
   const L=a.lanes[li]; if(!L) return;
@@ -9457,7 +9500,8 @@ function _gelAnalyse(im,opts){
     laneMode:N?'forced':'auto', laneCount:N||null,
     // How the lanes were placed, so no lane is ever renumbered without the reader seeing why.
     laneInfo:{pitch:li.pitch, inferredGap:li.inferredGap, inferredEnd:li.inferredEnd, whole:li.mode==='whole',
-      rejected:li.rejected.map(q=>({x0:fr.sx+q.c0, x1:fr.sx+q.c1+1, why:q.why}))},
+      rejected:li.rejected.map(q=>({x0:fr.sx+q.c0, x1:fr.sx+q.c1+1, why:q.why})),
+      ...(li.trimmed?{trimmed:li.trimmed.map(q=>({x0:fr.sx+q.c0, x1:fr.sx+q.c1+1}))}:{})},
     baseline:_gelBaselineFrom(opts,win),
     lanes:lanes.map(L=>({x0:fr.sx+L.c0, x1:fr.sx+L.c1+1, inferred:!!L.inferred, end:L.end?true:undefined, bands:[]})),
     refLane:null, loading:null, ladder:null, edits:0, ...(GEL_DOUBLET_MODES[opts.doublets]&&opts.doublets!=='auto'?{doublets:opts.doublets}:{}) };
@@ -9883,7 +9927,7 @@ function _gelRows(a,im){
       const r={lane:li+1, laneIdx:li, band:bi+1, bandIdx:bi, x0:L.x0, x1:L.x1, inferred:!!L.inferred,
         y0:b.y0, y1:b.y1, yc:b.yc, rf:_gelRf(a,b), volume:b.volume, saturated:!!b.saturated, clipped:b.clipped||0,
         partial:!!b.partial, edge:!!b.edge, overlap:!!b.overlap, slope:!!b.slope, merged:!!b.merged, split:!!b.split, nearNoise:!!b.nearNoise, se:b.se,
-        manual:!!b.manual, resized:!!b.resized, doublet:!!b.doublet, cut:!!b.cut, peak:b.peak, pctLane:null, relRef:null, normLC:null, normLCRef:null, kda:null, extrapolated:false, marker:null,
+        manual:!!b.manual, resized:!!b.resized, doublet:!!b.doublet, curved:b.curved||null, cut:!!b.cut, peak:b.peak, pctLane:null, relRef:null, normLC:null, normLCRef:null, kda:null, extrapolated:false, marker:null,
         // The paired loading lane could not be used (clipped or cut): no normalised value, and said so.
         lcFlag:(lcOK&&a.loading.lanes[li]&&a.loading.lanes[li].saturated)?(a.loading.lanes[li].partial?'PARTIAL':a.loading.lanes[li].overlap?'OVERLAP':'SATURATED'):(lcOK&&a.loading.lanes[li]&&a.loading.lanes[li].missing)?'NO_BAND':'',
         lcVol:lcOK&&a.loading.lanes[li]?a.loading.lanes[li].volume:null};
@@ -9917,6 +9961,9 @@ function _gelWideLanes(a){
 function _gelWideText(a){
   const W=_gelWideLanes(a); if(!W.length) return '';
   const more=W.reduce((s,q)=>s+Math.max(1,q.n-1),0);
+  // A lane table with as many lanes as were found says the count is right (blot6-07).
+  const im=images.find(p=>p&&p.gelAnalysis===a), lt=im&&im.laneTable&&_ltHasContent(im.laneTable)?_ltLanes(im):0;
+  if(lt===a.lanes.length) return `${W.map(q=>`lane ${q.lane} is ${q.w} px wide against ${q.med} px for most lanes`).join('; ')} — the lane table has ${lt} lanes, as found, so ${W.length>1?'they are':'it is'} more likely one lane whose edges did not fall back to the background: drag ${W.length>1?'their':'its'} edges in to the lane`;
   return `${W.map(q=>`lane ${q.lane} is ${q.w} px wide against ${q.med} px for most lanes`).join('; ')} — ${W.length>1?'they':'it'} may be two lanes run together (faint lanes side by side); if so, type ${a.lanes.length+more} in Lanes and ↻ Re-detect`;
 }
 // How the lanes were placed, in words: every inferred lane, and every feature set aside.
@@ -9928,6 +9975,8 @@ function _gelLaneNote(a){
   if(gap.length) parts.push(`${ls(gap)} inferred between detected lanes from the ${p}lane pitch (no signal)`);
   if(end.length) parts.push(`${ls(end)} inferred at the end of the gel from the ${p}lane pitch (no signal) — if that is margin rather than an empty lane, set the lane count`);
   { const w=_gelWideText(a); if(w) parts.push(w); }
+  (I.trimmed||[]).forEach(q=>{ const k=a.lanes.findIndex(L=>L.x0>=q.x0-1&&L.x1<=q.x1+1);
+    if(k>=0) parts.push(`lane ${k+1}'s signal did not fall back to the background at its edges (x ${Math.round(q.x0)}–${Math.round(q.x1)}); it was given the usual lane width on the ${p}pitch — drag its edges if they are wrong`); });
   (I.rejected||[]).forEach(q=>parts.push(`${q.why==='narrow'?'a feature too narrow for a lane (a scratch or streak?)':q.why==='edge'?'a rise into the crop edge':'a feature too faint for a lane'} at x ${Math.round(q.x0)}–${Math.round(q.x1)} was not counted as a lane`));
   return parts.join('; ');
 }
@@ -10400,6 +10449,7 @@ function gelCSV(idx){
     `# Bands cut by the crop edge: ${_gelFlagCount(a,'edge')}${_gelFlagCount(a,'edge')?' — they reach the crop\'s first or last row; their volumes are partial and are excluded from every ratio (cut_by_crop_edge)':''}${_gelEdgeLanes(a).length?`; lane${_gelEdgeLanes(a).length>1?'s':''} ${_listAnd(_gelEdgeLanes(a))} have band-strength signal on the crop's edge rows in no band — a band cut by the crop (or the strip above a well), not measured`:''}`,
     ...(_gelFlagCount(a,'overlap')?[`# Overlapping bands: ${_gelFlagCount(a,'overlap')} — the valley between touching bands sits above the lane's floor (over 5% of the smaller band's net peak), so valley-to-valley under-measures both; excluded from every ratio — use the rolling minimum (overlapping_tails)`]:[]),
     ...(_gelFlagCount(a,'slope')?[`# Sloping background: ${_gelFlagCount(a,'slope')} band(s) where the lane's background trend changes across the band by over 5% of its net peak; the background follows it (the rolling minimum is taken off each lane's straight-line trend) (sloping_background)`]:[]),
+    ...(rows.some(r=>r.curved)?[`# Curved bands: ${rows.filter(r=>r.curved).map(r=>`lane ${r.lane} band ${r.band} (ends ${Math.abs(r.curved)} px ${r.curved>0?'below':'above'} the middle)`).join(', ')} — a smiling or frowning lane; each box was widened toward the bend so more of the crown is integrated`]:[]),
     `# Band flags: merged? = a shoulder or a second crown inside one band (its volume is the total of what may be two bands); split = two touching bands divided at the valley between them; doublet = both bands of a partly resolved doublet measured as one; cut = one band over a doublet cut at the valley the other lanes show; near noise = the volume is under 10 noise SEs (volume_noise_se)`,
     ...(a.doubletSites||[]).map(st=>`# Doublet: ${_gelDoubletText(a,st)}`),
     ...(a.editsLost?[`# WARNING — hand edits not carried over to the ${a.editsLost.on==='image'?'new image':'new crop'}: ${a.editsLost.what.join('; ')}`]:[]),
@@ -11094,6 +11144,7 @@ function _gelRenderModal(){
       if(r.edge) fl.push('<span style="color:var(--warn)" title="This band reaches the crop\'s first or last row: the crop cuts it, so the volume is only the part inside and is excluded from every ratio. Widen the crop and re-detect.">cut by the crop edge</span>');
       if(r.overlap) fl.push('<span style="color:var(--warn)" title="The valley between this band and its neighbour sits well above the lane\'s floor: their tails overlap, and a valley-to-valley line cuts the overlap off both. The volume is an underestimate and is excluded from every ratio — use the rolling minimum for close bands.">overlapping — valley-to-valley under-measures; use rolling minimum</span>');
       if(r.slope) fl.push('<span title="The lane\'s background slopes across this band by a twentieth of its net peak or more. The background follows it (the rolling minimum is taken off the lane\'s straight-line trend), so the volume stands — but the background did real work here.">on a sloping background</span>');
+      if(r.curved) fl.push(`<span style="color:var(--warn)" title="The band's ends sit ${Math.abs(r.curved)} px ${r.curved>0?'below':'above'} its middle (a ${r.curved>0?'smiling':'frowning'} lane): its box was widened toward them so more of the crown is measured. Check it on the preview; drag its edges on the lane profile if needed.">curved (${r.curved>0?'smile':'frown'} ${Math.abs(r.curved)} px), box widened</span>`);
       if(r.merged) fl.push('<span style="color:var(--warn)" title="A shoulder or a second crown inside this band: it may be two bands, and its volume is their total">merged?</span>');
       if(r.split) fl.push(r.cut?'<span title="One band over a doublet, cut at the valley the other lanes show (the doublet is counted as two bands)">cut at the doublet\'s valley</span>':'<span title="Touches its neighbour: the two were divided at the valley between them">split</span>');
       if(r.doublet) fl.push('<span title="Both bands of a partly resolved doublet, measured together (Count the doublet as one band)">doublet, both bands</span>');
