@@ -353,3 +353,109 @@ test('fluor6-04: an inset’s pixel size is described as its parent’s (read fr
   expect(r.block).not.toMatch(/source=set by hand/);
   expect(errors).toEqual([]);
 });
+
+test('fluor6-09: Auto-channels calls a _Phase file Phase (not BF) and keeps FM4-64 by its own name; a phase panel syncs with an OME Phase channel', async ({ page }) => {
+  const errors = await loadApp(page);
+  const W = 64, H = 64;
+  await dropFiles(page, [
+    tif(tiff16(rods(W, H, 1), W, H, ij(Buffer.from('micron')), 1 / 0.065), 'C1-MG1655_ftsZ-mNG_untreated_100x_ORCA_f1_Phase.tif'),
+    tif(tiff16(rods(W, H, 2), W, H, ij(Buffer.from('micron')), 1 / 0.065), 'C2-MG1655_ftsZ-mNG_untreated_100x_ORCA_f1_mNeonGreen.tif'),
+    tif(tiff16(rods(W, H, 3), W, H, ij(Buffer.from('micron')), 1 / 0.065), 'C3-MG1655_ftsZ-mNG_untreated_100x_ORCA_f1_FM4-64.tif'),
+    tif(tiff16(rods(W, H, 4), W, H, ij(Buffer.from('micron')), 1 / 0.065), 'cells_DIC.tif')]);
+  await page.evaluate(() => { autoDetectChannels(); renderImgList(); });
+  const chips = await page.locator('#img-list .f-chan-chip').allTextContents();
+  // was: BF, mNeonGreen, Membrane, BF
+  expect(chips).toEqual(['Phase', 'mNeonGreen', 'FM4-64', 'DIC']);
+  expect(await page.evaluate(() => [images[0].grayscale, images[2].lut, images[3].grayscale])).toEqual([true, 'magenta', true]);
+  // the same name as an OME-TIFF's Phase channel
+  expect(await page.evaluate(() => _chanLabel(images[0]))).toBe('Phase');
+  expect(errors).toEqual([]);
+});
+
+// Pages of one OME time-lapse as the decoder commits them: (C, T) pages with their DeltaT.
+async function omePages(page, frames) {
+  await page.evaluate(async (frames) => {
+    const mk = (g) => { const c = document.createElement('canvas'); c.width = 48; c.height = 48; const x = c.getContext('2d');
+      x.fillStyle = `rgb(${g},${g},${g})`; x.fillRect(0, 0, 48, 48); x.fillStyle = '#fff'; x.fillRect(4 + g % 30, 10, 8, 4); return c.toDataURL('image/png'); };
+    let p = 0;
+    for (let t = 0; t < frames; t++) for (const [ch, lut] of [['Phase', null], ['mNeonGreen', 'green']]) {
+      p++; const src = mk(40 + p * 9);
+      await new Promise(res => { const img = new Image(); img.onload = () => { _commitImage(img, src, 'MG1655_ftsZ-mNG_timelapse_100x_ORCA_pos03.ome.tif',
+        null, { umPerPx: 0.065, source: 'OME-TIFF', page: p, pages: frames * 2, deltaT: t * 1200, timeSource: 'OME-TIFF DeltaT', chan: { name: ch, lut } }); res(); }; img.src = src; });
+    }
+    render();
+  }, frames);
+}
+
+test('fluor6-07: each OME page’s row says its page and time; Auto-channels does not call time points duplicates', async ({ page }) => {
+  const errors = await loadApp(page);
+  await omePages(page, 3);
+  await page.evaluate(() => renderImgList());
+  const pages = await page.locator('#img-list .f-page').allTextContents();
+  expect(pages).toEqual(['p 1/6 · t 0 s', 'p 2/6 · t 0 s', 'p 3/6 · t 20 min', 'p 4/6 · t 20 min', 'p 5/6 · t 40 min', 'p 6/6 · t 40 min']);
+  await page.evaluate(() => autoDetectChannels());
+  // was: "check: A and C and E both Phase; B and D and F both mNeonGreen in the same field"
+  expect(await shownToast(page)).not.toMatch(/both Phase/);
+  expect(errors).toEqual([]);
+});
+
+test('fluor6-05: merges of time-lapse pages keep their page, the caption gives each frame its time, and Methods says it is a time-lapse', async ({ page }) => {
+  const errors = await loadApp(page);
+  await omePages(page, 2);
+  // ⊕ Merge each time point's two pages, then ⏱ Tag from acquisition time
+  await page.evaluate(() => {
+    for (const pair of [[1, 2], [3, 4]]) { renderImgList(); const ids = images.map((im, i) => im && !im.excluded && !(im.channels || []).length && pair.includes(im.srcPage) ? i : -1).filter(i => i >= 0);
+      document.querySelectorAll('#img-list .panel-pick').forEach(c => { c.checked = ids.includes(+c.dataset.pick); }); mergeTickedPanels(); }
+    render(); tagPanelsFromAcquisition(); render(); });
+  const r = await page.evaluate(() => { const M = _figurePanels().filter(im => (im.channels || []).length);
+    return { names: M.map(im => _sourceName(im)), tags: M.map(im => im.tag), cap: _captionText(), methods: generateMethodsParagraph(), letters: M.map(im => _rtText(formatLabel(im.label))) }; });
+  // was: "(source: …pos03.ome.tif)" with no page
+  expect(r.names).toEqual(['MG1655_ftsZ-mNG_timelapse_100x_ORCA_pos03.ome.tif (page 1 of 4)', 'MG1655_ftsZ-mNG_timelapse_100x_ORCA_pos03.ome.tif (page 3 of 4)']);
+  expect(r.tags).toEqual(['0 min', '20 min']);
+  // was: two identical "(E) Merge of Phase (grey) and mNeonGreen (green)." sentences
+  expect(r.cap).toMatch(new RegExp(`\\(${r.letters[1]}\\) Merge of [^.]*, 20 min`));
+  expect(r.methods).toMatch(new RegExp(`Panels ${r.letters[0]} and ${r.letters[1]} are frames of a time-lapse at 0 min and 20 min after the first \\(times from the files’ OME-TIFF DeltaT metadata\\)`));
+  expect(errors).toEqual([]);
+});
+
+test('fluor6-18: the deep audit leaves hidden sources out, and Exposure analysis leaves charts out', async ({ page }) => {
+  const errors = await loadApp(page);
+  await page.evaluate(async () => {
+    const c = document.createElement('canvas'); c.width = 120; c.height = 120; const x = c.getContext('2d');
+    for (let i = 0; i < 400; i++) { x.fillStyle = `hsl(${i * 37 % 360},60%,${30 + i % 40}%)`; x.fillRect((i * 13) % 120, (i * 29) % 120, 9, 9); }
+    const src = c.toDataURL('image/png');
+    for (const n of ['field.png', 'field_copy.png']) await new Promise(res => { const img = new Image(); img.onload = () => { _commitImage(img, src, n); res(); }; img.src = src; });
+    images[1].excluded = true;           // the hidden source a panel was made from
+    addChartElement('line'); closeChartModal(); render();
+  });
+  const audit = await page.evaluate(() => { runAdvancedConsistency(); const m = [...document.querySelectorAll('.modal-bg.open')].pop(); const t = m ? m.textContent : ''; if (m) m.remove(); return t; });
+  // was: "A and B are 100.0% identical — confirm these are different acquisitions"
+  expect(audit).not.toMatch(/identical — confirm these are different acquisitions/);
+  const expo = await page.evaluate(() => { runExposureAnalysis(); const m = [...document.querySelectorAll('.modal-bg.open')].pop(); const t = m ? m.textContent : ''; if (m) m.remove(); return t; });
+  const chartL = await page.evaluate(() => images.find(im => im.type === 'chart').label);
+  // was: the chart's white ground "Overexposed … clipped to white"
+  expect(expo).not.toMatch(new RegExp(`Panel ${chartL}\\b`));
+  expect(errors).toEqual([]);
+});
+
+test('freeform6-17 / freeform6-11: a freeform picture’s default bar fits its field; Auto contrast (shown in freeform) draws a readable bar on a dark picture', async ({ page }) => {
+  const errors = await loadApp(page);
+  await page.evaluate(() => { document.getElementById('layout-mode').value = 'freeform'; setLayoutMode('freeform'); });
+  // a dark 2000 px tile scan at 0.65 µm/px
+  const dark = new Uint16Array(2000 * 400).fill(300); for (let i = 0; i < dark.length; i += 997) dark[i] = 60000;
+  const b = tiff16(dark, 2000, 400, ij(Buffer.from('micron')), 1 / 0.65).toString('base64');
+  await page.evaluate(async (b64) => { const b = atob(b64), u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i);
+    await addFiles([new File([u], 'tile_scan_DAPI.tif', { type: 'image/tiff' })]); }, b);
+  await page.waitForFunction(() => freeformElements.some(e => e && e.type === 'image' && (e._imgEl || e.img)));
+  const el = await page.evaluate(() => { const e = freeformElements.find(e => e.type === 'image'); render(); return { sbUm: e.sbUm, unit: e.sbUnit, skip: e._sbSkip, w: e.w }; });
+  // was: 10 µm (1.3 px on its box), not drawn
+  expect(el.skip).toBeFalsy();
+  expect(el.sbUm).toBeGreaterThanOrEqual(100);
+  // a poster theme's black bar colour; Auto contrast is offered and draws white
+  await page.evaluate(() => { sv('sb-color', '#000000'); });
+  await expect(page.locator('#sb-auto-color')).toBeVisible();
+  await page.locator('#sb-auto-color').check();
+  const ink = await page.evaluate(() => { const e = freeformElements.find(e => e.type === 'image'); const f = _ffFurniture(e); return [f.sb.color, f.sbText && f.sbText.fill]; });
+  expect(ink).toEqual(['#ffffff', '#ffffff']);
+  expect(errors).toEqual([]);
+});

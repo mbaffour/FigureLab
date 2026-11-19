@@ -995,7 +995,7 @@ code{background:var(--bg);padding:1px 5px;border-radius:3px;font-size:10px;color
       <input type="number" id="sb-h" value="4" min="1" max="24" oninput="scheduleRender()"></div>
     <div class="field"><label>Color</label>
       <input type="color" id="sb-color" value="#ffffff" oninput="_sbInkUserSet=true;scheduleRender()" onchange="_sbColorHint()"></div>
-    <div class="field look-grid-part"><label for="sb-auto-color" title="Per panel, white or black for the bar and its text from the brightness of the image beneath — a white bar on a bright-field image is invisible">Auto contrast</label>
+    <div class="field"><label for="sb-auto-color" title="Per panel, white or black for the bar and its text from the brightness of the image beneath — a white bar on a bright-field image is invisible">Auto contrast</label>
       <input type="checkbox" id="sb-auto-color" onchange="_sbInkUserSet=true;scheduleRender()"></div>
     <div class="field"><label>Show text</label>
       <input type="checkbox" id="sb-text" checked onchange="scheduleRender()"></div>
@@ -4386,12 +4386,15 @@ function _commitImage(img,src,name,svgSource,calib,raw){
       if(px+ew>W-10){ px=20; py=Math.max(...ims.map(e=>e.y+e.h))+20; } }
     if(py+eh>H-10||px+ew>W-10){ const k=ims.length%12; px=Math.round((W-ew)/2)+k*24-132; py=Math.round((H-eh)/2)+k*24-132;
       px=Math.max(0,Math.min(W-ew,px)); py=Math.max(0,Math.min(H-eh,py)); }
+    // A calibrated picture's bar fits its field, as in the grid: a fixed 10 µm on a
+    // 0.65 µm/px tile scan was 1.3 px on its box, invisible (freeform6-17).
+    const _fit=cu>0?_sbFitUm(img.naturalWidth*cu):0;
     addFreeformElement({type:'image',src,img,name:name||'',
       x:Math.round(px),y:Math.round(py),w:ew,h:eh,
       brightness:1,contrast:1,cropT:0,cropL:0,cropB:0,cropR:0,cropAngle:0,
       cropShape:'rect',blackPt:0,whitePt:255,grayscale:false,
       invert:false,lut:'none',gamma:1.0,
-      umPerPx:cu, sbUm:10, sbUnit:'µm', sbOn:cu>0, _metaUmPerPx:cu, _metaCalibSource:cs,
+      umPerPx:cu, sbUm:_fit>0?_fit:10, sbUnit:_fit>0?_sbUnitFor(_fit):'µm', sbOn:cu>0, _metaUmPerPx:cu, _metaCalibSource:cs,
       _metaDeltaT:cdt, _metaAcqTime:cat, _metaTimeSource:cts, ...cpg,
       svgSource:svgSource||null, isVector:!!svgSource, raw:raw||null, ...chanInit});
   } else {
@@ -4966,11 +4969,11 @@ function _aspectRatio(w,h){
 // names with no separators.
 const _CHAN_DEFS=[
   {re:/^(merge|merged|composite|overlay)$/, label:'Merge', lut:null, color:'#aaa'},
-  {re:/^(phase|dic|brightfield|bright-field|bf|trans)$/, label:'BF', lut:null, color:'#999'},
+  {re:/^(phase|phasecontrast|phase-contrast|phc|ph[123]|dic|brightfield|bright-field|bf|trans)$/, label:'BF', lut:null, color:'#999'},
   {re:/dapi|hoechst|^nuc(lei|lear|leus)?$/, label:'DAPI', lut:'blue', color:'#48f'},
   {re:/cellmask|cell-mask/, label:'CellMask', lut:'magenta', color:'#e5e'},
   {re:/^wga|wga\d*$/, label:'WGA', lut:'magenta', color:'#e5e'},
-  {re:/^(membrane|mem|fm4-?64|dil|did)$/, label:'Membrane', lut:'magenta', color:'#e5e'},
+  {re:/^(membrane|mem|fm4-?64|fm1-?43|fm5-?95|dil|did)$/, label:'Membrane', lut:'magenta', color:'#e5e'},
   {re:/phalloidin|^f-?actin$/, label:'Phalloidin', lut:'magenta', color:'#e5e'},
   {re:/mitotracker|^tmrm$/, label:'MitoTracker', lut:'magenta', color:'#e5e'},
   {re:/lysotracker/, label:'LysoTracker', lut:'magenta', color:'#e5e'},
@@ -4989,6 +4992,7 @@ const _CHAN_DEFS=[
 // The file's own word for a named fluorophore or indicator, kept as the channel's name:
 // its family (GFP, RFP) gives only the colour (fluor4-09, fluor5-05).
 const _CHAN_OWN_WORD=/^(mneongreen|venus|yfp|eyfp|fitc|citrine|m?clover\d?|memerald|mwasabi|mruby\d?|mkate2?|mapple|morange2?|mstrawberry)$|gcamp|geco|rcamp|snfr$|^dlight|^grab-/i;
+function _greyChanLabel(t){ t=String(t||'').toLowerCase(); return /phase|^phc$|^ph\d$/.test(t)?'Phase':/dic/.test(t)?'DIC':'BF'; }
 function _chanDefOfToken(t){
   for(const m of _CHAN_DEFS){ if(m.re.test(t)) return m; }
   return null;
@@ -5011,6 +5015,12 @@ function _detectChannel(name){
     // a dye (TRITC, Cy3, Alexa 568) is no red fluorescent protein at all (fluor4-09). The
     // LUT still comes from the family. A bare "RFP"/"GFP" or a wavelength stays as before.
     if(!viaPart&&((m.label==='RFP'&&!/^rfp$/i.test(tok)&&!/^\d+$/.test(tok))||(m.label==='GFP'&&_CHAN_OWN_WORD.test(tok)))) return {...m, label:tok};
+    // Phase contrast is not bright field, and DIC is neither: a _Phase file was "BF" in the
+    // tags, the key, the caption and Methods, and did not sync with an OME channel called
+    // Phase. A named membrane dye (FM4-64, FM1-43, DiI) keeps its name, as other dyes do;
+    // only "membrane" / "mem" is the generic Membrane (fluor6-09).
+    if(m.label==='BF') return {...m, label:_greyChanLabel(tl)};
+    if(m.label==='Membrane'&&!/^(membrane|mem)$/.test(tl)) return {...m, label:tok};
     return m;
   }
   // No separators ("cellsdapi"): the old anywhere-in-the-name match.
@@ -5020,7 +5030,7 @@ function _detectChannel(name){
     {re:/cy5|alexa ?647|647|far.?red/, d:12}, {re:/merge|composite|overlay/, d:0},
     // \b fails on "cells_BF.tif": an underscore is a word character. Use letter gaps.
     {re:/phase|(^|[^a-z])dic([^a-z]|$)|bright.?field|(^|[^a-z])bf([^a-z]|$)/, d:1}];
-  for(const L of loose){ if(L.re.test(n)) return _CHAN_DEFS[L.d]; }
+  for(const L of loose){ if(L.re.test(n)) return L.d===1?{..._CHAN_DEFS[1], label:_greyChanLabel(/phase/.test(n)?'phase':/(^|[^a-z])dic([^a-z]|$)/.test(n)?'dic':'bf')}:_CHAN_DEFS[L.d]; }
   return null;
 }
 function _naturalCmp(a,b){
@@ -5143,13 +5153,15 @@ function autoDetectChannels(){
   images.forEach(im=>{ if(!im) return;
     const ch=_detectChannel(im.chan||im.name);
     if(ch&&ch.lut){ im.lut=ch.lut; n++; }
-    else if(ch&&ch.lut===null&&ch.label==='BF'){ im.grayscale=true; n++; }
+    else if(ch&&ch.lut===null&&/^(BF|Phase|DIC)$/.test(ch.label)){ im.grayscale=true; n++; }
     else return;
     if(im.excluded||_derivedPanel(im)) return;
     // The condition is the name without its channel: "C2-HeLa_GFP-LC3_DMSO_…_GFP-LC3" and
     // "C3-HeLa_GFP-LC3_DMSO_…_CellMask" are one field; two of its files on one channel
     // is a detection the author should check.
-    const cond=_conditionKey(im.name);
+    // Each page of a multi-page file is its own plane (a time point, a z plane): an OME
+    // time-lapse's nine Phase pages were "both Phase in the same field" (fluor6-07).
+    const cond=_conditionKey(im.name)+(im.srcPage?`|p${im.srcPage}`:'');
     if(!seen.has(cond)) seen.set(cond,new Map());
     const g=seen.get(cond), k=_chanLabel(im)||ch.label;
     if(!g.has(k)) g.set(k,[]); g.get(k).push(_rtText(formatLabel(im.label))||'?');
@@ -6921,6 +6933,7 @@ function renderImgList(){
         <span class="f-fname" title="${esc(_isDataPanel(im)?_listName(im):(_sourceName(im)||im.name||''))}" style="max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text);opacity:.8">${esc(_listName(im))}</span>
         ${_isDataPanel(im)?`<span title="Drawn from its data at its cell's size — vector in SVG, redrawn at the export resolution in PNG, TIFF and PDF">${im.type==='chart'?`📊 chart · ${((im.chart&&im.chart.data&&im.chart.data.rows)||[]).length} rows`:`🧬 gene map · ${_bpLabel(Math.max(1,(im.map&&im.map.length)|0), im.map&&im.map.unit)}`}</span>`
           :_iw?`<span>${im.insetOf!=null?'inset ':''}${_iw}×${_ih}px</span><span title="Aspect ratio">${_asp}</span>`:''}
+        ${im.srcPage&&!_isDataPanel(im)?`<span class="f-page" title="Page of the multi-page file${im._metaDeltaT!=null?', and its time from the file’s acquisition metadata':''}" style="color:var(--text);opacity:.8">p ${im.srcPage}${im.srcPages?'/'+im.srcPages:''}${im._metaDeltaT!=null?` · t ${_elapsedLabel(im._metaDeltaT, im._metaDeltaT<90?'s':im._metaDeltaT<5400?'min':'h')}`:''}</span>`:''}
         <span class="f-ppi" data-ppi="${idx}" title="Pixels per inch this panel prints at: its source pixels across the crop divided by its printed width. Below ~300 ppi the export interpolates pixels the camera never recorded, and a higher export DPI does not change that."></span>
         ${_ch?`<button type="button" class="f-chan-chip" data-chanchip="${idx}" title="${esc(String(im.chan||'').trim()?'Channel name (typed)':'Channel '+(_detectChannel(im.name)&&_chanLabel(im)?'from the file name':'from the LUT'))} — Sync by channel, the tag and the legend key use it. Click to rename." style="font-size:10px;color:${_ch.color};background:none;border:1px solid ${_ch.color};border-radius:3px;padding:0 4px;line-height:1.5;cursor:pointer">${esc(_ch.label)}</button>`:''}
         ${im.group?`<span title="Match group" style="color:var(--accent);border:1px solid var(--accent);border-radius:3px;padding:0 4px;line-height:1.5">⇉ ${esc(im.group)}</span>`:''}
@@ -8186,7 +8199,7 @@ function _ckAutoContrastFix(){
   const sbLeft=px.low.some(([k])=>/^(scale-bar text|intensity-bar numbers) /.test(k));
   const msg=(did.length?did.join('; '):'Auto contrast was already on')
     +(left.length?` — still under 4.5:1: ${left.slice(0,3).join(', ')}${left.length>3?` and ${left.length-3} more`:''}; move that text off the busy part of the picture, or change its colour`
-      +(sbLeft&&gc('sb-auto-color')?' (scale-bar text takes its Color only with Look › Scale bar appearance › Auto contrast unticked)':''):' — every text over a picture now reads at 4.5:1 or better');
+      +(sbLeft&&gc('sb-auto-color')?' (scale-bar text takes its Color only with Look › Scale bar appearance › Auto contrast unticked — untick it and pick a Color there)':''):' — every text over a picture now reads at 4.5:1 or better');
   toast(msg, left.length?'warn':'ok');
 }
 // A scale-bar Color picked while Auto contrast is ticked is not drawn: say so where it is picked.
@@ -25922,6 +25935,7 @@ function _captionHeadings(){
 }
 // A tag that only repeats a channel's stock name (the "RFP" a split gives a magenta
 // channel) says less than the column heading over it (the dye the author typed).
+const _TIME_TAG=/^[+−-]?\d+(\.\d+)?\s*(s|sec|min|h|hr|hrs|hours?|d|days?)$/i;
 const _stockChanTag=t=>Object.values(LUT_INFO).some(L=>L.chan&&L.chan.toLowerCase()===String(t||'').trim().toLowerCase());
 // The pictures, charts and gene maps the caption, the alt text and the package records
 // describe, as the figure draws them now, each with the letter the figure shows beside it.
@@ -26144,6 +26158,11 @@ function _captionText(){
       else if(ci&&!im.grayscale&&!/\bgr[ae]y/.test(dl)&&(!desc||dl.includes(String(ci).toLowerCase()))&&!_imgTint(im)
         &&FP.some(o=>o!==im&&((o.lut&&o.lut!=='none')||(o.channels||[]).some(c=>c&&c.img)))) desc=desc?`${desc} (greyscale)`:`${ci} (greyscale)`;
     }
+    // A time point the figure prints over the panel (⏱ Tag from acquisition time) is in its
+    // sentence even when a caption note ("Merge") took the tag's place: five frames of a
+    // time-lapse were five identical sentences (fluor6-05).
+    // A note the author typed still wins over the tag.
+    if(tag&&_TIME_TAG.test(tag)&&(!note||_capNoteAuto(im)||/^merged?$/i.test(note))&&!desc.toLowerCase().includes(tag.toLowerCase())) desc=desc?`${desc}, ${tag}`:tag;
     // Grayscale hint
     if(im.grayscale&&!desc.toLowerCase().includes('grayscale')){ desc=desc?(desc+', grayscale'):'Grayscale'; grayInDesc=true; }
     else if(im.grayscale){ grayInDesc=true; }
@@ -26300,6 +26319,12 @@ function generateMethodsParagraph(){
     else if((im.channels||[]).some(c=>c&&c.img)&&channelIdentity(im)){ say(im,'none',im); mergeGrey.add(_capChanName(im)); }
     (im.channels||[]).forEach(ch=>{ const k=ch.lut||'green'; if(k!=='none') say(ch,k,im); else if(channelIdentity(ch)){ say(ch,'none',im); mergeGrey.add(_capChanName(ch)); } });
   });
+  // Frames of a time-lapse (times read from the files): said, with their times.
+  { const T=P.filter(im=>im._metaDeltaT!=null&&!_isDataPanel(im)&&im.insetOf==null);
+    const ts=[...new Set(T.map(im=>im._metaDeltaT))];
+    if(T.length>=2&&ts.length>=2){ const b=Math.min(...ts), span=Math.max(...ts)-b, u=span<90?'s':span<5400?'min':'h';
+      const src=[...new Set(T.map(im=>im._metaTimeSource).filter(Boolean))].join(', ');
+      S.push(`${_ucFirst(_panelsPhrase(T.map(nm)))} are frames of a time-lapse at ${_listAnd(T.map(im=>_elapsedLabel(im._metaDeltaT-b,u)))} after the first (times from the files’ ${src||'acquisition'} metadata).`); } }
   if(luts.size) S.push(`Images were pseudocoloured with lookup tables: ${[...luts].map(([t,who])=>`${t} (${_panelsPhrase([...who])})`).join('; ')}.`);
   // Only a channel that is pseudocoloured on another panel (the same channel by its file
   // or ⚙ › Channel name), named as it is there — not any unpseudocoloured picture whose
@@ -28594,7 +28619,7 @@ function mergeTickedPanels(){
   pushUndo();
   const p=_freshPanel(base.img, base.src, base.name, 'tmp');
   for(const k of ['umPerPx','sbUm','sbUnit','sbOn','group',...FRAME,
-    '_metaUmPerPx','_metaCalibSource','_metaDeltaT','_metaAcqTime','_metaTimeSource','_calibKept'])
+    '_metaUmPerPx','_metaCalibSource','_metaDeltaT','_metaAcqTime','_metaTimeSource','_calibKept','srcPage','srcPages'])
     if(base[k]!==undefined) p[k]=base[k];
   p.lut=luts[0]; p.blackPt=base.blackPt||0; p.whitePt=base.whitePt??255;
   // Every channel keeps its file's native samples and channel name, so its levels stay
@@ -29409,6 +29434,25 @@ function renderFreeform(canvas, ctx, S, opts){
 // A freeform image object's scale bar, its length and its label: where they go and how
 // they look. The canvas draws from this and the layered SVG and PowerPoint exports write
 // the same three as shapes and text, so they cannot disagree. Sets el._sbSkip as before.
+const _ffSbInkMemo=new WeakMap();
+// White or black for a freeform picture's bar, by the median luminance of the picture under
+// the given canvas rectangle (its crop, unrotated); null if the pixels cannot be read.
+function _ffSbAutoInk(el, x, y, w, h){
+  try{
+    const img=el._imgEl||el.img; if(!img||!(el.w>0&&el.h>0)) return null;
+    const g=_cropGeom({...el, img}); if(!(g.sw>0&&g.sh>0)) return null;
+    const fx=(x-el.x)/el.w, fy=(y-el.y)/el.h, fw=w/el.w, fh=h/el.h;
+    const key=[img.src&&img.src.length, g.sx, g.sy, g.sw, g.sh, fx, fy, fw, fh].map(v=>typeof v==='number'?v.toFixed(3):v).join('|');
+    const hit=_ffSbInkMemo.get(el); if(hit&&hit.key===key) return hit.v;
+    const c=document.createElement('canvas'); c.width=32; c.height=16; const x2=c.getContext('2d',{willReadFrequently:true});
+    x2.drawImage(img, g.sx+fx*g.sw, g.sy+fy*g.sh, Math.max(1,fw*g.sw), Math.max(1,fh*g.sh), 0, 0, 32, 16);
+    const d=x2.getImageData(0,0,32,16).data, lin=v=>{ v/=255; return v<=0.03928?v/12.92:Math.pow((v+0.055)/1.055,2.4); }, Ls=[];
+    for(let k=0;k<d.length;k+=4) Ls.push(0.2126*lin(d[k])+0.7152*lin(d[k+1])+0.0722*lin(d[k+2]));
+    Ls.sort((p,q)=>p-q); const m=Ls[Ls.length>>1];
+    const v=(1.05/(m+0.05))>=((m+0.05)/0.05)?'#ffffff':'#000000';
+    _ffSbInkMemo.set(el,{key, v}); return v;
+  }catch(e){ return null; }
+}
 function _ffFurniture(el, o){
   // An inset asking where the bar is (noInsets) leaves the object's own record alone: it
   // cleared a covered bar's reason, and the check passed while no bar was drawn.
@@ -29460,11 +29504,15 @@ function _ffFurniture(el, o){
       }
     }
     if(!el._sbSkip){
-      out.sb={x:sbX, y:sbY, w:sbPxW, h:sbH2, color, scale};
+      // Auto contrast: black or white by the picture under the bar and its text, as in the
+      // grid — a theme's black bar text sat at 1.05:1 on a dark tile scan, and the advice
+      // pointed to a box freeform did not show (freeform6-11).
+      const ink=gc('sb-auto-color')?_ffSbAutoInk(el, sbX, sbY-(sfs?sfs+3:0), Math.max(sbPxW,tw), sbH2+(sfs?sfs+3:0))||color:color;
+      out.sb={x:sbX, y:sbY, w:sbPxW, h:sbH2, color:ink, scale};
       if(sfs){
         // the figure's text size, as in the grid
         out.sbText={kind:'sb', str:_sbLabel(el), x:tcx, y:sbY-3, fs:sfs, font:sfont,
-          fill:color, align:'center', baseline:'alphabetic', rot:0};
+          fill:ink, align:'center', baseline:'alphabetic', rot:0};
       }
       // A magnified inset over the bar: neither bar nor label is drawn (in any export), and
       // the check and the caption say so, rather than a hidden bar whose label the PDF
@@ -38703,7 +38751,9 @@ async function _dupScaleSection(modal, reported, pre, alikeShown){
 // ANALYTICS: ADVANCED CONSISTENCY CHECKER
 // ═══════════════════════════════════════════════════════════════
 function runAdvancedConsistency(){
-  const valid=images.filter(Boolean);
+  // The pictures the figure shows: a hidden source (a split's merge, a time-lapse page a
+  // merge was made from) and a chart are not compared as if they were panels (fluor6-18).
+  const valid=images.filter(im=>im&&!im.excluded&&!_isDataPanel(im));
   if(!valid.length){ toast('No images loaded','warn'); return; }
   const results=[];
 
@@ -38781,7 +38831,9 @@ function runAdvancedConsistency(){
   const _diff=(i,j)=>{ const d=_reuseLive(`w|${[_dpk[i],_dpk[j]].sort().join('|')}`); if(d&&d.verdict!=='intentional'){ _decided[d.verdict==='acquisition'?'acquisition':'different']++; return true; } return false; };
   const _what=h=>h.cls==='identical'?`are ${(h.score*100).toFixed(1)}% identical`:h.cls==='same'?'are the same image, with its finest detail lost in one copy'
     :h.cls==='near'?'are nearly identical — alike in coarse detail; finest detail differs':`are ${(h.score*100).toFixed(1)}% similar (not verified on fine detail — ${h.why})`;
-  const dupHits=V.wFound.filter(h=>!_diff(h.ia,h.ib));
+  // A panel and the hidden one it was split or merged from show the same pixels by design.
+  const _hid=i=>{ const p=V.panels[i]&&V.panels[i].src; return !!(p&&(p.excluded||_isDataPanel(p))); };
+  const dupHits=V.wFound.filter(h=>!_hid(h.ia)&&!_hid(h.ib)&&!_diff(h.ia,h.ib));
   if(dup.compared<2) results.push({status:'pass',msg:'Duplicate check skipped — fewer than two comparable panels'});
   else if(dupHits.length) dupHits.forEach(h=>results.push({status:'fail',
     msg:`${h.a} and ${h.b} ${_what(h)}${h.tf==='as-is'?'':` (${h.tf})`} — confirm these are different acquisitions`}));
@@ -41750,7 +41802,7 @@ function runExposureAnalysis(){
   const ctx=canvas.getContext('2d');
   const results=[];
   panelBounds.forEach(pb=>{
-    const im=images[pb.idx]; if(!im) return;
+    const im=images[pb.idx]; if(!im||_isDataPanel(im)) return;   // a chart's white ground is not "overexposed"
     // Read the DRAWN image, not the whole grid cell: a contain-fit panel is letterboxed
     // with background, and those pixels would drag the mean and the clipping percentages
     // toward the background colour.
@@ -42078,6 +42130,6 @@ _syncAIModelUI();
   if(sl&&lbl) sl.addEventListener('input',()=>{ lbl.textContent=sl.value; });
 })();
 </script>
-<datalist id="chan-name-list"><option value="DAPI"><option value="Hoechst"><option value="GFP"><option value="mCherry"><option value="RFP"><option value="CellMask"><option value="WGA"><option value="Phalloidin"><option value="MitoTracker"><option value="Cy5"><option value="BF"></datalist>
+<datalist id="chan-name-list"><option value="DAPI"><option value="Hoechst"><option value="GFP"><option value="mCherry"><option value="RFP"><option value="CellMask"><option value="WGA"><option value="Phalloidin"><option value="MitoTracker"><option value="Cy5"><option value="Phase"><option value="DIC"><option value="BF"></datalist>
 </body>
 </html>
