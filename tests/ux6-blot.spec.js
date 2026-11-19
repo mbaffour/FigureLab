@@ -308,3 +308,43 @@ test('blot6-04: a smiling reference lane — its curved band is flagged and its 
   expect(r[0].csv).toMatch(/# Curved bands: lane 3 band \d/);
   expect(errors).toEqual([]);
 });
+
+test('blot6-12: the panel menu opened low in the window stays inside it — ✕ Remove panel can be clicked', async ({ page }) => {
+  const errors = await loadApp(page);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await addStrips(page, [tif('rep1_IP-antiFLAG_blot-HA.tif', ipHA(1))]);
+  await page.evaluate(() => showPanelMenu(0, 700, 860));
+  const r = await page.evaluate(() => { const m = document.getElementById('panel-ctx-menu').getBoundingClientRect(); return { top: m.top, bottom: m.bottom, h: innerHeight }; });
+  expect(r.bottom).toBeLessThanOrEqual(r.h);
+  expect(r.top).toBeGreaterThanOrEqual(0);
+  const rm = page.locator('#panel-ctx-menu').getByText('Remove panel');
+  await expect(rm).toBeInViewport();
+  expect(errors).toEqual([]);
+});
+
+test('phage6-11 / ISSUES: a journal preset sets lane tables to the headings and MW labels to the text size in points, and a narrower printed width keeps them there', async ({ page }) => {
+  const errors = await loadApp(page);
+  await addStrips(page, [tif('rep1_IP-antiFLAG_blot-HA.tif', ipHA(1)), tif('rep1_IP-antiFLAG_blot-FLAG.tif', ipFLAG(1))]);
+  await page.evaluate(() => { sv('cols', '2'); sv('rows', '1'); onLayoutChange();
+    images[0].laneTable = { rows: [{ name: '', cells: ['M', 'EV', 'WT', 'ΔPDZ', 'K212A', 'IgG'] }], lanes: 6, pos: 'above', fs: 13 };
+    runGelAnalysis(0); gelSetLadder(0, 0, '55, 35, 25'); gelPlaceMWLabels(0); render(); });
+  const pts = () => page.evaluate(() => { render(); const k = _physFacts().ptPerPx, T = (figTextItems || []).filter(t => t && t.kind === 'lanetable');
+    // lt: the size set (drawn smaller only where a label must fit its lane, which Text size flags)
+    return { lt: images[0].laneTable.fs * k, drawn: Math.max(...T.map(t => t.fs * k)), mw: Math.max(...annotations.filter(a => a.mw).map(a => a.fontSize * k)), head: +gv('axis-pt'), text: +gv('text-pt') }; });
+  for (const j of ['plos', 'embo']) {
+    await page.evaluate(j => applyPreset(j), j);
+    const p = await pts();
+    expect(Math.abs(p.lt - p.head)).toBeLessThan(0.15);          // PLOS: was 9.6 pt beside 8.8 pt headings
+    expect(Math.abs(p.drawn - p.head)).toBeLessThan(0.15);
+    expect(Math.abs(p.mw - p.text)).toBeLessThan(0.15);          // was 9.3 pt beside 7 pt text
+  }
+  // EMBO J at 180 mm, then 87 mm: lane table and MW labels keep their points
+  const before = await pts();
+  await page.evaluate(() => { const s = document.getElementById('export-width-mm'); s._wasMm = _physFacts().wMm;
+    if (![...s.options].some(o => o.value === '87')) { const o = document.createElement('option'); o.value = '87'; o.textContent = '87 mm'; s.appendChild(o); }
+    s.value = '87'; s.dispatchEvent(new Event('change')); });
+  const after = await pts();
+  expect(Math.abs(after.lt - before.lt)).toBeLessThan(0.15);       // was 4.3 pt, failing Text size
+  expect(Math.abs(after.mw - before.mw)).toBeLessThan(0.15);
+  expect(errors).toEqual([]);
+});

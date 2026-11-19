@@ -19384,6 +19384,15 @@ annCanvas.addEventListener('dblclick', e=>{
 });
 
 // ── Panel right-click context menu ──────────────────────────
+// A menu opened near the bottom of the window opens upward, and one taller than the window
+// scrolls: on a low panel "✕ Remove panel" sat below the window edge (blot6-12).
+function _menuInView(menu){ try{
+  const r=menu.getBoundingClientRect(), H=window.innerHeight, W=window.innerWidth;
+  if(r.height>H-16){ menu.style.maxHeight=(H-16)+'px'; menu.style.overflowY='auto'; }
+  const h=Math.min(r.height,H-16);
+  if(r.top+h>H-8) menu.style.top=Math.max(8,H-8-h)+'px';
+  if(r.right>W-8) menu.style.left=Math.max(8,W-8-r.width)+'px';
+}catch(e){} }
 function hidePanelMenu(){ const m=document.getElementById('panel-ctx-menu'); if(m) m.remove(); }
 // A right-click picks the panel it is on, and settings left open for another panel follow
 // it: with C's ⚙ open beside the canvas, right-click A › ⇄ Replace image… replaced A while
@@ -19459,6 +19468,7 @@ function showPanelMenu(idx, cx, cy){
     row('＋  Add image here', ()=>{ document.getElementById('file-input').click(); });
   }
   document.body.appendChild(menu);
+  _menuInView(menu);
   setTimeout(()=>document.addEventListener('click', hidePanelMenu, {once:true}), 20);
 }
 // ── Panels by keyboard ─────────────────────────────────────────
@@ -19556,6 +19566,7 @@ function showFfElemMenu(i, cx, cy){
   if(el.type==='image') row('⇄  Replace image…', ()=>{ if(sel()>=0) openReplaceFfElem(id); });
   row('✕  Delete object', ()=>{ if(sel()>=0) deleteSelectedElems(); }, true);
   document.body.appendChild(menu);
+  _menuInView(menu);
   setTimeout(()=>document.addEventListener('click', hidePanelMenu, {once:true}), 20);
 }
 
@@ -20464,6 +20475,7 @@ function applyDeliverable(key){
 function _printedWidthChanged(sel){
   const was=+sel._wasMm||0; sel._wasMm=0;
   if(!(was>0)) return;
+  _ckBlotTextKeepPt(was, getTargetWidthMm());
   render();
   // The placed key's room is made here, so its message joins this one: made later on its own,
   // it replaced the width warning before anyone could read it (newcomer4-14, freeform3-15).
@@ -21163,6 +21175,29 @@ function _ckLaneToText(){
   toast(`${T.length} lane table${T.length===1?'':'s'} set to ${_ckF1(pt)} pt (${_ckF1(fs)} px at this printed width) — the figure’s text size`
     +(capped.length?`; some of it is drawn smaller to fit its cell or lane (smallest ${_ckF1(Math.min(...capped.map(t=>t.fs))*k)} pt) — shorten it, widen the panel or give it more height`:''), capped.length?'warn':'ok');
   return true;
+}
+// Lane tables to ltPt and MW labels to mwPt, in points at this printed width (either left
+// out when not a number). The caller holds the undo step. Returns {lt, mw}: how many moved.
+function _ckBlotTextToPt(ltPt, mwPt){
+  const k=_physFacts().ptPerPx; let lt=0, mw=0; if(!(k>0)) return {lt, mw};
+  if(ltPt>0){ const fs=Math.max(LT_FS_MIN,Math.min(72,Math.round(ltPt/k*10)/10));
+    images.forEach(im=>{ const t=im&&im.laneTable; if(!t||!_ltHasContent(t)||+t.fs===fs) return; im.laneTable={...t, fs}; lt++; }); }
+  if(mwPt>0){ const fs=Math.max(4,Math.min(96,Math.round(mwPt/k*10)/10));
+    annotations=annotations.map(a=>{ if(!a||!a.mw||a.type!=='text'||+a.fontSize===fs) return a; mw++; return {...a, fontSize:fs}; }); }
+  if(lt||mw) render();
+  return {lt, mw};
+}
+// Lane tables and MW labels keep their point size when the printed width changes, as the
+// other text does: at 87 mm a lane table made at 180 mm printed 4.3 pt and failed Text size,
+// while the toast said text keeps its size (ISSUES, western-blot 9.3). The caller holds the
+// undo step. Returns how many moved.
+function _ckBlotTextKeepPt(was, now){
+  if(!(was>0)||!(now>0)||Math.abs(was-now)<0.01) return 0;
+  const f=was/now; let n=0;
+  images.forEach(im=>{ const t=im&&im.laneTable; if(!t||!_ltHasContent(t)) return;
+    const fs=Math.max(LT_FS_MIN,Math.min(72,Math.round((+t.fs||12)*f*10)/10)); if(fs!==+t.fs){ im.laneTable={...t, fs}; n++; } });
+  annotations=annotations.map(a=>{ if(!a||!a.mw||a.type!=='text') return a; const fs=Math.max(4,Math.min(96,Math.round((+a.fontSize||13)*f*10)/10)); if(fs===+a.fontSize) return a; n++; return {...a, fontSize:fs}; });
+  return n;
 }
 // Lane tables scaled with the headings when a preset changes their size from h0 to h1 px
 // (the caller holds the undo step). Returns how many moved.
@@ -25396,7 +25431,10 @@ function applyPreset(name){
   // A lane table is made at the heading size and keeps its own px size: a table made before
   // the preset stayed at 13 px (5 pt at ASM's width) while letters, headings and charts were
   // rescaled. It now moves with the headings, by the same factor.
-  const _ltN=_ckLaneFollowHeadings(_ltAx0, gf('axis-fs'));
+  // With a printed width, set in points: the lane table at the headings' size and the MW
+  // labels at the text size — scaled by the headings' factor, a dilution row printed 9.6 pt
+  // under PLOS's 8.8 pt headings (phage6-11), and MW labels kept 9.3 pt beside 7 pt text.
+  const _ltN=_physFacts().wMm>0&&getTargetWidthMm()>0?_ckBlotTextToPt(parseFloat(gv('axis-pt')), parseFloat(gv('text-pt'))).lt:_ckLaneFollowHeadings(_ltAx0, gf('axis-fs'));
   // A placed key that needs room makes it now, in this step, and the height is fitted again
   // after it: a bottom margin grown for the key must not take the figure past the journal's
   // height. Its message joins the preset's (a toast of its own replaced the preset's).

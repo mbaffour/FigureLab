@@ -440,14 +440,15 @@ const LANE_X = [348.75, 798.75];          // two sample lanes along the band row
     expect(/^Printed width 180 → 87 mm: text keeps its point size/.test(t), t);
     return t;
   });
-  await step(T, '9.3 ✓ Check journal compliance at 87 mm: the lane table now prints under 5 pt and Text size offers "Lane tables to 7 pt"; after it Panel resolution, Printed width and height, Text size, MW markers and Charts from densitometry pass; Panel labels warns for the unlettered strips', async () => {
+  await step(T, '9.3 ✓ Check journal compliance at 87 mm: the lane table and MW labels kept their point size through the narrower width (no "Lane tables to 7 pt" needed); Panel resolution, Printed width and height, Text size, MW markers and Charts from densitometry pass; Panel labels warns for the unlettered strips', async () => {
     await L.openSection(T, 'Check');
     await btn(T, '✓ Check journal compliance').click(); await p.waitForTimeout(800);
+    // ISSUES (round 3) "Narrowing the printed width drops a lane table under 5 pt": fixed in
+    // round 6 — lane tables and MW labels keep their points across a width change.
     const R0 = await readReport();
     const ts0 = rowOf(R0, 'Text size');
-    expect(ts0.icon === '✗' && /Lane-table text prints at [\d.]+ pt/.test(ts0.note) && ts0.buttons.includes('Lane tables to 7 pt'), JSON.stringify(ts0));
-    await p.locator('#info-modal-bg .compliance-row', { hasText: 'Text size' }).locator('button', { hasText: 'Lane tables to 7 pt' }).click(); await p.waitForTimeout(800);
-    const R = await readReport(); await p.keyboard.press('Escape'); await p.waitForTimeout(200);
+    expect(ts0.icon === '✓' && !ts0.buttons.includes('Lane tables to 7 pt'), JSON.stringify(ts0));
+    const R = R0; await p.keyboard.press('Escape'); await p.waitForTimeout(200);
     const want = { 'Printed width': '✓', 'Printed height': '✓', 'Text size': '✓', 'MW markers': '✓', 'Charts from densitometry': '✓', 'Loading control': 'ℹ', 'Uncropped originals': 'ℹ', 'Panel labels': '⚠' };
     const bad = Object.entries(want).filter(([k, v]) => rowOf(R, k).icon !== v).map(([k]) => k + ' ' + rowOf(R, k).icon + ' ' + rowOf(R, k).note.slice(0, 160));
     const pr = rowOf(R, 'Panel resolution');
@@ -458,8 +459,8 @@ const LANE_X = [348.75, 798.75];          // two sample lanes along the band row
     // ISSUES (round 3) "MW labels keep their own size under a journal preset": evidence, in pt
     const mwPt = await p.evaluate(() => { const k = _physFacts().wMm / 25.4 * 72 / canvasLogicalW;
       return annotations.filter(a => a && a.mw && a.blotPanel === images[0].id).map(a => +(a.fontSize * k).toFixed(1)); });
-    expect(mwPt.length === 3 && mwPt.every(v => v > 8), 'MW labels (pt): ' + mwPt);   // ISSUES: still larger than the 7 pt text
-    return `MW labels print at ${[...new Set(mwPt)].join(', ')} pt (text 7 pt); MW markers row "${rowOf(R, 'MW markers').note.slice(0, 160)}"; before: Text size ✗ "${(ts0.note.match(/smallest text: [^(]*/) || [''])[0]}"; after "Lane tables to 7 pt": ${R.title}; Text size "${rowOf(R, 'Text size').note.slice(0, 80)}"; Printed height ${rowOf(R, 'Printed height').note}; Panel resolution ${pr.icon} ${pr.note.slice(0, 50)}; MW markers "${rowOf(R, 'MW markers').note.slice(0, 50)}…"; Charts from densitometry "${rowOf(R, 'Charts from densitometry').note.slice(0, 200)}"; Panel labels "${rowOf(R, 'Panel labels').note}"; still open: ${open.join(', ')}`;
+    expect(mwPt.length === 3 && mwPt.every(v => Math.abs(v - 7) < 0.15), 'MW labels (pt): ' + mwPt);   // ISSUES "MW labels keep their own size": fixed in round 6, at the 7 pt text
+    return `MW labels print at ${[...new Set(mwPt)].join(', ')} pt (text 7 pt); MW markers row "${rowOf(R, 'MW markers').note.slice(0, 160)}"; ${R.title}; Text size "${rowOf(R, 'Text size').note.slice(0, 80)}"; Printed height ${rowOf(R, 'Printed height').note}; Panel resolution ${pr.icon} ${pr.note.slice(0, 50)}; MW markers "${rowOf(R, 'MW markers').note.slice(0, 50)}…"; Charts from densitometry "${rowOf(R, 'Charts from densitometry').note.slice(0, 200)}"; Panel labels "${rowOf(R, 'Panel labels').note}"; still open: ${open.join(', ')}`;
   });
 
   // ---------------------------------------------------------------- Task 8
