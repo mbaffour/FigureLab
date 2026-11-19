@@ -15943,6 +15943,7 @@ function _checkCompliance(asJ){
   { const sr=_chartSigRow(); if(sr) checks.push(sr); }
   checks.push(_reuseComplianceRow());
   { const kr=_ckKeyRow(); if(kr) checks.push(kr); }
+  { const kc=_ckKeyColourRow(); if(kc) checks.push(kc); }
   { const tr=_ckTextOverRow(); if(tr) checks.push(tr); }
   { const te=_ckTextEdgeRow(); if(te) checks.push(te); }
   // Against a journal only: the report with no target journal stays the one it always was.
@@ -16028,6 +16029,7 @@ function _auditFix(action){
     }
   }
   else if(action==='ckkeyfree'){ _ckKeyToFree(); }
+  else if(action==='ckkeycolours'){ _ckKeyColoursFix(); }
   else if(action==='cktextover'){ _ckTextOverFix(); }
   else if(action==='cktextedge'){ _ckTextEdgeFix(); }
   else if(action==='ckbalance'){ _ckBalanceMargins(); }
@@ -16739,19 +16741,52 @@ function _keyChannelRow(name, lut){
 // fluorophore), with a grey ramp and the word greyscale — it is drawn in grey, and a
 // swatchless "GFP" read as GFP in some colour the key forgot to show.
 function _keyImageRows(im, add){
+  im._keyNameSkip='';
   const nm=im.name||im.label||'', chans=(im.channels||[]).filter(ch=>ch&&ch.img);
   const hasLut=!!(im.lut&&im.lut!=='none'&&LUTS[im.lut]), merge=chans.length>0;
   // `merge`: the row comes from a merge, so a channel shown in grey on its own panel and in
   // its colour in the merge is one row, "TFEB-GFP (greyscale; green in merges)" (fluor2-07)
   if(hasLut) add({..._keyChannelRow(_keyChanName(im, im.lut), im.lut), merge});
-  else if(!chans.length){ const c=_chanLabel(im); if(c){ const r=_keyPhotoRow(im, c);
-    // a colour photo is keyed only when its channel was typed (⚙ › Channel), not read from its file name
-    if(r) add(r); else if(String(im.chan||'').trim()) add({..._keyChannelRow(c,'grey'), words:'in colour', grey:false}); } }
+  else if(!chans.length){ const c=_chanLabel(im); if(c){ const r=_keyPhotoRow(im, c), typed=!!String(im.chan||'').trim();
+    // a colour photo is keyed only when its channel was typed (⚙ › Channel), not read from its file name;
+    // nor is a picture whose file name the key cannot pair with its colour (_keyNameRowOk)
+    if(r&&(typed||_keyNameRowOk(im, r))) add(r); else if(typed) add({..._keyChannelRow(c,'grey'), words:'in colour', grey:false}); } }
   chans.forEach(ch=>{
     const l=ch.lut||'green';
     if(LUTS[l]) add({..._keyChannelRow(_keyChanName(ch, l), l), merge:true});
     else add({..._keyChannelRow(_channelName(ch, l), 'grey'), merge:true});
   });
+}
+// The channel words a file name holds (Merge and BF aside): Spleen_WT_B220-AF488_CD3-AF594_20x
+// → [GFP family, RFP family].
+function _nameChanDefs(name){
+  const raw=String(name||'').replace(/\.ome\.tiff?$/i,'').replace(/\.[a-z0-9]{2,5}$/i,''), out=[];
+  raw.split(/[_\s.]+/).filter(Boolean).forEach(tok=>{ const tl=tok.toLowerCase(); let m=_chanDefOfToken(tl);
+    if(!m) for(const part of tl.split('-')){ if(part&&(m=_chanDefOfToken(part))) break; }
+    if(m&&m.label!=='Merge'&&m.label!=='BF'&&!out.includes(m)) out.push(m); });
+  return out;
+}
+// Does a colour sit in a lookup table's family (green; red to magenta; blue; cyan)?
+function _tintFitsLut(hex, lut){
+  const c=_parseColour(hex); if(!c) return false;
+  const [r,g,b]=c.map(v=>v/255), mx=Math.max(r,g,b), mn=Math.min(r,g,b), d=mx-mn; if(d<0.08) return true;
+  let h=mx===r?((g-b)/d)%6:mx===g?(b-r)/d+2:(r-g)/d+4; h=(h*60+360)%360;
+  return lut==='green'?(h>=70&&h<=170):lut==='magenta'?(h>=270||h<=40):lut==='blue'?(h>=195&&h<=265):lut==='cyan'?(h>=160&&h<=205):false;
+}
+// A key row named from the file name (nothing typed in ⚙ › Channel) is made only when the
+// name and the picture agree: one channel word, and the picture grey or in that channel's
+// colour. Spleen_WT_B220-AF488_CD3-AF594_20x.png, a red-and-green merge with no LUT, was
+// keyed "CD3-AF594 (green)" — the name from the last word, the colour from the picture — and
+// the placed key and legend text told readers CD3 was the green stain (charts6-07). The
+// picture is noted (im._keyNameSkip) for the compliance check, which names it.
+function _keyNameRowOk(im, r){
+  const D=_nameChanDefs(im.name||'');
+  let why='';
+  if(D.length>1) why=`its file name names ${D.length} stains`;
+  else if(r.grey!==false){ im._keyNameSkip=''; return true; }
+  else if(r.stops) why='it is drawn in several colours';
+  else if(D.length===1&&!_tintFitsLut(r.color, D[0].lut)) why=`it is drawn in ${_colourName(r.color)}, not the colour of ${r.name}`;
+  im._keyNameSkip=why; return !why;
 }
 // A picture with no lookup table, keyed by the channel its name gives: in grey when it is
 // drawn in grey, else in the colour it is drawn in — an AcrB-msfGFP photo saved green on
@@ -17475,6 +17510,40 @@ function _ckKeyRow(){
         +' — a key must sit in free space (a margin, an empty cell); “Move to free space” puts it there and widens a margin if it has to'
       : `${K.length===1?'The placed key sits':`All ${K.length} placed keys sit`} in free space, inside the figure ✓`,
     fix:bad.some(k=>!k.pinned)?{a:'ckkeyfree',t:'Move to free space'}:null};
+}
+// What the key cannot tell apart, or leaves out: different samples (or a sample and a gene-map
+// feature) in one colour — CD4⁺, Unstimulated and anti-PD-1 all black in one key (charts6-11),
+// a series and the ncRNA glyph both bluish green (phage6-07) — and pictures whose file name
+// names a stain the key could not pair with a colour (charts6-07). null when there is nothing.
+function _ckKeyDupColours(){
+  const by=new Map();
+  _figureKey().forEach(r=>{ if(!(r.kind==='series'||r.kind==='feature')||!r.color||r.stops) return;
+    const c=String(r.color).toLowerCase(); if(!by.has(c)) by.set(c,[]); by.get(c).push(r); });
+  return [...by].filter(([,L])=>new Set(L.map(r=>r.kind+'|'+_sampleNorm(r.name))).size>1).map(([c,L])=>({c, L}));
+}
+function _ckKeyColourRow(){
+  const dup=_ckKeyDupColours();
+  const P=(layoutMode==='freeform'?(freeformElements||[]).filter(e=>e&&e.type==='image'):_figurePanels()).filter(im=>im&&im._keyNameSkip&&!(im.lut&&im.lut!=='none')&&!String(im.chan||'').trim());
+  if(!dup.length&&!P.length) return null;
+  const who=im=>layoutMode==='freeform'?`“${_sourceName(im)||im.name||'picture'}”`:`panel ${_rtText(formatLabel(im.label))||_sourceName(im)||'?'}`;
+  const notes=[];
+  if(dup.length) notes.push(dup.map(({c,L})=>`${L.map(r=>_rtText(String(r.name))+(r.kind==='feature'?' (gene map)':'')).join(', ')} are all ${_colourName(c)}`).join('; ')+' in the key, so a reader cannot tell them apart');
+  if(P.length) notes.push(P.map(im=>`${who(im)} has no key row: ${im._keyNameSkip}, so the key cannot say which colour is which stain — tick a lookup table for each channel, or type its channel in ⚙ › Channel`).join('; '));
+  const fixable=dup.some(({L})=>L.filter(r=>r.kind==='series').length>1);
+  return {label:'Legend key colours', ok:false, warn:true, note:esc(notes.join('. ')),
+    fix:fixable?{a:'ckkeycolours', t:'Give each its own colour'}:null};
+}
+// Each sample after the first in a shared colour takes a palette colour no row of the key uses
+// (one undo step); a gene-map feature keeps its colour, and the sample beside it moves.
+function _ckKeyColoursFix(){
+  const used=new Set(_figureKey().map(r=>String(r.color||'').toLowerCase())), pal=CB_PALETTES.okabeIto.concat(CB_PALETTES.tolBright), set={};
+  _ckKeyDupColours().forEach(({L})=>{ const S=L.filter(r=>r.kind==='series'), keep=L.some(r=>r.kind==='feature')?0:1;
+    S.slice(keep).forEach(r=>{ const c=pal.find(x=>!used.has(x)); if(!c) return; used.add(c); set[String(r.name)]=c; }); });
+  const n=Object.keys(set).length; if(!n){ toast('No free palette colour left — set colours in Look › Sample colours','warn'); return; }
+  pushUndo(); _undoHeld++;
+  try{ Object.entries(set).forEach(([k,c])=>setSampleColour(k,c)); } finally { _undoHeld--; }
+  render();
+  toast(`${Object.entries(set).map(([k,c])=>`${_rtText(k)} → ${_colourName(c)}`).join(', ')} — each sample now has its own colour (Look › Sample colours)`,'ok');
 }
 function _ckKeyToFree(){
   const keys=annotations.filter(a=>a&&a.type==='legend');
@@ -25146,7 +25215,8 @@ function _captionText(){
       const cn=_capChanName(im), col=_lutColourWord(im.lut), dl=desc.toLowerCase();
       const named=(cn&&dl.includes(cn.toLowerCase()))||/\b(gfp|dapi|lut)\b/.test(dl);
       const who=named?'':(_stockChanTag(cn)&&desc?'':cn);
-      const colour=col&&!dl.includes(col.toLowerCase())?col:'';
+      // the colour as a word of its own: "mNeonGreen" holds "green" and lost its "(green)" (fluor6-14)
+      const colour=col&&!new RegExp('(^|[^a-z])'+col.toLowerCase().replace(/[^a-z ]/g,'')+'([^a-z]|$)').test(dl)?col:'';
       if(who||colour){
         const head=[desc,who].filter(Boolean).join(', ');
         desc=head?`${head}${colour?` (${colour})`:''}`:_ucFirst(colour);
@@ -25154,9 +25224,13 @@ function _captionText(){
     }
     // A channel shown without a lookup table beside panels where it is pseudocoloured is
     // named as it is there: "(A) TFEB-GFP (greyscale)", not "(A) Panel A."
-    else if(!desc&&!_isDataPanel(im)&&!(im.channels&&im.channels.length)){
-      const cn=_capChanName(im);
-      if(cn&&FP.some(o=>o!==im&&o.lut&&o.lut!=='none'&&_capChanName(o)===cn)) desc=`${cn} (greyscale)`;
+    // So is a grey channel among coloured ones: "(D) MAP2." and "(D) Panel D." beside "(C)
+    // FM4-64 (magenta)" did not say how it is shown (fluor6-14, fluor5-13).
+    else if(!_isDataPanel(im)&&!(im.channels&&im.channels.length)){
+      const cn=_capChanName(im), ci=channelIdentity(im), dl=desc.toLowerCase();
+      if(!desc&&cn&&FP.some(o=>o!==im&&o.lut&&o.lut!=='none'&&_capChanName(o)===cn)) desc=`${cn} (greyscale)`;
+      else if(ci&&!im.grayscale&&!/\bgr[ae]y/.test(dl)&&(!desc||dl.includes(String(ci).toLowerCase()))&&!_imgTint(im)
+        &&FP.some(o=>o!==im&&((o.lut&&o.lut!=='none')||(o.channels||[]).some(c=>c&&c.img)))) desc=desc?`${desc} (greyscale)`:`${ci} (greyscale)`;
     }
     // Grayscale hint
     if(im.grayscale&&!desc.toLowerCase().includes('grayscale')){ desc=desc?(desc+', grayscale'):'Grayscale'; grayInDesc=true; }
@@ -25560,7 +25634,10 @@ function _altCaptionSummary(cap){
   while((m=re.exec(cap))) marks.push({at:m.index+m[1].length, end:re.lastIndex, L:m[2]});
   if(!marks.length) return keep(cap);
   const head=keep(cap.slice(0, marks[0].at));
-  const segs=marks.map((k,i)=>({L:k.L, t:keep(cap.slice(k.end, i+1<marks.length?marks[i+1].at:cap.length)).replace(/[.\s]+$/,'')}));
+  // A panel whose every sentence is dropped keeps the first words of its first one ("Phase
+  // contrast" of "Phase contrast, 0.065 µm per pixel"): it read "(F) panel." (fluor6-16).
+  const lead=t=>{ const c=(sentences(t)[0]||'').split(/[;,(]|\s[—–]\s/)[0].trim().replace(/[.\s]+$/,''); return c&&!_ALT_DROP.test(c)?c:''; };
+  const segs=marks.map((k,i)=>{ const raw=cap.slice(k.end, i+1<marks.length?marks[i+1].at:cap.length); return {L:k.L, t:(keep(raw)||lead(raw)).replace(/[.\s]+$/,'')}; });
   // Panels that say the same thing are one sentence: "(A, F and K) DAPI (blue)."
   const groups=[];
   segs.forEach(g=>{ const same=groups.find(x=>x.t===g.t); if(same) same.L.push(g.L); else groups.push({t:g.t, L:[g.L]}); });

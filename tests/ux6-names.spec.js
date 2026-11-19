@@ -230,3 +230,83 @@ test('charts6-18: KO shown as Het — the note says 2 names, n = 6 values, the n
   expect(n).toBe(6);
   expect(errors).toEqual([]);
 });
+
+// ── charts6-07: an RGB merge gets no key row coloured from a stain named in its file ─────
+// A red-and-green merge (green B220 over most of it, red CD3 in spots) with no lookup table.
+async function addRgb(page, name) {
+  await page.evaluate(async name => {
+    const c = document.createElement('canvas'); c.width = c.height = 160; const x = c.getContext('2d');
+    x.fillStyle = '#000'; x.fillRect(0, 0, 160, 160);
+    for (let i = 0; i < 40; i++) { x.fillStyle = 'rgb(30,230,40)'; x.beginPath(); x.arc((i * 37) % 160, (i * 53) % 160, 9, 0, 7); x.fill(); }
+    for (let i = 0; i < 8; i++) { x.fillStyle = 'rgb(200,20,20)'; x.beginPath(); x.arc((i * 71 + 20) % 160, (i * 29 + 40) % 160, 4, 0, 7); x.fill(); }
+    const src = c.toDataURL('image/png');
+    await new Promise(r => { const im = new Image(); im.onload = () => { _commitImage(im, src, name); r(); }; im.src = src; }); render();
+  }, name);
+}
+test('charts6-07: Spleen_WT_B220-AF488_CD3-AF594_20x.png is not keyed "CD3-AF594 (green)"; the check names it', async ({ page }) => {
+  const errors = await loadApp(page);
+  await addRgb(page, 'Spleen_WT_B220-AF488_CD3-AF594_20x.png');
+  await addRgb(page, 'Spleen_KO_CD3-AF594_20x.png');
+  const key = await page.evaluate(() => ({ rows: _figureKey().map(r => `${r.name} (${r.words || _colourName(r.color)})`), text: _keyText(_figureKey()) }));
+  expect(key.rows.join('; ')).not.toMatch(/CD3-AF594|B220/);
+  expect(key.text).not.toMatch(/CD3-AF594 \(green\)/);
+  const rows = await check(page);
+  const kc = rows.find(r => r.label === 'Legend key colours');
+  expect(kc, 'a Legend key colours row').toBeTruthy();
+  expect(kc.ok).toBe('⚠');
+  expect(kc.text).toMatch(/panel A has no key row: its file name names 2 stains/);
+  expect(kc.text).toMatch(/panel B has no key row: it is drawn in green, not the colour of CD3-AF594/);
+  // a one-stain picture in that stain's colour is still keyed from its file name (freeform2-13)
+  await page.evaluate(async () => { const c = document.createElement('canvas'); c.width = c.height = 80; const x = c.getContext('2d'); x.fillStyle = '#000'; x.fillRect(0, 0, 80, 80); x.fillStyle = 'rgb(20,220,40)'; x.fillRect(10, 10, 50, 50);
+    const src = c.toDataURL(); await new Promise(r => { const im = new Image(); im.onload = () => { _commitImage(im, src, 'AcrB-msfGFP_1.png'); r(); }; im.src = src; }); render(); });
+  expect(await page.evaluate(() => _keyText(_figureKey()))).toMatch(/AcrB-msfGFP \(green\)/);
+  expect(errors).toEqual([]);
+});
+
+// ── charts6-11: different samples in one colour are flagged, and one button separates them ─
+test('charts6-11: CD4+ and Unstimulated both black in the key — the check says so and "Give each its own colour" fixes it', async ({ page }) => {
+  const errors = await loadApp(page);
+  await drop(page, 'cd.csv', 'population,Rep1,Rep2,Rep3\nCD4+,60,62,58\nCD8+,30,31,29\n');
+  await apply(page);
+  await drop(page, 'ifn.csv', 'Unstimulated,anti-CD3/CD28\n1,8\n1.2,9\n0.9,7\n');
+  await modal(page).locator('#chart-kind').selectOption('beeswarm');
+  await modal(page).locator('#chart-layout').selectOption('columns');
+  // the colour a lab style or an earlier figure gave it: black, as CD4+ is
+  await modal(page).locator('#chart-names [data-key="Unstimulated"] input[type=color]').first().evaluate(e => { e.value = '#000000'; e.dispatchEvent(new Event('change', { bubbles: true })); });
+  await apply(page);
+  let rows = await check(page);
+  const kc = rows.find(r => r.label === 'Legend key colours');
+  expect(kc.ok).toBe('⚠');
+  expect(kc.text).toMatch(/CD4\+, Unstimulated are all black in the key/);
+  await page.locator('#info-modal-bg .compliance-row', { hasText: 'Legend key colours' }).getByRole('button', { name: 'Give each its own colour' }).click();
+  const cols = await keyRows(page);
+  expect(new Set(cols.map(r => r.color)).size).toBe(cols.length);
+  rows = await check(page);
+  expect(rows.find(r => r.label === 'Legend key colours')).toBeUndefined();
+  // one undo step takes it back
+  await page.evaluate(() => { const m = document.getElementById('info-modal-bg'); if (m) m.remove(); undo(); });
+  expect((await keyRows(page)).filter(r => r.color === '#000000').length).toBe(2);
+  expect(errors).toEqual([]);
+});
+
+// ── fluor6-14 / fluor5-13: every single-channel panel names its colour; fluor6-16: alt text ─
+test('fluor6-14: "(B) mNeonGreen (green)" and "(D) MAP2 (greyscale)"; fluor6-16: alt text keeps "(F) Phase contrast"', async ({ page }) => {
+  const errors = await loadApp(page);
+  await page.evaluate(async () => {
+    const mk = async (name, set) => { const c = document.createElement('canvas'); c.width = c.height = 64; const x = c.getContext('2d'); x.fillStyle = '#000'; x.fillRect(0, 0, 64, 64); x.fillStyle = '#aaa'; x.fillRect(16, 16, 32, 32);
+      const src = c.toDataURL(); await new Promise(r => { const im = new Image(); im.onload = () => { _commitImage(im, src, name); r(); }; im.src = src; }); Object.assign(images.filter(Boolean).slice(-1)[0], set); };
+    await mk('neurons_DAPI.png', { lut: 'blue' });
+    await mk('neurons_mNeonGreen.png', { lut: 'green' });
+    await mk('neurons_FM4-64.png', { lut: 'magenta' });
+    await mk('neurons_C4.png', { chan: 'MAP2' });
+    render();
+  });
+  const cap = await page.evaluate(() => _captionText());
+  expect(cap).toMatch(/\(B\) mNeonGreen \(green\)/);
+  expect(cap).toMatch(/\(C\) Membrane \(magenta\)/);
+  expect(cap).toMatch(/\(D\) MAP2 \(greyscale\)/);
+  const alt = await page.evaluate(() => _altCaptionSummary('(E) Merge of DAPI (blue) and GFP (green). (F) Phase contrast, 0.065 µm per pixel. Scale bars, 10 µm.'));
+  expect(alt).toContain('(F) Phase contrast.');
+  expect(alt).not.toContain('panel.');
+  expect(errors).toEqual([]);
+});
