@@ -9650,7 +9650,46 @@ const GEL_TP_UNEVEN=0.02;
 function _gelLoadStamp(la,mode){
   return mode==='total'?'T|'+JSON.stringify([la.polarity,la.lanes.map(L=>[L.x0,L.x1])]):_gelStamp(la);
 }
-function _gelLoadingFrom(lcIdx,nLanes,mode){
+// ── Which band(s) of the normalising blot a lane is divided by (blot6-01) ──
+// A co-IP's bait blot holds the IgG heavy chain in every lane, a loading-control strip may
+// hold a nonspecific band: the lane's summed volume then counts them in the denominator.
+// The blot's bands, grouped by position across its sample lanes (±10% in kDa with a
+// ladder, else 0.03 in Rf), top to bottom: [{rf, kda, lanes:[li…]}].
+function _gelBandSites(la){
+  const fit=la.ladder&&la.ladder.fit, B=[];
+  la.lanes.forEach((L,li)=>{ if(la.ladder&&li===la.ladder.lane) return;
+    L.bands.forEach(b=>{ const rf=_gelRf(la,b); B.push({li, b, rf, kda:fit?Math.pow(10,fit.intercept+fit.slope*rf):null}); }); });
+  B.sort((x,y)=>x.rf-y.rf);
+  const S=[];
+  B.forEach(b=>{ const s=S[S.length-1];
+    const same=s&&(b.kda>0&&s.kda>0?Math.abs(Math.log(b.kda/s.kda))<=Math.log(1.1):Math.abs(b.rf-s.rf)<=0.03);
+    if(same){ const n=s.n+1; s.rf=(s.rf*s.n+b.rf)/n; if(s.kda>0&&b.kda>0) s.kda=(s.kda*s.n+b.kda)/n; s.n=n; if(!s.lanes.includes(b.li)) s.lanes.push(b.li); }
+    else S.push({rf:b.rf, kda:b.kda, n:1, lanes:[b.li]});
+    b.site=S.length-1; });
+  const out=S.map(s=>({rf:s.rf, kda:s.kda>0?s.kda:null, lanes:s.lanes.sort((x,y)=>x-y)}));
+  // Which site each band is at; the two halves of a partly resolved doublet are one place
+  // (one protein's two forms), for saying whether a lane holds bands at several places.
+  const site=new Map(), of=new Map(), dbl=(la.doubletSites||[]).map(st=>{ const lo=Math.min(st.rf1,st.rf2), hi=Math.max(st.rf1,st.rf2), pad=Math.max(0.01,(hi-lo)*0.75); return [lo-pad,hi+pad]; });
+  B.forEach(b=>{ const d=dbl.findIndex(([lo,hi])=>b.rf>=lo&&b.rf<=hi); of.set(b.b, d>=0?'d'+d:b.site); site.set(b.b, b.site); });
+  out.of=of; out.site=site;
+  return out;
+}
+// Is band b of panel la at the position T ({rf, kda})? As _gelRowAt matches a charted band.
+function _gelBandAt(la,b,T){
+  const rf=_gelRf(la,b), fit=la.ladder&&la.ladder.fit;
+  if(T.kda>0&&fit){ const k=Math.pow(10,fit.intercept+fit.slope*rf); return Math.abs(Math.log(k/T.kda))<=Math.log(1.1); }
+  return Math.abs(rf-T.rf)<=Math.max(0.03,(b.y1-b.y0)/2/la.frame.sh);
+}
+function _gelPosText(T){ return T.kda>0?`${_gelFmt(T.kda,1)} kDa`:`Rf ${_gelFmt(T.rf,2)}`; }
+// The pick the pairing uses: the user's (sum, a band, every band but one), else the other
+// blot's own Band to chart when one was picked there, else every band summed.
+function _gelLoadPickFor(lc,pick){
+  if(pick&&!pick.auto&&(pick.kind==='sum'||pick.kind==='band'||pick.kind==='except')) return pick;
+  const cb=lc&&lc.gelAnalysis&&lc.gelAnalysis.chartBand;
+  if(cb&&isFinite(cb.rf)) return {kind:'band', rf:+cb.rf, kda:cb.kda>0?+cb.kda:null, auto:'its Band to chart'};
+  return {kind:'sum', auto:true};
+}
+function _gelLoadingFrom(lcIdx,nLanes,mode,pick){
   mode=mode==='total'?'total':'bands';
   const lc=images[lcIdx]; if(!lc) return {error:'No such panel'};
   const lab=_rtText(formatLabel(lc.label))||String(lcIdx+1);
@@ -9674,16 +9713,72 @@ function _gelLoadingFrom(lcIdx,nLanes,mode){
     out.lanes=la.lanes.map((L,i)=>({x0:L.x0,x1:L.x1,nBands:L.bands.length, clipped:T.lanes[i].clipped,
       saturated:T.lanes[i].clipped>0||T.lanes[i].outside>0, partial:T.lanes[i].outside>0||undefined, volume:T.lanes[i].total,
       oneSided:T.lanes[i].oneSided}));
-  } else out.lanes=la.lanes.map(L=>({x0:L.x0,x1:L.x1,nBands:L.bands.length,
-      // Any band that cannot be quantified (clipped, cut by the image or the crop, or
-      // under-measured on overlapping tails) makes the lane's sum an underestimate, and the
+  } else {
+    const P=_gelLoadPickFor(lc,pick), sites=_gelBandSites(la);
+    if(P===pick) out.pick=Object.assign({},pick);
+    else if(P.kind==='band') out.pick=P;            // the other blot's Band to chart
+    out.sites=sites.map(s=>({rf:s.rf, kda:s.kda, lanes:s.lanes}));
+    out.lanes=la.lanes.map((L,li)=>{
+      const isLad=la.ladder&&li===la.ladder.lane;
+      // The bands this lane is divided by: one band at the pick, every band but the one at
+      // it, or all of them.
+      let use=L.bands;
+      if(!isLad&&P.kind==='band'){ let best=null; L.bands.forEach(b=>{ if(!_gelBandAt(la,b,P)) return; const d=Math.abs(_gelRf(la,b)-P.rf); if(!best||d<best.d) best={b,d}; }); use=best?[best.b]:[]; }
+      else if(!isLad&&P.kind==='except') use=L.bands.filter(b=>!_gelBandAt(la,b,P));
+      // The places this lane holds a band of any weight at (a speck under 5% of the lane is not one).
+      const tot=L.bands.reduce((q,b)=>q+Math.max(0,b.volume),0), w=new Map();
+      L.bands.forEach(b=>{ const k=sites.of.get(b); w.set(k,(w.get(k)||0)+Math.max(0,b.volume)); });
+      // Each place by the site of its heaviest band there (a doublet's two halves are one place).
+      const at=[...w.entries()].filter(([k,v])=>tot>0&&v>=0.05*tot).map(([k])=>sites.site.get(L.bands.filter(b=>sites.of.get(b)===k).sort((x,y)=>y.volume-x.volume)[0]));
+      return {x0:L.x0,x1:L.x1,nBands:L.bands.length,
+      // Any band used that cannot be quantified (clipped, cut by the image or the crop, or
+      // under-measured on overlapping tails) makes the lane's value an underestimate, and the
       // flag names which.
-      saturated:L.bands.some(_gelUnq), volume:L.bands.reduce((s,b)=>s+b.volume,0),
-      partial:(!L.bands.some(b=>b.saturated)&&L.bands.some(b=>b.partial||b.edge))||undefined,
-      overlap:(!L.bands.some(b=>b.saturated||b.partial||b.edge)&&L.bands.some(b=>b.overlap))||undefined}));
+      saturated:use.some(_gelUnq), volume:use.length?use.reduce((s,b)=>s+b.volume,0):null,
+      sum:L.bands.reduce((s,b)=>s+b.volume,0), used:use.length, ...(!isLad&&!use.length&&P.kind!=='sum'?{missing:true}:{}),
+      ...(!isLad&&at.length>1?{sites:at}:{}),
+      partial:(!use.some(b=>b.saturated)&&use.some(b=>b.partial||b.edge))||undefined,
+      overlap:(!use.some(b=>b.saturated||b.partial||b.edge)&&use.some(b=>b.overlap))||undefined}; });
+  }
   return out;
 }
 function _gelLoadMode(a){ return a&&a.loading&&a.loading.mode==='total'?'total':'bands'; }
+// What each lane is divided by, from the pairing ({kind:'sum'|'band'|'except', rf, kda}).
+function _gelLoadPick(a){ const p=a&&a.loading&&a.loading.pick; return p&&p.kind?p:{kind:'sum', auto:true}; }
+// Lanes of the normalising blot holding bands at more than one place while every band is
+// summed by default (not by the user's choice): {lanes:[1-based], at:['77.6 kDa', …]}, or null.
+function _gelLoadMulti(a){
+  if(!a||!a.loading||_gelLoadMode(a)==='total') return null;
+  const p=_gelLoadPick(a); if(p.kind!=='sum'||!p.auto) return null;
+  const S=a.loading.sites||[], ls=[], at=new Set();
+  // This panel's marker lane is paired with whatever sits there: it is not charted; nor is
+  // a lane with no band where this panel is charted (an unset ladder lane, an empty lane).
+  const R=_gelRows(a), T=_gelChartTarget(a);
+  const sk=i=>(a.ladder&&a.ladder.lane===i)||(T&&!_gelRowAt(a,R,i,T));
+  a.loading.lanes.forEach((l,i)=>{ if(!sk(i)&&l.sites&&l.sites.length>1){ ls.push(i+1); l.sites.forEach(k=>at.add(k)); } });
+  if(!ls.length) return null;
+  return {lanes:ls, n:Math.max(...a.loading.lanes.map((l,i)=>sk(i)?0:(l.sites||[]).length)), at:[...at].sort((x,y)=>x-y).map(k=>S[k]?_gelPosText(S[k]):'?')};
+}
+// "lane 4 of the IP FLAG strip holds no band at Rf 0.34 (it holds bands at Rf 0.47 and 0.76)"
+function _gelLoadMissText(a){ const M=_gelLoadMissing(a); if(!M.length) return '';
+  const p=_gelLoadPick(a), S=a.loading.sites||[], w=_gelLoadingWho(a).who;
+  const holds=li=>{ const at=S.filter(st=>st.lanes.includes(li-1)).map(_gelPosText); return at.length?`${at.length>1?'bands':'a band'} at ${_listAnd(at)}`:'no bands'; };
+  const one=M.length===1;
+  return `lane${one?'':'s'} ${_gelLaneList(M)} of ${w} hold${one?'s':''} ${p.kind==='except'?`no band but the one at ${_gelPosText(p)}`:`no band at ${_gelPosText(p)}`}${M.length<=3?` (${M.map(li=>`lane ${li}: ${holds(li)}`).join('; ')})`:''}`; }
+// Lanes with no band at the picked position (or none left after leaving one out): n.d.
+function _gelLoadMissing(a){ return a&&a.loading?a.loading.lanes.map((l,i)=>l.missing&&!(a.ladder&&a.ladder.lane===i)?i+1:0).filter(Boolean):[]; }
+// The denominator in words: "the band at 77.6 kDa", "the summed volume of every band except
+// the one at Rf 0.76", "the summed band volume" (+ " of the paired lane").
+function _gelDenomText(a,inLane){
+  const p=_gelLoadPick(a), w=inLane?' of the paired lane':'';
+  if(p.kind==='band') return `the band at ${_gelPosText(p)}${inLane?' in the paired lane':''}${p.auto?` (${p.auto} on that blot)`:''}`;
+  if(p.kind==='except') return `the summed volume of every band${w} except the one at ${_gelPosText(p)}`;
+  return `the summed band volume${w}`;
+}
+// "lanes 3–5 of the IP FLAG strip hold 2 bands (at Rf 0.34, 0.47 and 0.76) and all are summed"
+function _gelLoadMultiText(a){ const m=_gelLoadMulti(a); if(!m) return '';
+  const w=_gelLoadingWho(a).who;
+  return `lane${m.lanes.length>1?'s':''} ${_gelLaneList(m.lanes)} of ${w} hold${m.lanes.length>1?'':'s'} ${m.n} bands (at ${_listAnd(m.at)}) and every band is summed as the denominator — in a co-IP the IgG heavy or light chain is one of them; pick the band to divide by under Divide by in ⫼ Lanes & bands (or “every band (summed)” if that is right)`; }
 // Normalised to another target (a phospho/total ratio: pAKT ÷ total AKT) — measured as a
 // loading band is, but no loading control, and never called one (blot4-05).
 function _gelLoadTarget(a){ return !!(a&&a.loading&&a.loading.target); }
@@ -9752,6 +9847,9 @@ function _gelLoadingLabel(a){ const lc=images[_gelLoadingIdx(a)]; if(!lc) return
 // re-lettering (blot2-09, blot4-10, blot4-16).
 function _panelWho(im){
   if(!im) return '?';
+  // A hidden panel's letter is printed nowhere (blot6-05): by what it shows, or its file.
+  if(im.excluded){ const t=_rtText(String(im.tag||im.captionNote||'').trim()), f=_sourceName(im);
+    return t?`“${t}” (hidden)`:f?`“${f}” (hidden)`:'a hidden panel'; }
   const L=_rtText(formatLabel(im.label)); if(L) return L;
   const hd=(layoutMode==='freeform'?null:_captionHeadings().get(im))||{}, f=_sourceName(im);
   return hd.row?`the ${hd.row} ${_isDataPanel(im)?'panel':'strip'}`:f?`“${f}”`:'an unlettered panel';
@@ -9781,7 +9879,8 @@ function _gelRows(a,im){
         partial:!!b.partial, edge:!!b.edge, overlap:!!b.overlap, slope:!!b.slope, merged:!!b.merged, split:!!b.split, nearNoise:!!b.nearNoise, se:b.se,
         manual:!!b.manual, resized:!!b.resized, doublet:!!b.doublet, cut:!!b.cut, peak:b.peak, pctLane:null, relRef:null, normLC:null, normLCRef:null, kda:null, extrapolated:false, marker:null,
         // The paired loading lane could not be used (clipped or cut): no normalised value, and said so.
-        lcFlag:(lcOK&&a.loading.lanes[li]&&a.loading.lanes[li].saturated)?(a.loading.lanes[li].partial?'PARTIAL':a.loading.lanes[li].overlap?'OVERLAP':'SATURATED'):''};
+        lcFlag:(lcOK&&a.loading.lanes[li]&&a.loading.lanes[li].saturated)?(a.loading.lanes[li].partial?'PARTIAL':a.loading.lanes[li].overlap?'OVERLAP':'SATURATED'):(lcOK&&a.loading.lanes[li]&&a.loading.lanes[li].missing)?'NO_BAND':'',
+        lcVol:lcOK&&a.loading.lanes[li]?a.loading.lanes[li].volume:null};
       // A saturated or cut band is an underestimate, and so is every share computed with it.
       if(!laneBad&&tot>0) r.pctLane=100*b.volume/tot;
       if(a.refLane!=null&&!_gelUnq(b)){ const o=match(a.refLane,b); if(o&&!_gelUnq(o)&&o.volume>0) r.relRef=b.volume/o.volume; }
@@ -9920,7 +10019,7 @@ function runGelAnalysis(idx,opts){
     // dialog, the chart's note and the update's toast — when that panel is gone, is now
     // this panel, or no longer pairs lane for lane.
     if(prev.loading){ const li=_gelLoadingIdx(prev);
-      const lc=(li>=0&&images[li]!==im)?_gelLoadingFrom(li,a.lanes.length,prev.loading.mode):{error:li<0?'its panel is no longer in the figure':'it is now this panel itself'};
+      const lc=(li>=0&&images[li]!==im)?_gelLoadingFrom(li,a.lanes.length,prev.loading.mode,prev.loading.pick):{error:li<0?'its panel is no longer in the figure':'it is now this panel itself'};
       if(prev.loading.target&&!lc.error) lc.target=true;
       if(lc.error){ dropped=`${prev.loading.target?'Normalisation to another target':'Loading control'} dropped: ${lc.error}`; a.loadingDropped={label:prev.loading.label||'', why:lc.error, ...(prev.loading.target?{target:true}:{})}; } else a.loading=lc; }
     else if(prev.loadingDropped) a.loadingDropped=prev.loadingDropped;
@@ -10209,7 +10308,9 @@ function _gelSetLoading(idx,lcIdx,mode){
     if(lcIdx==null||lcIdx<0){ if(!a.loading&&!a.loadingDropped) return false; a.loading=null; delete a.loadingDropped; return; }
     if(lcIdx===idx||images[lcIdx]===images[idx]){ toast('Pick a different panel to normalise to','warn'); return false; }
     const target=mode==='target'||(mode==null&&_gelLoadTarget(a));
-    const lc=_gelLoadingFrom(lcIdx,a.lanes.length,target?'bands':(mode||_gelLoadMode(a)));
+    // The band picked to divide by stays with its blot (another blot starts afresh).
+    const keep=a.loading&&_gelLoadingIdx(a)===lcIdx?a.loading.pick:null;
+    const lc=_gelLoadingFrom(lcIdx,a.lanes.length,target?'bands':(mode||_gelLoadMode(a)),keep);
     if(lc.error){ toast(`${target?'Normalise to':'Loading control'}: ${lc.error}`,'warn'); return false; }
     if(target) lc.target=true;
     a.loading=lc; delete a.loadingDropped;
@@ -10218,6 +10319,24 @@ function _gelSetLoading(idx,lcIdx,mode){
       const done=_gelDoubletsApply(a, ctx, new Set(a.ladder?[a.ladder.lane]:[]), true).filter(st=>st.applied==='one');
       if(done.length) _gelRunNotes=[`${done.map(st=>_gelDoubletWhere(a,st)).join(' and ')} now counted as one band (both summed) in every lane, as the other target's whole lane is — untick Count the doublet as one band to count two`];
     }
+  });
+}
+// Divide by: '' (auto), 'sum', 'b:<rf>' (the band there) or 'x:<rf>' (every band but the
+// one there), a position on the normalising blot (blot6-01). One undo step; a linked chart follows.
+function gelSetLoadingBand(idx,v){
+  const im=images[idx], a=im&&im.gelAnalysis; if(!a||!a.loading||_gelLoadMode(a)==='total') return false;
+  v=String(v==null?'':v); let pick=null;
+  if(v==='sum') pick={kind:'sum'};
+  else if(/^[bx]:/.test(v)){ const rf=+v.slice(2); if(!isFinite(rf)) return false;
+    const st=(a.loading.sites||[]).find(q=>Math.abs(q.rf-rf)<1e-6);
+    pick={kind:v[0]==='b'?'band':'except', rf, kda:st&&st.kda>0?st.kda:null}; }
+  const li=_gelLoadingIdx(a); if(li<0) return false;
+  return _gelEdit(idx,b=>{
+    const lc=_gelLoadingFrom(li,b.lanes.length,b.loading.mode,pick);
+    if(lc.error){ toast(`Divide by: ${lc.error}`,'warn'); return false; }
+    if(b.loading.target) lc.target=true;
+    if(JSON.stringify(lc.pick||null)===JSON.stringify(b.loading.pick||null)) return false;
+    b.loading=lc;
   });
 }
 function gelSetLadder(idx,li,sizes){
@@ -10281,16 +10400,16 @@ function gelCSV(idx){
     `# Reference lane: ${a.refLane!=null?a.refLane+1:'none'}`,
     `# Loading control: ${!a.loading?'none':lcStale?`STALE — ${lcStale}`:_gelLoadMode(a)==='total'
       ?`total protein in panel ${lcLab}, whole-lane signal, lanes paired by order (${a.loading.from}; ${a.loading.sourceLabel}; ${a.loading.lanes.length} lanes each); lane value = Σ (signal − background) over every row and column of the lane, the background being ${_gelTpBgText(a)}${_gelTpNotes(a).length?'; '+_gelTpNotes(a).join('; '):''}${_gelLoadSatLanes(a).length?`; lane${_gelLoadSatLanes(a).length>1?'s':''} ${_listAnd(_gelLoadSatLanes(a).map(String))} of the total-protein image have clipped samples (or samples outside the image) — no normalised values are given for ${_gelLoadSatLanes(a).length>1?'them':'it'} (loading_lane_flag)`:''}`
-      :`${_gelLoadTarget(a)?`none — normalised to another target (phospho/total), ${_gelTargetName(a)}: `:''}panel ${lcLab}, lanes paired by order (${a.loading.from}; ${a.loading.sourceLabel}; ${a.loading.lanes.length} lanes each); lane value = summed band volume${_gelLoadSatLanes(a).length?`; lane${_gelLoadSatLanes(a).length>1?'s':''} ${_listAnd(_gelLoadSatLanes(a).map(String))} of the loading control have a saturated, cut or overlapping band — no normalised values are given for ${_gelLoadSatLanes(a).length>1?'them':'it'} (loading_lane_flag)`:''}`}`,
+      :`${_gelLoadTarget(a)?`none — normalised to another target (phospho/total), ${_gelTargetName(a)}: `:''}panel ${lcLab}, lanes paired by order (${a.loading.from}; ${a.loading.sourceLabel}; ${a.loading.lanes.length} lanes each); lane value = ${_gelLoadPick(a).kind==='sum'?'summed band volume':_gelDenomText(a,false)}${_gelLoadMulti(a)?` — WARNING: ${_gelLoadMultiText(a)}`:''}${_gelLoadMissing(a).length?`; ${_gelLoadMissText(a)} — no normalised value there (loading_lane_flag NO_BAND)`:''}${_gelLoadSatLanes(a).length?`; lane${_gelLoadSatLanes(a).length>1?'s':''} ${_listAnd(_gelLoadSatLanes(a).map(String))} of the loading control have a saturated, cut or overlapping band — no normalised values are given for ${_gelLoadSatLanes(a).length>1?'them':'it'} (loading_lane_flag)`:''}`}`,
     `# MW fit: ${fit?`log10(kDa) = ${fit.intercept.toFixed(5)} + ${fit.slope.toFixed(5)}·Rf over ${fit.n} markers in lane ${a.ladder.lane+1}, R² = ${fit.r2.toFixed(4)}; estimates outside the ladder's Rf range are marked extrapolated`:(a.ladder&&a.ladder.error)?`REFUSED — ${a.ladder.error}; no molecular weights are given`:'none'}`,
     `# Edited by hand: ${a.edits||0} edit(s)`,
   ];
   const q=v=>v==null?'':(typeof v==='number'?(Number.isInteger(v)?String(v):v.toPrecision(6)):_csvCell(v));
-  const cols=['lane','band','lane_x0','lane_x1','lane_inferred','y0','y1','centre_y','Rf','volume','pct_of_lane','rel_ref_lane','norm_loading','norm_loading_rel_ref','marker_kDa','est_kDa','extrapolated','saturated','clipped_samples','added_by_hand','partly_outside','merged','split_at_valley','near_noise','volume_noise_se','net_peak','boundaries_by_hand','cut_by_crop_edge','overlapping_tails','sloping_background','loading_lane_flag'];
+  const cols=['lane','band','lane_x0','lane_x1','lane_inferred','y0','y1','centre_y','Rf','volume','pct_of_lane','rel_ref_lane','norm_loading','norm_loading_rel_ref','marker_kDa','est_kDa','extrapolated','saturated','clipped_samples','added_by_hand','partly_outside','merged','split_at_valley','near_noise','volume_noise_se','net_peak','boundaries_by_hand','cut_by_crop_edge','overlapping_tails','sloping_background','norm_denominator','loading_lane_flag'];
   const body=rows.map(r=>[r.lane,r.band,r.x0,r.x1,r.inferred?'yes':'',r.y0,r.y1,r.yc,r.rf,r.volume,r.pctLane,r.relRef,r.normLC,r.normLCRef,
     r.marker,r.kda,r.kda!=null?(r.extrapolated?'yes':'no'):'',r.saturated?'SATURATED':'',r.clipped,r.manual?'yes':'',
     r.partial?'PARTIAL':'',r.merged?'merged?':r.doublet?'doublet':'',r.split?(r.cut?'cut':'yes'):'',r.nearNoise?'yes':'',r.se,r.peak,r.resized?'yes':'',
-    r.edge?'CUT':'',r.overlap?'OVERLAP':'',r.slope?'yes':'',r.lcFlag].map(q).join(','));
+    r.edge?'CUT':'',r.overlap?'OVERLAP':'',r.slope?'yes':'',r.lcVol,r.lcFlag].map(q).join(','));
   // Lanes with no bands still get a row, or an empty lane would vanish from the table.
   a.lanes.forEach((L,li)=>{ if(!L.bands.length){ const v=new Array(cols.length).fill('');
     v[0]=li+1; v[2]=L.x0; v[3]=L.x1; v[4]=L.inferred?'yes':''; v[9]='0'; body.push(v.map(q).join(',')); } });
@@ -10475,8 +10594,8 @@ function _gelMethodsSentences(P){
     // A loading control that changed or vanished after it was measured is not claimed.
     if(a.loading&&!_gelLoadingStale(a,im)) norm.push(_gelLoadMode(a)==='total'
       ?`normalised to total protein in panel ${_gelLoadingLabel(a)}, whole-lane signal (each lane's signal summed over its full length above the membrane background ${_gelTpLocal(a)?'measured on either side of that lane and interpolated across it, row by row':'measured between the lanes'}${_gelTpUneven(a)?'; the stain\'s background was uneven and was corrected lane by lane':''}${_gelTpLocal(a)&&a.loading.oneSided&&a.loading.oneSided.length?`; lane${a.loading.oneSided.length>1?'s':''} ${_listAnd(a.loading.oneSided.map(String))}, with membrane on one side only, extrapolated along the trend of the other gaps`:''}), lanes paired by order${_gelLoadSatLanes(a).length?` (lane${_gelLoadSatLanes(a).length>1?'s':''} ${_listAnd(_gelLoadSatLanes(a).map(String))} not normalised: clipped in the total-protein image)`:''}`
-      :_gelLoadTarget(a)?`normalised to a second target, ${_gelTargetName(a)}, probed on its own blot (each band divided by the summed band volume of the paired lane: a phospho/total ratio), lanes paired by order`
-      :`normalised to the loading control in panel ${_gelLoadingLabel(a)}, lanes paired by order`);
+      :_gelLoadTarget(a)?`normalised to a second target, ${_gelTargetName(a)}, probed on its own blot (each band divided by ${_gelDenomText(a,true)}: a phospho/total ratio), lanes paired by order${_gelLoadMissing(a).length?` (lane${_gelLoadMissing(a).length>1?'s':''} ${_gelLaneList(_gelLoadMissing(a))} not normalised: no band there)`:''}`
+      :`normalised to the loading control in panel ${_gelLoadingLabel(a)}${_gelLoadPick(a).kind==='sum'?'':` (each band divided by ${_gelDenomText(a,true)})`}, lanes paired by order${_gelLoadMissing(a).length?` (lane${_gelLoadMissing(a).length>1?'s':''} ${_gelLaneList(_gelLoadMissing(a))} not normalised: no band there)`:''}`);
     if(a.refLane!=null) norm.push(`expressed relative to lane ${a.refLane+1}`);
     s+=(norm.length?'; volumes were '+_listAnd(norm):'')+'.';
     (a.doubletSites||[]).forEach(st=>{ const w=_gelDoubletWhere(a,st), ls=xs=>_gelLaneList(xs.map(i=>i+1));
@@ -10643,6 +10762,8 @@ function openGelAnalysis(idx){
           <span><select id="gel-lc" title="Divide each band by the paired lane of this loading-control panel (lanes paired by order)" onchange="gelSetLoading(_gelUI.idx,this.value===''?null:+this.value,document.getElementById('gel-lc-mode').value)"><option value="">none</option>${others}</select>
             <select id="gel-lc-mode" title="Loading band(s): each lane's summed band volume on that panel (a housekeeping band such as actin or GAPDH). Total protein (whole lane): each lane's whole signal over its length on a stain-free, Ponceau or Revert image of the same membrane, above the membrane between the lanes — what JBC/ASBMB ask for whenever possible."
               onchange="{const v=document.getElementById('gel-lc').value; if(v!=='') gelSetLoading(_gelUI.idx,+v,this.value);}"><option value="bands">Loading band(s)</option><option value="total">Total protein (whole lane)</option><option value="target" title="Another target on its own blot, e.g. total AKT for pAKT: each lane divided by that blot's band(s) in the paired lane — a phospho/total ratio, not a loading control">Another target (phospho/total)</option></select></span>
+          <label for="gel-lc-band" class="gel-lc-band-row" title="Which band(s) of the loading-control or other-target blot each lane is divided by">Divide by</label>
+          <span class="gel-lc-band-row"><select id="gel-lc-band" style="max-width:100%" title="Each lane of this panel is divided by the paired lane of the other blot: all its bands summed, one band at a position (as Band to chart picks the band charted), or every band but one — in a co-IP leave out the IgG heavy or light chain. One undo step; a linked chart follows." onchange="gelSetLoadingBand(_gelUI.idx,this.value)"></select></span>
           <label for="gel-ladder-lane" title="The lane holding the molecular-weight marker">Ladder lane</label>
           <span><select id="gel-ladder-lane" title="Pick the ladder lane; its bands are assigned the sizes below, top to bottom"></select>
             <input id="gel-ladder-sizes" type="text" value="${GEL_DEFAULT_LADDER}" style="width:150px" title="Marker sizes in kDa, top → bottom, comma-separated">
@@ -10903,8 +11024,10 @@ function _gelRenderModal(){
     ${a.loading?(lcWhy?`<div style="color:var(--warn);margin-top:3px">⚠ Normalisation is stale: ${esc(lcWhy)}. No normalised values are shown — pick the ${_gelLoadTarget(a)?'other target':'loading control'} again.</div>`
       :_gelLoadMode(a)==='total'
         ?`<div style="margin-top:3px">Normalised to <b>total protein in panel ${esc(_gelLoadingLabel(a))}</b>, whole-lane signal above the membrane between the lanes${_gelTpLocal(a)?' (on either side of each lane, interpolated across it)':''}, lanes paired by order (${esc(a.loading.from)}, ${a.loading.lanes.length} lanes each).</div>${_gelTpNotes(a).map((s,k)=>`<div style="color:${k===0&&_gelTpUneven(a)?'var(--muted)':'var(--warn)'};margin-top:2px">${k===0&&_gelTpUneven(a)?'':'⚠ '}${esc(s.charAt(0).toUpperCase()+s.slice(1))}.</div>`).join('')}`
-        :_gelLoadTarget(a)?`<div style="margin-top:3px">Normalised to <b>another target, ${esc(_gelTargetName(a))}</b> (a phospho/total ratio: each band ÷ that blot's band volume in the paired lane), lanes paired by order (${esc(a.loading.from)}, ${a.loading.lanes.length} lanes each). It is no loading control: show one as well where the journal asks.</div>`
-        :`<div style="margin-top:3px">Normalised to the loading control in <b>panel ${esc(_gelLoadingLabel(a))}</b>, lanes paired by order (${esc(a.loading.from)}, ${a.loading.lanes.length} lanes each).</div>`):''}
+        :(_gelLoadTarget(a)?`<div style="margin-top:3px">Normalised to <b>another target, ${esc(_gelTargetName(a))}</b> (a phospho/total ratio: each band ÷ ${_gelLoadPick(a).kind==='sum'?'that blot\'s band volume in the paired lane':esc(_gelDenomText(a,true))}), lanes paired by order (${esc(a.loading.from)}, ${a.loading.lanes.length} lanes each). It is no loading control: show one as well where the journal asks.</div>`
+        :`<div style="margin-top:3px">Normalised to the loading control in <b>panel ${esc(_gelLoadingLabel(a))}</b> ${_gelLoadPick(a).kind==='sum'?'':` (each band ÷ ${esc(_gelDenomText(a,true))})`}, lanes paired by order (${esc(a.loading.from)}, ${a.loading.lanes.length} lanes each).</div>`)
+        +(_gelLoadMulti(a)?`<div style="color:var(--warn);margin-top:3px">⚠ ${esc(_ucFirst(_gelLoadMultiText(a)))}.</div>`:'')
+        +(_gelLoadMissing(a).length?`<div style="color:var(--warn);margin-top:3px">⚠ ${esc(_gelLoadMissText(a))} — n.d. there.</div>`:'')):''}
     ${a.loading&&!lcWhy&&_gelLoadSatLanes(a).length?`<div style="color:var(--warn);margin-top:3px">⚠ Lane${_gelLoadSatLanes(a).length>1?'s':''} ${esc(_listAnd(_gelLoadSatLanes(a).map(String)))} of the ${_gelLoadMode(a)==='total'?'total-protein image':'loading control'} ${_gelLoadSatLanes(a).length>1?'have':'has'} clipped samples (or reach past the image) — ${_gelLoadSatLanes(a).length>1?'their':'its'} bands are not normalised.</div>`:''}
     ${a.refLane!=null?`<div>Reference lane: <b>${a.refLane+1}</b>.</div>`:''}
     ${im.laneTable&&a.lanes.length&&_ltLanes(im)!==a.lanes.length?`<div style="color:var(--warn);margin-top:3px">⚠ The lane table has ${_ltLanes(im)} columns and ${a.lanes.length} lanes were found — it is spaced evenly, not on the lanes. Open ⊞ Lane table… to match it.</div>`:''}
@@ -10927,6 +11050,17 @@ function _gelRenderModal(){
   document.getElementById('gel-ladder-lane').innerHTML=opts(a.ladder?a.ladder.lane:null);
   if(a.ladder) document.getElementById('gel-ladder-sizes').value=a.ladder.sizes;
   document.getElementById('gel-lc').value=a.loading&&_gelLoadingIdx(a)>=0?String(_gelLoadingIdx(a)):'';
+  { const sel=document.getElementById('gel-lc-band'), on=!!(a.loading&&_gelLoadMode(a)!=='total');
+    document.querySelectorAll('.gel-lc-band-row').forEach(e=>{ e.style.display=on?'':'none'; });
+    if(sel&&on){ const p=_gelLoadPick(a), S=a.loading.sites||[], cur=p.auto?'':p.kind==='sum'?'sum':(p.kind==='band'?'b:':'x:')+p.rf;
+      const ls=st=>`lane${st.lanes.length>1?'s':''} ${_gelLaneList(st.lanes.map(i=>i+1))}`;
+      const o=[[ '', `Divide by: auto — ${p.auto&&p.kind==='band'?`the band at ${_gelPosText(p)} (${p.auto} on that blot)`:_gelLoadMulti(a)?'every band summed ⚠ several bands per lane':'every band in the lane'}`],
+        ['sum','Divide by every band (summed)'],
+        ...S.map(st=>[`b:${st.rf}`,`Divide by the band at ${_gelPosText(st)} (${ls(st)})`]),
+        ...(S.length>1?S.map(st=>[`x:${st.rf}`,`Divide by every band except the band at ${_gelPosText(st)} (${ls(st)})`]):[])];
+      if(cur&&!o.some(q=>q[0]===cur)) o.push([cur,`Divide by ${p.kind==='band'?'the band':'every band except the band'} at ${_gelPosText(p)} (picked)`]);
+      sel.innerHTML=o.map(([v,t])=>`<option value="${esc(v)}"${v===cur?' selected':''}>${esc(t)}</option>`).join('');
+      sel.style.color=_gelLoadMulti(a)?'var(--warn)':''; } }
   { const cb=document.getElementById('gel-chart-band');
     if(cb){ const T=_gelChartTarget(a,im), RR=_gelRows(a,im).filter(r=>!(a.ladder&&r.laneIdx===a.ladder.lane));
       const lane=a.refLane!=null?a.refLane:(RR[0]?RR[0].laneIdx:-1), pick=a.chartBand;
@@ -10941,10 +11075,10 @@ function _gelRenderModal(){
   const rows=_gelRows(a);
   const th=s=>`<th style="text-align:right;padding:2px 5px;border-bottom:1px solid var(--border);white-space:nowrap">${s}</th>`;
   const td=(s,st)=>`<td style="text-align:right;padding:2px 5px;${st||''}">${s}</td>`;
-  let html=`<table style="border-collapse:collapse;font-size:10.5px;font-family:var(--mono);width:100%"><tr>${th('Lane')}${th('Band')}${th('Rf')}${th('y0–y1')}${th('Net peak')}${th('Volume')}${th('% lane')}${th('÷ ref')}${th('÷ LC')}${a.loading&&a.refLane!=null?th('÷LC rel ref'):''}${th('kDa')}${th('')}${th('')}</tr>`;
+  let html=`<table style="border-collapse:collapse;font-size:10.5px;font-family:var(--mono);width:100%"><tr>${th('Lane')}${th('Band')}${th('Rf')}${th('y0–y1')}${th('Net peak')}${th('Volume')}${th('% lane')}${th('÷ ref')}${th('÷ LC')}${a.loading&&a.refLane!=null?th('÷LC rel ref'):''}${a.loading?`<th style="text-align:right;padding:2px 5px;border-bottom:1px solid var(--border);white-space:nowrap" title="What this lane is divided by: ${esc(_gelLoadMode(a)==='total'?'the paired lane\'s whole-lane total protein':_gelDenomText(a,true))}">÷ by</th>`:''}${th('kDa')}${th('')}${th('')}</tr>`;
   a.lanes.forEach((L,li)=>{
     const R=rows.filter(r=>r.laneIdx===li);
-    if(!R.length) html+=`<tr>${td(li+1)}${td('—')}<td colspan="${a.loading&&a.refLane!=null?10:9}" style="padding:2px 5px;color:var(--muted)">no bands${L.inferred?' — lane inferred from the lane pitch':''}</td></tr>`;
+    if(!R.length) html+=`<tr>${td(li+1)}${td('—')}<td colspan="${9+(a.loading&&a.refLane!=null?1:0)+(a.loading?1:0)}" style="padding:2px 5px;color:var(--muted)">no bands${L.inferred?' — lane inferred from the lane pitch':''}</td></tr>`;
     R.forEach(r=>{
       const sel=_gelUI.sel&&_gelUI.sel.li===li&&_gelUI.sel.bi===r.bandIdx;
       const clipAt=a.polarity==='dark'?a.clipLo:a.clipHi;
@@ -10960,10 +11094,11 @@ function _gelRenderModal(){
       if(r.nearNoise) fl.push(`<span style="color:var(--warn)" title="The volume is under 10 noise SEs (SE ${_gelFmt(r.se,0)})">near noise</span>`);
       if(r.manual) fl.push('<span title="Added by hand">hand</span>');
       if(r.resized) fl.push('<span title="Its boundaries were set by hand on the lane profile">edges set</span>');
-      if(r.lcFlag) fl.push(`<span style="color:var(--warn)" title="The paired lane of the ${_gelLoadMode(a)==='total'?'total-protein image':'loading control'} has clipped samples, reaches past the image or the crop, or holds bands valley-to-valley under-measures: no normalised value is given">LC lane ${r.lcFlag==='PARTIAL'?'cut':r.lcFlag==='OVERLAP'?'overlapping bands':'saturated'}</span>`);
+      if(r.lcFlag==='NO_BAND') fl.push(`<span style="color:var(--warn)" title="The paired lane of the other blot holds no band at the position picked under Divide by: no normalised value is given">no band to divide by</span>`);
+      else if(r.lcFlag) fl.push(`<span style="color:var(--warn)" title="The paired lane of the ${_gelLoadMode(a)==='total'?'total-protein image':'loading control'} has clipped samples, reaches past the image or the crop, or holds bands valley-to-valley under-measures: no normalised value is given">LC lane ${r.lcFlag==='PARTIAL'?'cut':r.lcFlag==='OVERLAP'?'overlapping bands':'saturated'}</span>`);
       const flag=fl.join(' ');
       const kd=r.marker!=null?`<b>${esc(r.marker)}</b>`:(r.kda!=null?`${r.kda.toFixed(1)}${r.extrapolated?'<span title="Outside the ladder range — extrapolated">*</span>':''}`:'—');
-      html+=`<tr style="${sel?'background:rgba(250,204,21,.15)':''}">${td(r.lane)}${td(r.band)}${td(r.rf.toFixed(3))}${td(`${Math.round(r.y0)}–${Math.round(r.y1)}`)}${td(_gelFmt(r.peak,1))}${td(_gelFmt(r.volume,0),r.saturated?'color:var(--danger)':'')}${td(_gelFmt(r.pctLane,1))}${td(_gelFmt(r.relRef,3))}${td(_gelFmt(r.normLC,4))}${a.loading&&a.refLane!=null?td(_gelFmt(r.normLCRef,3)):''}${td(kd)}${td(flag)}<td><button class="btn" style="padding:0 5px;font-size:10px" title="Delete this band (one undo step)" onclick="gelDeleteBand(_gelUI.idx,${li},${r.bandIdx})">✕</button></td></tr>`;
+      html+=`<tr style="${sel?'background:rgba(250,204,21,.15)':''}">${td(r.lane)}${td(r.band)}${td(r.rf.toFixed(3))}${td(`${Math.round(r.y0)}–${Math.round(r.y1)}`)}${td(_gelFmt(r.peak,1))}${td(_gelFmt(r.volume,0),r.saturated?'color:var(--danger)':'')}${td(_gelFmt(r.pctLane,1))}${td(_gelFmt(r.relRef,3))}${td(_gelFmt(r.normLC,4))}${a.loading&&a.refLane!=null?td(_gelFmt(r.normLCRef,3)):''}${a.loading?td(r.lcVol!=null?_gelFmt(r.lcVol,0):r.lcFlag==='NO_BAND'?'no band':'—',r.lcFlag==='NO_BAND'?'color:var(--warn)':''):''}${td(kd)}${td(flag)}<td><button class="btn" style="padding:0 5px;font-size:10px" title="Delete this band (one undo step)" onclick="gelDeleteBand(_gelUI.idx,${li},${r.bandIdx})">✕</button></td></tr>`;
     });
   });
   html+='</table>';
@@ -32643,7 +32778,11 @@ function _gelChartTable(ids, metric, names){
       row.push(v); });
     rows.push(row);
   }
-  const chosen=P.map((im,k)=>`${out[k]}: the band at ${Tg[k]?_gelTargetText(Tg[k]):'— (no bands)'}${Tg[k]?` (${Tg[k].how})`:''}`);
+  // What each series is divided by, when it is not simply the paired lane's one band.
+  const dn=im=>{ const a=im.gelAnalysis; if(!/^normLC/.test(metric)||!a.loading||_gelLoadMode(a)==='total'||_gelLoadingStale(a,im)) return '';
+    const pk=_gelLoadPick(a); if(pk.kind==='sum'&&!_gelLoadMulti(a)) return '';
+    return `, ÷ ${_gelLoadingWho(a).who}: ${pk.kind==='sum'?`every band summed (${_gelLoadMulti(a).n} bands in some lanes)`:_gelDenomText(a,false)}`; };
+  const chosen=P.map((im,k)=>`${out[k]}: the band at ${Tg[k]?_gelTargetText(Tg[k]):'— (no bands)'}${Tg[k]?` (${Tg[k].how})`:''}${dn(im)}`);
   return {columns:['Lane',...out], rows, names:out, chosen, nd};
 }
 // A link's series names by panel id. A link saved before they were kept takes them from
@@ -32674,13 +32813,66 @@ function _chartLinkCaveats(ch){
       if(odd.length&&T.rf>=lo-pad&&T.rf<=hi+pad) out.push(`${P}: lane${odd.length>1?'s':''} ${_gelLaneList(odd.map(i=>i+1))} hold${odd.length>1?'':'s'} a different number of bands at ${_gelDoubletWhere(a,st)} it is charted at — check ${odd.length>1?'them':'it'} on the lane profile, or ✓ These lanes are right in its ⫼ Lanes & bands`); });
     if(/^normLC/.test(L.metric)){
       if(a.loading){ const why=_gelLoadingStale(a,im), w=_gelLoadingWho(a);
-        if(why) out.push(`${P}: ${why} — ↻ Update from densitometry measures ${w.who} again and pairs it again; if it cannot, pick ${w.who} again as ${w.what} in ${P}'s ⫼ Lanes & bands › Loading control`); }
+        if(why) out.push(`${P}: ${why} — ↻ Update from densitometry measures ${w.who} again and pairs it again; if it cannot, pick ${w.who} again as ${w.what} in ${P}'s ⫼ Lanes & bands › Loading control`);
+        else {
+          if(_gelLoadMulti(a)) out.push(`${P}: ${_gelLoadMultiText(a)}`);
+          // Hand edits on the normalising blot that a re-detection could not carry over change
+          // the denominator as surely as the charted blot's own (blot6-02).
+          const lc=images[_gelLoadingIdx(a)], la=lc&&lc.gelAnalysis;
+          if(la&&la.editsLost&&a.loading.from==='its own analysis') out.push(`${w.who}, ${w.what} ${P} is divided by: hand edits were not carried over to the ${la.editsLost.on==='image'?'new image':'new crop'} (${la.editsLost.what.join('; ')}) — ${la.editsLost.lanes.length?`lane${la.editsLost.lanes.length>1?'s':''} ${_gelLaneList(la.editsLost.lanes.map(i=>i+1))} ${la.editsLost.lanes.length>1?'are':'is'} measured as detected, so ${P}'s ratios use those lanes as detected; `:''}redo the edits in ${w.who}'s ⫼ Lanes & bands, or ✓ Checked there${_gelLoadMode(a)!=='total'?' (or pick the band to divide by under Divide by, so no deletion is needed)':''}`);
+        } }
       else if(a.loadingDropped) out.push(`${P}: its ${a.loadingDropped.target?'other target':'loading control'} was dropped (${a.loadingDropped.why}) — pick it again in ${P}'s ⫼ Lanes & bands › Loading control`);
     }
   });
+  // Replicate blots pooled under one name must measure the same thing (blot6-06): the same
+  // band, divided by the same kind of thing, or the mean ± SD mixes two measurements.
+  { let G=[]; try{ G=_chartShape(ch,{dropped:0}).merged.series||[]; }catch(e){}
+    const N=_chartLinkNames(L,ch)||{};
+    G.forEach(g=>{ const P=(L.ids||[]).filter(id=>g.members.includes(N[id])).map(id=>images.find(p=>p&&p.id===id)).filter(im=>im&&im.gelAnalysis&&_gelFresh(im));
+      if(P.length<2) return; const why=_gelPoolMismatch(P, L.metric);
+      if(why) out.push(`“${_rtText(g.name)}” pools ${_listAnd(P.map(_chartPanelWho))} as one sample (mean ± SD), but ${why} — make them alike in each blot's ⫼ Lanes & bands, or give them different names`); }); }
   const now=_chartLinkMetricNow(ch), key=_gelNormKey(L.ids, L.metric), ty=String((ch.axes&&ch.axes.y&&ch.axes.y.title)||'').trim();
-  if(now&&ty&&L.titleKey&&key&&L.titleKey!==key&&ty!==now) out.push(`the Y title “${_rtText(ty)}” was typed for “${L.titleFor}”, and the values are now “${now}” — edit the Y title, or ✓ Y title is right in the chart's dialog`);
+  if(now&&ty&&L.titleKey&&key&&L.titleKey!==key&&ty!==now) out.push(`the Y title “${_rtText(ty)}” was typed for “${L.titleFor}”, and the values are now ${L.titleFor===now?_gelNormNow(L.ids):`“${now}”`} — edit the Y title, or ✓ Y title is right in the chart's dialog`);
   return out;
+}
+// What the panels are divided by now, panel by panel, when the metric's words cannot say it
+// ("Band volume ÷ the other target" before and after): "panel A ÷ the Input: HA strip".
+function _gelNormNow(ids){
+  const P=(ids||[]).map(id=>images.find(p=>p&&p.id===id)).filter(p=>p&&p.gelAnalysis);
+  const d=im=>{ const a=im.gelAnalysis; if(!a.loading) return 'not normalised'; const w=_gelLoadingWho(a);
+    return `÷ ${w.who}${_gelLoadMode(a)==='total'?' (total protein)':_gelLoadPick(a).kind!=='sum'?` (${_gelDenomText(a,false)})`:''}`; };
+  return `divided as follows: ${P.map(im=>`${_chartPanelWho(im)} ${d(im)}`).join('; ')}`;
+}
+// What sets apart replicate blots pooled under one name, or ''. Sizes are compared in kDa
+// (Rf is not comparable across gels); the normalisation by its kind, by what the normalising
+// blot shows (its tag, row heading or file, with dates and replicate numbers left out) and
+// by the band divided by.
+function _gelPoolMismatch(P, metric){
+  const W=im=>_chartPanelWho(im), why=[];
+  const split=(f)=>{ const by=new Map(); P.forEach(im=>{ const k=f(im); if(k==null) return; if(!by.has(k)) by.set(k,[]); by.get(k).push(im); }); return by; };
+  const T=P.map(im=>_gelChartTarget(im.gelAnalysis,im));
+  if(T.every(t=>t&&t.kda>0)){ const ref=T.map(t=>t.kda).sort((x,y)=>x-y)[Math.floor(T.length/2)];
+    const off=P.filter((im,k)=>Math.abs(Math.log(T[k].kda/ref))>Math.log(1.1));
+    if(off.length) why.push(`${_listAnd(off.map(im=>`${W(im)} is charted at ${_gelFmt(T[P.indexOf(im)].kda,1)} kDa`))}, the other${P.length-off.length>1?'s':''} at ${_gelFmt(ref,1)} kDa`); }
+  if(/^normLC/.test(metric||'')){
+    const kind=im=>{ const a=im.gelAnalysis; return !a.loading?'not normalised':_gelLoadMode(a)==='total'?'total protein':_gelLoadTarget(a)?'another target':'a loading control'; };
+    const byK=split(kind);
+    if(byK.size>1) why.push([...byK.entries()].map(([k,v])=>`${_listAnd(v.map(W))} ${v.length>1?'are':'is'} normalised to ${k}`).join(', ')); 
+    else {
+      const sig=im=>{ const a=im.gelAnalysis, lc=images[_gelLoadingIdx(a)]; if(!lc) return null;
+        const row=layoutMode!=='freeform'?((_captionHeadings().get(lc)||{}).row||''):'';
+        const t=_rtText(String(lc.tag||lc.captionNote||row||'').trim());
+        if(t) return t.toLowerCase();
+        return String(_sourceName(lc)||'').toLowerCase().replace(/\.[a-z0-9]{2,4}$/,'').replace(/\d{4}-\d{2}-\d{2}|\d{6,8}|rep(licate)?[ _-]?\d+|[_ -]?re-?exposure|[_ -]?reprobe|\b(?:n|bio)?rep\d+\b/g,'').replace(/[^a-z]+/g,' ').trim(); };
+      const byS=split(sig);
+      if(byS.size>1) why.push(`they are divided by different things: ${P.map(im=>`${W(im)} ÷ ${_gelLoadingWho(im.gelAnalysis).who}`).join(', ')}`);
+      const pk=im=>{ const a=im.gelAnalysis; if(!a.loading||_gelLoadMode(a)==='total') return null; const p=_gelLoadPick(a);
+        return p.kind==='sum'?'every band (summed)':`${p.kind==='band'?'the band':'every band except the one'} at ${p.kda>0?_gelFmt(p.kda,0)+' kDa':'a picked place'}`; };
+      const byP=split(pk);
+      if(byP.size>1) why.push([...byP.entries()].map(([k,v])=>`${_listAnd(v.map(W))} ${v.length>1?'are':'is'} divided by ${k}`).join(', '));
+    }
+  }
+  return why.join('; ');
 }
 // What the link's values are now ("Band volume ÷ GAPDH, relative to lane 2"), or null.
 function _chartLinkMetricNow(ch){
@@ -32695,7 +32887,8 @@ function _chartLinkMetricNow(ch){
 function _gelNormKey(ids, metric){
   const P=(ids||[]).map(id=>images.find(p=>p&&p.id===id));
   if(!P.length||P.some(p=>!p||!p.gelAnalysis)) return null;
-  return JSON.stringify([metric, ...P.map(p=>{ const a=p.gelAnalysis; return [a.loading?a.loading.id:null, a.loading?_gelLoadMode(a)+(_gelLoadTarget(a)?'/target':''):null, a.refLane]; })]);
+  return JSON.stringify([metric, ...P.map(p=>{ const a=p.gelAnalysis; const pk=a.loading&&_gelLoadMode(a)!=='total'?_gelLoadPick(a):null;
+    return [a.loading?a.loading.id:null, a.loading?_gelLoadMode(a)+(_gelLoadTarget(a)?'/target':'')+(pk&&pk.kind!=='sum'?`/${pk.kind}@${_gelPosText(pk)}`:''):null, a.refLane]; })]);
 }
 // The normalisation changed (÷ total ERK → ÷ GAPDH): a Y title FigureLab wrote follows it;
 // one the user typed stays, and _chartLinkCaveats says it no longer matches (titleKey: the
@@ -32710,7 +32903,7 @@ function _chartLinkLabelSync(ch){
   // they are now (a rename of the strip is no reason to flag it).
   if(!wasKey&&!L.titleKey){ L.titleKey=key; L.titleFor=now; return ''; }
   if(!L.titleKey){ L.titleKey=wasKey; L.titleFor=L.titleFor||was; }
-  return key&&L.titleKey!==key?`⚠ its Y title “${_rtText(String(y.title))}” was typed for “${L.titleFor||was}” — the values are now “${now}”; edit the title, or ✓ Y title is right in the chart's dialog`:'';
+  return key&&L.titleKey!==key?`⚠ its Y title “${_rtText(String(y.title))}” was typed for “${L.titleFor||was}” — the values are now ${(L.titleFor||was)===now?_gelNormNow(L.ids):`“${now}”`}; edit the title, or ✓ Y title is right in the chart's dialog`:'';
 }
 // "✓ Y title is right": the typed title stands for the values as they are now.
 function _chartTitleRightDraft(){ const ch=_chartDraft; if(!ch||!ch.link) return; const now=_chartLinkMetricNow(ch); if(now){ ch.link.titleFor=now; ch.link.titleKey=_gelNormKey(ch.link.ids, ch.link.metric); } _chartModalRefresh(); }
@@ -32725,7 +32918,7 @@ function _gelRepairLoading(idx){
   // Its own analysis, if it has one, is brought up to date first (hand edits carried over).
   if(lc.gelAnalysis&&!_gelFresh(lc)) runGelAnalysis(li);
   const mode=a.loading.mode, target=_gelLoadTarget(a);
-  const nl=_gelLoadingFrom(li,a.lanes.length,mode);
+  const nl=_gelLoadingFrom(li,a.lanes.length,mode,a.loading.pick);
   if(nl.error) return {ok:false, text:`⚠ ${w.who}, ${w.what} ${P} is divided by, could not be paired again (${nl.error}) — pick it again in ${P}'s ⫼ Lanes & bands › Loading control`};
   if(target) nl.target=true;
   pushUndo();

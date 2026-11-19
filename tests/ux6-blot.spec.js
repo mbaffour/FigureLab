@@ -1,0 +1,214 @@
+// @ts-check
+// Usability round 6, blot persona: a co-IP (IP anti-FLAG; blots anti-HA for the prey and
+// anti-FLAG for the bait), its replicates on separate gels, and their linked chart. The
+// strips are made here as the tester's generator made them (make_inputs.py): 16-bit, light
+// bands on a dark background, six lanes (ladder, EV, WT, ΔPDZ, K212A, IgG control), the IgG
+// heavy chain (50 kDa) in every IP lane, the bait at 78 kDa (68 kDa for ΔPDZ), the prey at
+// 32 kDa. Truth: prey ÷ bait relative to WT = the co-IP efficiency (ΔPDZ 0.12, K212A 0.55
+// in replicate 1); EV and IgG control hold no bait (n.d.).
+const { test, expect } = require('@playwright/test');
+const { loadApp } = require('./helpers');
+
+// ── The strips ──────────────────────────────────────────────────
+function rng(seed) { let s = seed >>> 0 || 1; const u = () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return (s + 0.5) / 4294967296; };
+  let spare = null; return { u, n() { if (spare != null) { const v = spare; spare = null; return v; } const a = u(), b = u(), r = Math.sqrt(-2 * Math.log(a)); spare = r * Math.sin(2 * Math.PI * b); return r * Math.cos(2 * Math.PI * b); } }; }
+const W = 760, PITCH = 120, X0 = 80, HALF = 34;
+const ymw = mw => 70 + (Math.log10(260) - Math.log10(mw)) / (Math.log10(260) - Math.log10(8)) * 640;
+const LADDER = [[100, 1.0], [70, 2.2], [55, 1.0], [35, 1.0], [25, 1.1]];
+// rows [top, bottom) of the full 760-row scan each strip is cut from
+function make(bands, { top, bottom, seed = 1, gain = 1, bg = 1800, noise = 200, smileLane = null, smile = 0 }) {
+  const H = bottom - top, R = rng(seed), img = new Float64Array(W * H);
+  const lp = (x, xc) => 1 / (1 + Math.exp((Math.abs(x - xc) - HALF) / 5 * 2.2));
+  for (let r = 0; r < H; r++) { const y = r + top; for (let x = 0; x < W; x++) { let s = 0;
+    for (const [li, mw, amp, sy] of bands) { const xc = X0 + PITCH * li; if (Math.abs(x - xc) > HALF + 25) continue;
+      let ym = ymw(mw); if (smileLane === li) ym += smile * ((x - xc) / HALF) ** 2 - smile * 0.4;
+      const d = (y - ym) / sy; if (Math.abs(d) > 8) continue; s += gain * amp * lp(x, xc) * Math.exp(-0.5 * d * d); }
+    img[r * W + x] = bg + 900 * (x / W) + s + R.n() * noise; } }
+  const out = new Uint16Array(W * H); for (let i = 0; i < out.length; i++) out[i] = Math.max(0, Math.min(65535, Math.round(img[i]))); return { px: out, H };
+}
+const ladder = () => LADDER.map(([m, k]) => [0, m, 9000 * k, 4.0]);
+const REP = {
+  1: { B: [0, 1.00, 0.85, 1.10, 0], e: [null, 1.00, 0.12, 0.55, null] },
+  2: { B: [0, 1.00, 0.95, 0.90, 0], e: [null, 1.00, 0.08, 0.45, null] },
+  3: { B: [0, 1.00, 0.80, 1.05, 0], e: [null, 1.00, 0.10, 0.52, null] },
+  low: { B: [0, 1.00, 0.30, 1.00, 0], e: [null, 1.00, 0.50, 0.50, null] },
+};
+const BG_PREY = { 1: 0.03, 5: 0.02 };
+const truth = rep => REP[rep].e.slice(1, 4).map(v => v);   // WT, ΔPDZ, K212A rel WT
+// The prey strip: ladder 55/35/25 in lane 1, the heavy chain, the prey, the light chain.
+function ipHA(rep, o = {}) { const r = REP[rep], b = ladder();
+  for (let li = 1; li <= 5; li++) { const i = li - 1, prey = r.e[i] != null ? r.e[i] * r.B[i] : (BG_PREY[li] || 0);
+    b.push([li, 32, 14000 * prey, 4.2], [li, 50, 22000, 6.5], [li, 25, 15000, 5.0]); }
+  return make(b, { top: 330, bottom: 540, seed: 600 + (+rep || 9), ...o }); }
+// The bait strip: the bait (78 kDa, 68 for ΔPDZ) over the heavy chain; no ladder fitted.
+function ipFLAG(rep, o = {}) { const r = REP[rep], b = ladder();
+  for (let li = 1; li <= 5; li++) { const i = li - 1; if (r.B[i] > 0) b.push([li, li === 3 ? 68 : 78, 16000 * r.B[i], 4.2]); b.push([li, 50, 22000, 6.5]); }
+  return make(b, { top: 225, bottom: 420, seed: 610 + (+rep || 9), ...o }); }
+function tiff16({ px, H }) {
+  const tags = [[256, 3, 1, W], [257, 3, 1, H], [258, 3, 1, 16], [259, 3, 1, 1], [262, 3, 1, 1], [273, 4, 1, 'DATA'], [277, 3, 1, 1], [278, 3, 1, H], [279, 4, 1, W * H * 2]];
+  const ifd = 8, off = ifd + 2 + tags.length * 12 + 4, buf = Buffer.alloc(off + W * H * 2);
+  buf.write('II', 0, 'latin1'); buf.writeUInt16LE(42, 2); buf.writeUInt32LE(ifd, 4); buf.writeUInt16LE(tags.length, ifd);
+  tags.forEach(([t, ty, c, v], k) => { const o = ifd + 2 + k * 12; buf.writeUInt16LE(t, o); buf.writeUInt16LE(ty, o + 2); buf.writeUInt32LE(c, o + 4);
+    const val = v === 'DATA' ? off : v; if (ty === 3) buf.writeUInt16LE(val, o + 8); else buf.writeUInt32LE(val, o + 8); });
+  Buffer.from(px.buffer, px.byteOffset, px.byteLength).copy(buf, off); return buf; }
+const tif = (name, im) => ({ name, mimeType: 'image/tiff', buffer: tiff16(im) });
+
+// ── Driving the app ─────────────────────────────────────────────
+async function addStrips(page, files) {
+  await page.setInputFiles('#file-input', files);
+  await page.waitForFunction(n => images.filter(Boolean).length === n && images.every(im => im.img && im.img.complete), files.length, { timeout: 150000 });
+  await page.evaluate(() => { window.__T = []; const t = document.getElementById('toast');
+    new MutationObserver(() => { const s = t.textContent; if (s && window.__T[window.__T.length - 1] !== s) window.__T.push(s); }).observe(t, { childList: true, subtree: true, characterData: true }); });
+}
+const toasts = page => page.evaluate(() => window.__T.splice(0).join(' ‖ '));
+// Prey strip (even index) analysed with its ladder, reference lane 3 (WT), the prey band
+// charted; the bait strip (odd index) analysed, nothing else.
+async function analysePair(page, prey, bait) {
+  await page.evaluate(([p, b]) => { runGelAnalysis(p); gelSetLadder(p, 0, '55, 35, 25'); gelSetRefLane(p, 2); runGelAnalysis(b);
+    const a = images[p].gelAnalysis, L = a.lanes[2], k = L.bands.reduce((bi, x, i) => { const kd = _gelRows(a).find(r => r.laneIdx === 2 && r.bandIdx === i).kda; return Math.abs(kd - 32) < Math.abs(_gelRows(a).find(r => r.laneIdx === 2 && r.bandIdx === bi).kda - 32) ? i : bi; }, 0);
+    gelSetChartBand(p, _gelRf(a, L.bands[k])); }, [prey, bait]);
+}
+const chartIdx = page => page.evaluate(() => images.findIndex(p => p && p.type === 'chart'));
+const chartRows = page => page.evaluate(() => images.find(p => p && p.type === 'chart').chart.data.rows);
+async function complianceRow(page, re) {
+  return page.evaluate(src => { checkCompliance(); const re = new RegExp(src);
+    const row = [...document.querySelectorAll('.compliance-row')].map(e => e.textContent.replace(/\s+/g, ' ').trim()).find(t => re.test(t)) || '';
+    const m = document.getElementById('info-modal-bg'); if (m) m.remove(); return row; }, re.source);
+}
+const near = (v, t, tol) => expect(Math.abs(v / t - 1)).toBeLessThan(tol);
+
+test('blot6-01: a co-IP normalised to the bait blot divides by the band the user picks, not the lane sum with the IgG heavy chain — flagged until picked, the denominator shown per lane', async ({ page }) => {
+  const errors = await loadApp(page);
+  await addStrips(page, [tif('rep1_IP-antiFLAG_blot-HA.tif', ipHA(1)), tif('rep1_IP-antiFLAG_blot-FLAG.tif', ipFLAG(1))]);
+  await analysePair(page, 0, 1);
+  // The user's path: the prey strip's dialog › Loading control › the bait strip › Another target
+  await page.evaluate(() => openGelAnalysis(0));
+  await page.selectOption('#gel-lc-mode', 'target');
+  await page.selectOption('#gel-lc', '1');
+  const ban = await page.locator('#gel-banner').innerText();
+  // The bait strip holds two bands in lanes 3–5: said, not summed silently
+  expect(ban).toMatch(/⚠ lanes? 3–5 of .* holds? 2 bands/i);
+  expect(ban).toMatch(/summed/);
+  await page.evaluate(() => chartFromDensitometry(0));
+  expect(await complianceRow(page, /Charts from densitometry/)).toMatch(/⚠|✗/);
+  expect(await complianceRow(page, /Charts from densitometry/)).toMatch(/2 bands/);
+  // Pick "every band except the one at" the heavy chain: the bait is divided by, in every lane
+  await page.evaluate(() => openGelAnalysis(0));
+  const opts = await page.locator('#gel-lc-band option').allInnerTexts();
+  expect(opts.some(t => /every band \(summed\)/.test(t))).toBe(true);
+  const hc = opts.find(t => /except the band at Rf 0\.7/.test(t));
+  expect(hc).toBeTruthy();
+  await page.selectOption('#gel-lc-band', { label: hc });
+  // The table shows each lane's denominator
+  const tb = await page.locator('#gel-table').innerText();
+  expect(tb).toMatch(/÷ by/);
+  await page.evaluate(() => chartFromDensitometry(0));
+  const rows = await chartRows(page);
+  const v = rows.map(r => r[1]);
+  // lanes EV, WT, ΔPDZ, K212A, IgG: EV and IgG hold no bait → n.d.
+  expect(v[0]).toBe(''); expect(v[4]).toBe('');
+  near(v[1], 1, 1e-9);
+  near(v[2], 0.12, 0.08); near(v[3], 0.55, 0.08);
+  // Picking the bait band by position leaves ΔPDZ (68 kDa) n.d. and names it
+  await page.evaluate(() => openGelAnalysis(0));
+  const bait = (await page.locator('#gel-lc-band option').allInnerTexts()).find(t => /^Divide by the band at Rf 0\.3/.test(t));
+  expect(bait).toBeTruthy();
+  await page.selectOption('#gel-lc-band', { label: bait });
+  expect(await page.locator('#gel-banner').innerText()).toMatch(/lanes? .*4.* (holds|hold) no band at/);
+  // Methods, caption and the CSV say what the denominator is
+  await page.selectOption('#gel-lc-band', { label: hc });
+  const methods = await page.evaluate(() => _gelMethodsSentences([images[0]]).join(' '));
+  expect(methods).toMatch(/every band of the paired lane except the one at Rf 0\.7/);
+  expect(methods).not.toMatch(/summed band volume of the paired lane/);
+  const csv = await page.evaluate(() => gelCSV(0));
+  expect(csv).toMatch(/lane value = the summed volume of every band except the one at Rf 0\.7/);
+  expect(csv.split('\n').find(l => /^lane,band/.test(l))).toMatch(/norm_denominator/);
+  expect(await complianceRow(page, /Charts from densitometry/)).not.toMatch(/2 bands/);
+  expect(errors).toEqual([]);
+});
+
+test('blot6-01: a mutant bait that IPs at 0.3 of WT — the lane sum gives 0.2 for 0.5; every band but the heavy chain gives 0.5; the bait blot\'s own Band to chart is the default', async ({ page }) => {
+  const errors = await loadApp(page);
+  await addStrips(page, [tif('low_IP_HA.tif', ipHA('low')), tif('low_IP_FLAG.tif', ipFLAG('low'))]);
+  await analysePair(page, 0, 1);
+  const r = await page.evaluate(() => { gelSetLoading(0, 1, 'target'); chartFromDensitometry(0);
+    const rows = () => images.find(p => p.type === 'chart').chart.data.rows.map(x => x[1]);
+    const sum = rows(), S = images[0].gelAnalysis.loading.sites;
+    gelSetLoadingBand(0, 'x:' + S.find(q => q.rf > 0.7).rf); chartFromDensitometry(0); const ex = rows();
+    // Undo goes back to the sum; the bait strip's own Band to chart (the bait) is then the default
+    undo(); gelSetLoadingBand(0, ''); gelSetChartBand(1, S.find(q => q.rf > 0.3 && q.rf < 0.4).rf); gelSetLoading(0, 1, 'target'); chartFromDensitometry(0);
+    const a = images[0].gelAnalysis;
+    return { sum, ex, auto: rows(), pick: a.loading.pick, multi: _gelLoadMulti(a), miss: _gelLoadMissText(a), cap: images.find(p => p.type === 'chart').chart.caption }; });
+  expect(Math.abs(r.sum[2] - 0.5)).toBeGreaterThan(0.2);             // the old denominator: 0.2
+  near(r.ex[2], 0.5, 0.06); near(r.ex[3], 0.5, 0.06);
+  expect(r.pick.kind).toBe('band'); expect(r.pick.auto).toMatch(/Band to chart/);
+  expect(r.multi).toBeNull();
+  near(r.auto[3], 0.5, 0.06); expect(r.auto[2]).toBe('');            // ΔPDZ runs at 68 kDa: no band at the bait's place…
+  expect(r.miss).toMatch(/lanes 2, 4 and 6 of panel B hold no band at Rf 0\.3\d \(lane 2: a band at Rf 0\.7\d; lane 4: bands at Rf 0\.4\d and Rf 0\.7\d; lane 6: a band at Rf 0\.7\d\)/);   // …and said, with what it holds
+  expect(r.cap).toMatch(/÷ panel B: the band at Rf 0\.3\d/);
+  expect(errors).toEqual([]);
+});
+
+test('blot6-02: hand edits on the other-target blot lost at ⇄ Replace — the chart, its dialog, the caption and compliance say so', async ({ page }) => {
+  const errors = await loadApp(page);
+  await addStrips(page, [tif('rep1_IP_HA.tif', ipHA(1)), tif('rep1_IP_FLAG.tif', ipFLAG(1))]);
+  await analysePair(page, 0, 1);
+  // The tester's workaround: delete the heavy chain by hand on the bait strip, divide by the lane sum
+  await page.evaluate(() => { const a = () => images[1].gelAnalysis;
+    for (let li = 1; li <= 5; li++) { const bi = a().lanes[li].bands.findIndex(b => _gelRf(a(), b) > 0.7); gelDeleteBand(1, li, bi); }
+    gelSetLoading(0, 1, 'target'); gelSetLoadingBand(0, 'sum'); chartFromDensitometry(0); });
+  const ci = await chartIdx(page);
+  expect(await page.evaluate(i => _chartSourceState(images[i]).state, ci)).toBe('linked');
+  // ⇄ Replace the bait strip with a re-exposure
+  const file = tif('rep1_IP_FLAG_reexposure.tif', ipFLAG(1, { gain: 1.4, seed: 671 }));
+  const [fc] = await Promise.all([page.waitForEvent('filechooser'), page.evaluate(() => openReplaceImage(1))]);
+  await fc.setFiles(file);
+  await page.waitForFunction(n => images[1] && images[1].name === n && images[1].img && images[1].img.complete, file.name);
+  await page.evaluate(() => { images[1].cropT = 4; render(); });     // re-levelled in the Crop Editor: a new crop
+  await page.evaluate(i => openDataPanelEditor(i), ci);
+  await page.click('#chart-link-note button:has-text("Update from densitometry")');
+  const note = await page.locator('#chart-link-note').innerText();
+  await page.locator('#chart-modal').getByRole('button', { name: 'Apply' }).click();
+  expect(await page.evaluate(() => images[1].gelAnalysis.editsLost != null)).toBe(true);
+  expect(note).toMatch(/hand edits were not carried over/);
+  expect(await page.evaluate(i => _chartSourceState(images[i]).state, ci)).toBe('check');   // ⚠ check the densitometry on the chart
+  expect(await page.evaluate(() => { render(); return _captionText(); })).toMatch(/Check before submitting.*hand edits were not carried over/);
+  expect(await complianceRow(page, /Charts from densitometry/)).toMatch(/hand edits were not carried over/);
+  expect(errors).toEqual([]);
+});
+
+// Three replicate co-IPs, each on its own gel: prey strips at 0, 2, 4 and bait strips at 1, 3, 5,
+// each prey ÷ its own bait (every band but the heavy chain), charted and pooled as "Prey/bait".
+async function threeReps(page, extra = []) {
+  await addStrips(page, [1, 2, 3].flatMap(r => [tif(`rep${r}_IP-antiFLAG_blot-HA.tif`, ipHA(r)), tif(`rep${r}_IP-antiFLAG_blot-FLAG.tif`, ipFLAG(r))]).concat(extra));
+  for (const k of [0, 2, 4]) await analysePair(page, k, k + 1);
+  await page.evaluate(() => { [0, 2, 4].forEach(k => { gelSetLoading(k, k + 1, 'target'); const S = images[k].gelAnalysis.loading.sites; gelSetLoadingBand(k, 'x:' + S.find(q => q.rf > 0.7).rf); });
+    chartFromDensitometry(0); const el = images.find(p => p.type === 'chart'); el.chart.names = Object.assign({}, el.chart.names, Object.fromEntries(el.chart.data.columns.slice(1).map(c => [c, 'Prey/bait']))); el._chartKey = ''; render(); });
+}
+test('blot6-06: replicate blots pooled under one name but charted at different sizes, or divided by different things, are flagged and named', async ({ page }) => {
+  const errors = await loadApp(page);
+  const inHA = make(ladder().concat([1, 2, 3, 4, 5].flatMap(li => [[li, 32, 12000, 4.2], [li, 45, 1500, 4.0]])), { top: 330, bottom: 540, seed: 621 });
+  await threeReps(page, [tif('rep1_input_blot-HA.tif', inHA)]);
+  const ci = await chartIdx(page);
+  const st = () => page.evaluate(i => { const s = _chartSourceState(images[i]); return { state: s.state, why: s.why || '' }; }, ci);
+  let s0 = await st();
+  expect(s0.state).toBe('linked');
+  const v = await page.evaluate(i => _chartShape(images[i].chart, { dropped: 0 }).merged.series.length, ci);
+  expect(v).toBe(1);
+  // Panel C (replicate 2) charted at the light chain (25 kDa) instead of the prey
+  await page.evaluate(() => { const a = images[2].gelAnalysis, R = _gelRows(a).find(r => r.laneIdx === 2 && Math.abs(r.kda - 25) < 2.5); gelSetChartBand(2, R.rf); });
+  s0 = await st();
+  expect(s0.state).toBe('check');
+  expect(s0.why).toMatch(/“Prey\/bait” pools panel A, panel C and panel E as one sample \(mean ± SD\), but panel C is charted at 2\d\.\d kDa, the others at 3\d\.\d kDa/);
+  expect(await complianceRow(page, /Charts from densitometry/)).toMatch(/panel C is charted at 2\d\.\d kDa/);
+  await page.evaluate(() => { undo(); });
+  expect((await st()).state).toBe('linked');
+  // A typed Y title, then replicate 1 divided by its input strip instead of its bait
+  await page.evaluate(i => { images[i].chart.axes.y.title = 'Prey / bait'; runGelAnalysis(6); gelSetLoading(0, 6, 'target'); }, ci);
+  s0 = await st();
+  expect(s0.state).toBe('check');
+  expect(s0.why).toMatch(/they are divided by different things: panel A ÷ panel G, panel C ÷ panel D, panel E ÷ panel F/);
+  // The typed-title warning says what changed instead of the same words twice
+  expect(s0.why).toMatch(/the Y title “Prey \/ bait” was typed for “Band volume ÷ the other target, relative to lane 3”, and the values are now divided as follows: panel A ÷ panel G; panel C ÷ panel D \(the summed volume of every band except the one at Rf 0\.7\d\); panel E ÷ panel F/);
+  expect(errors).toEqual([]);
+});
