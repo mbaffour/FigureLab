@@ -126,3 +126,107 @@ test('newcomer6-11 / charts6-14: the Nature preset sets 8 pt bold upright a b c 
   expect(await page.evaluate(() => gv('label-format'))).toBe('ABC');
   expect(errors).toEqual([]);
 });
+
+// ── charts6-09: replicate-column charts are named after their file, not all "Mean" ───────
+const fs = require('fs'), path = require('path');
+const FX = path.join(__dirname, 'fixtures', 'ux6-names');
+const read = f => fs.readFileSync(path.join(FX, f), 'utf8');
+const keyRows = page => page.evaluate(() => { images.forEach(p => { if (p && p.type === 'chart') { p._chartKey = ''; p._chartStat = null; } }); render(); return _figureKey().filter(r => r.kind === 'series').map(r => ({ name: _rtText(String(r.name)), color: String(r.color).toLowerCase() })); });
+
+test('charts6-09: two Rep1–Rep3 files are two samples — renaming one leaves the other, and paper_style.json carries no "Mean"', async ({ page }) => {
+  const errors = await loadApp(page);
+  await drop(page, 'IL2_release_antiPD1_dose.csv', read('IL2_release_antiPD1_dose.csv'));
+  const box = modal(page).locator('#chart-names input[type=text]');
+  await expect(box).toHaveCount(1);
+  await box.fill('anti-PD-1');
+  await apply(page);
+  await drop(page, 'IL2_release_antiCTLA4_dose.csv', read('IL2_release_antiCTLA4_dose.csv'));
+  // the second file's series arrives under its own name, not already "anti-PD-1"
+  await expect(box).toHaveCount(1);
+  expect(await box.inputValue()).not.toBe('anti-PD-1');
+  await box.fill('anti-CTLA-4');
+  await apply(page);
+  const rows = await keyRows(page);
+  expect(rows.map(r => r.name).sort()).toEqual(['anti-CTLA-4', 'anti-PD-1']);
+  expect(rows[0].color).not.toBe(rows[1].color);
+  const cap = await page.evaluate(() => _captionText());
+  expect(cap).not.toMatch(/anti-PD-1 \(nM\) \(values: anti-CTLA-4\)/);
+  // the series' data names are the file names
+  const keys = await page.evaluate(() => images.filter(p => p && p.type === 'chart').map(el => _chartStatsCached(el).series.map(s => s.key || s.name)));
+  expect(JSON.stringify(keys)).toMatch(/IL2_release_antiPD1_dose/);
+  expect(JSON.stringify(keys)).toMatch(/IL2_release_antiCTLA4_dose/);
+  // Look › Sample colours › Save as paper_style.json
+  const json = await page.evaluate(async () => { const d = await _captureDownload(() => saveSampleColoursStyle()); return JSON.parse(new TextDecoder().decode(d.data)); });
+  expect(Object.keys(json.settings.sample_names || {})).not.toContain('Mean');
+  expect(json.settings.sample_names).toMatchObject({ IL2_release_antiPD1_dose: 'anti-PD-1', IL2_release_antiCTLA4_dose: 'anti-CTLA-4' });
+  expect(errors).toEqual([]);
+});
+
+// ── charts6-08: a name typed in a group's Category order row renames the whole group ─────
+test('charts6-08: renaming a group made of four samples renames all four in one Apply, and its bracket stays on n = 4', async ({ page }) => {
+  const errors = await loadApp(page);
+  const csv = read('flow_spleen_tidy_v2.csv').split('\n').filter(Boolean).map(l => l.split(',').filter((_, i) => i !== 1 && i !== 4).join(',')).join('\n');
+  await drop(page, 'flow_spleen_tidy_v2.csv', csv);
+  // each sample's Category order row, shown as its genotype: three groups of four
+  const cat = k => modal(page).locator(`#chart-names [data-key="${k}"]`).last().locator('input[type=text]');
+  const keys = await page.evaluate(() => _chartStats({ chart: _chartDraft, w: 300, h: 200 }).catKeys.map(String));
+  expect(keys.length).toBe(12);
+  for (const k of keys) { await cat(k).fill(/_WT_/.test(k) ? 'WT' : /_Het_/.test(k) ? 'Het' : 'KO'); }
+  const sig = modal(page).locator('#chart-sig-list');
+  await sig.locator('xpath=..').getByRole('button', { name: '+ Add' }).click();
+  const r0 = sig.locator('> div').nth(0);
+  await r0.locator('select').nth(0).selectOption({ label: 'WT' });
+  await r0.locator('select').nth(1).selectOption({ label: 'KO' });
+  await r0.locator('input[type=text]').fill('p = 0.0003');
+  await apply(page);
+  await openChart(page);
+  const groups = await page.evaluate(() => _chartStats({ chart: _chartDraft, w: 300, h: 200 }).catKeys.map(String));
+  expect(groups.length).toBe(3);
+  const koKey = groups.find(k => /_KO_/.test(k));
+  await cat(koKey).fill('Il2ra^{Δ/Δ}');
+  await apply(page);
+  const st = await page.evaluate(() => { const el = images.find(p => p && p.type === 'chart'); el._chartKey = ''; el._chartStat = null; const s = _chartStatsCached(el);
+    return { cats: s.categories.map(c => _rtText(String(c))), n: s.groups.map(g => g.bars[0].n), sig: (el.chart.sig || el.chart.annotations || []).length }; });
+  expect(st.cats.sort()).toEqual(['Het', 'Il2raΔ/Δ', 'WT'].sort());
+  expect(st.n).toEqual([4, 4, 4]);
+  // the bracket's p-value is drawn between WT and the renamed group of four
+  const cap = await page.evaluate(() => _captionText());
+  expect(cap).not.toMatch(/\bKO\b/);
+  expect(errors).toEqual([]);
+});
+
+// ── charts6-13 / freeform6-14: one plain spelling of a superscripted name everywhere ──────
+test('charts6-13 / freeform6-14: VpsR^{D59E} and Il2ra^{Δ/Δ} are written one way in the caption, key text, Sample colours and source data', async ({ page }) => {
+  const errors = await loadApp(page);
+  await drop(page, 'cdiGMP.csv', 'strain,Rep1,Rep2,Rep3\nWT,10,11,12\nVpsR_D59E,22,25,21\nIl2ra_KO,5,6,4\n');
+  await modal(page).locator('#chart-names [data-key="VpsR_D59E"] input[type=text]').first().fill('VpsR^{D59E}');
+  await modal(page).locator('#chart-names [data-key="Il2ra_KO"] input[type=text]').first().fill('Il2ra^{Δ/Δ}');
+  await apply(page);
+  const out = await page.evaluate(() => {
+    const el = images.find(p => p && p.type === 'chart'); _sampleColoursRender();
+    const P = _chartPlotted(el);
+    return { cap: _captionText(), key: _keyText(_figureKey()),
+      sc: document.getElementById('sample-colours-list').innerText, src: P.rows.map(r => _rtText(String(r.x))).join(' | ') };
+  });
+  for (const [where, t] of Object.entries(out)) {
+    expect(t, where).toContain('VpsRD59E');
+    expect(t, where).toContain('Il2raΔ/Δ');
+    expect(t, where).not.toMatch(/\^\(|VpsR\(D59E\)/);
+  }
+  // a power of a number keeps its caret: 10^{min}
+  expect(await page.evaluate(() => _rtText('10^{min}'))).toBe('10^(min)');
+  expect(errors).toEqual([]);
+});
+
+// ── charts6-18: the merge note gives the n that is plotted ──────────────────────────────
+test('charts6-18: KO shown as Het — the note says 2 names, n = 6 values, the n the chart plots', async ({ page }) => {
+  const errors = await loadApp(page);
+  await drop(page, 'treg_tidy.csv', read('treg_tidy.csv'));
+  await modal(page).locator('#chart-names [data-key="KO"] input[type=text]').first().fill('Het');
+  const note = await modal(page).locator('#chart-merge-note').textContent();
+  expect(note).toMatch(/Het: KO, Het \(2 names, n = 6 values\)/);
+  await apply(page);
+  const n = await page.evaluate(() => { const el = images.find(p => p && p.type === 'chart'); const st = _chartStatsCached(el); const i = st.categories.findIndex(c => _rtText(String(c)) === 'Het'); return st.groups[i].bars[0].n; });
+  expect(n).toBe(6);
+  expect(errors).toEqual([]);
+});

@@ -204,7 +204,7 @@ test('F02: a sub/superscript group is converted whole or written plainly, never 
   expect(r['H_{2}O']).toBe('H₂O');
   expect(r['x^{n+1}']).toBe('xⁿ⁺¹');
   expect(r['x^{n}']).toBe('xⁿ');
-  expect(r['kan^{R}']).toBe('kan^R');
+  expect(r['kan^{R}']).toBe('kanR');           // on the line, as typed in a text (round 6, charts6-13); a power of a number keeps its caret
   expect(r['10^{min}']).toBe('10^(min)');
   expect(r['x^{2y}']).toBe('x^(2y)');
   expect(r['α_{v}β_{3}']).toBe('αvβ₃');

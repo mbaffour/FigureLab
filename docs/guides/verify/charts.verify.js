@@ -647,7 +647,7 @@ const TRUTH = {
   await step(T, 'T9 Replicate columns, one row per condition (condition, Rep1, Rep2, Rep3): Bar, "Average replicate columns" ticked → one bar per condition, mean ± SD with the points', async () => {
     CSV['pyoverdine_repcols.csv'] = 'condition,Rep1,Rep2,Rep3\nWT,1.20,1.31,1.25\nΔpvdA,0.10,0.12,0.09\nΔpvdA + ppvdA,1.05,0.98,1.10\n';
     const d = await importCsv('pyoverdine_repcols.csv');
-    expect(d.kind === 'Bar' && d.x === 'condition' && /Average replicate columns into one series each \(Mean: 3\) \[ticked\]/.test(d.rep) && d.err === 'SD (n−1)', JSON.stringify(d));
+    expect(d.kind === 'Bar' && d.x === 'condition' && /Average replicate columns into one series each \([^:()]+: 3\) \[ticked\]/.test(d.rep) && d.err === 'SD (n−1)', JSON.stringify(d));
     expect(await chart.locator('#chart-points').isChecked(), 'points not ticked');
     await apply();
     const label = (await charts()).pop().label;
@@ -790,7 +790,7 @@ const TRUTH = {
   await step(T, 'R5.7 Replicate headers Culture1–3 average into one bar per condition; a file named swim_diameters_mm.csv gives the Y title "swim diameters (mm)"', async () => {
     CSV['psd95_puncta.csv'] = 'Condition,Culture1,Culture2,Culture3\nshCtrl,9.8,10.04,9.59\nshNlgn1,4.75,4.92,4.71\nRescue,8.94,9.91,8.56\n';
     const d = await importCsv('psd95_puncta.csv');
-    expect(d.kind === 'Bar' && d.x === 'Condition' && /Average replicate columns into one series each \(Mean: 3\) \[ticked\]/.test(d.rep), JSON.stringify(d));
+    expect(d.kind === 'Bar' && d.x === 'Condition' && /Average replicate columns into one series each \([^:()]+: 3\) \[ticked\]/.test(d.rep), JSON.stringify(d));
     await apply();
     const label = (await charts()).pop().label;
     const g = await p.evaluate((label) => { const el = images.find(im => im && im.label === label); el._chartKey = ''; el._chartStat = null; return _chartStatsCached(el).groups.map(q => [q.key, q.bars[0].value, q.bars[0].n]); }, label);

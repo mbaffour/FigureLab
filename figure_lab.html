@@ -3017,7 +3017,7 @@ function _rtParse(str){
       if(a.k==='c'){ push(a.ch, fl()); pl+=a.ch; }
       // A superscript's leading hyphen before a number is a minus sign (mL^{-1}, 10^{-3}):
       // drawn and written as U+2212, the mark a typesetter would use, not a hyphen.
-      else if(a.k==='g') pl+=_rtScriptPlain(seq(a.sup?a.inner.replace(/^-(?=[0-9.])/,'−'):a.inner, {...fl(), sup:a.sup, sub:!a.sup}), a.sup);
+      else if(a.k==='g') pl+=_rtScriptPlain(seq(a.sup?a.inner.replace(/^-(?=[0-9.])/,'−'):a.inner, {...fl(), sup:a.sup, sub:!a.sup}), a.sup, pl);
       else {
         if(a.oi||a.ob||a.ci||a.cb) marked=true;
         if(a.ci||a.cb){ if(a.ci) it--; if(a.cb) bd--; push('*'.repeat(a.lit), fl()); }
@@ -3043,17 +3043,22 @@ function _rtHas(str){ return _rtParse(str).marked; }
 // H_{2}O → H₂O, x^{n+1} → xⁿ⁺¹. A group that cannot be converted whole is never
 // half-converted ("Pₗₐc" reads as nothing): a subscript is written on the line
 // (P_{lac} → Plac, k_{cat} → kcat), a superscript after a caret (x^{n} would convert;
-// kan^{R} → kan^R, 10^{min} → 10^(min)), bracketed when longer than one character.
+// kan^{R} → kanR, Il2ra^{Δ/Δ} → Il2raΔ/Δ, as such names are typed in a text); only a power of a
+// number or of a one-letter symbol keeps a caret (10^{min} → 10^(min), x^{2y} → x^(2y)),
+// bracketed when longer than one character. The
+// caption, alt text, source data and menus wrote Il2ra^(Δ/Δ) and VpsR^(D59E) while the key's
+// text wrote VpsR(D59E) (charts6-13, freeform6-14).
 function _rtPlain(str){
   const P=_rtParse(str); return P.marked?P.plain:String(str??'');
 }
 // Unicode has subscript letters too (ₐ ₑ ₘ …), but most fonts draw them badly and a
 // reader cannot tell "ₘₐₓ" from a smudge, so only the forms above are used.
 const _RT_PLAIN_OK=/^[0-9+\-−=()]+$/;
-function _rtScriptPlain(t, sup){
+function _rtScriptPlain(t, sup, prev){
   if(!t) return '';
   if(_RT_PLAIN_OK.test(t)||(sup&&/^[0-9+\-−=()ni]+$/.test(t))) return [...t].map(c=>(sup?_RT_SUP:_RT_SUB)[c]).join('');
-  if(!sup) return t;
+  // a power keeps its caret: after a number or a one-letter symbol (10^(min), x^(2y), e^x)
+  if(!sup||!/(?:[0-9.)]|(?:^|[^\p{L}])\p{L})$/u.test(prev||'')) return t;
   return [...t].length===1?'^'+t:'^('+t+')';
 }
 
@@ -11713,7 +11718,7 @@ function _labStylePlan(settings){
   let names=null;
   if('sample_names' in settings){ used.add('sample_names');
     const sn=settings.sample_names, out={};
-    if(sn&&typeof sn==='object'&&!Array.isArray(sn)) Object.entries(sn).forEach(([a,b])=>{ if(a&&typeof b==='string'&&b.trim()&&b.length<=200) out[a]=b; });
+    if(sn&&typeof sn==='object'&&!Array.isArray(sn)) Object.entries(sn).forEach(([a,b])=>{ if(a&&a!=='Mean'&&typeof b==='string'&&b.trim()&&b.length<=200) out[a]=b; });
     if(Object.keys(out).length){ names=out; rows.push(['sample_names', `${Object.keys(out).length} name${Object.keys(out).length>1?'s':''}`, `shown as, in every chart, the legend and the key — ${Object.entries(out).map(([a,b])=>`${a} → ${_rtText(b)}`).join(', ')}`]); }
     else skipped.push(['sample_names', String(JSON.stringify(sn)).slice(0,40), 'not applied: no data name → shown-as name in it']); }
   const ignored=Object.keys(settings).filter(x=>!used.has(x));
@@ -11863,14 +11868,16 @@ function saveSampleColoursStyle(){
   if(!Object.keys(m).length){ toast('No samples yet — add a chart or pick a colour first','warn'); return; }
   // The shown-as names go with them (sample_names, read back by FigureLab; the other apps
   // ignore it), so dfliC is Δ*fliC* in the next figure too.
-  const F=_sampleNames(), sn={}; Object.keys(F).forEach(k=>{ if(String(F[k]||'').trim()) sn[k]=String(F[k]); });
+  // ("Mean", the name of a hand-typed chart's bare replicates, names no sample: carried on, it
+  // labelled every replicate-column chart of the next figure, charts6-09)
+  const F=_sampleNames(), sn={}; Object.keys(F).forEach(k=>{ if(String(F[k]||'').trim()&&k!=='Mean') sn[k]=String(F[k]); });
   // and the figure's font (font_family), which loading it applies — it held colours and names only (charts5-12)
   const ff=String(_figFontFamily()||'').split(',')[0].replace(/['"]/g,'').trim();
   const fOk=ff&&_FONT_NAME_RE.test(ff)&&!/^(system-ui|sans-serif|serif|-apple-system)$/i.test(ff), menu=['Arial','Helvetica','Times New Roman'].find(x=>x.toLowerCase()===ff.toLowerCase());
   const o={app:'FigureLab', preset_version:1, created_at:new Date().toISOString(), settings:Object.assign({sample_palette:m}, Object.keys(sn).length?{sample_names:sn}:{}, fOk?(menu?{font_family:menu}:{font_family:'custom', font_family_custom:ff}):{})};
   dl(URL.createObjectURL(new Blob([JSON.stringify(o,null,2)],{type:'application/json'})), 'paper_style.json');
   const n=L.length, keys=Object.keys(m).length;
-  toast(`paper_style.json saved with ${n} sample colour${n>1?'s':''} (${hand} set by hand, ${n-hand} from the palette${keys>n?`; under ${keys} data names, so each name a sample is written as gets its colour`:''}; sample_palette${Object.keys(sn).length?` and ${Object.keys(sn).length} shown-as name${Object.keys(sn).length>1?'s':''} (sample_names)`:' only'})`,'ok');
+  toast(`paper_style.json saved with ${n} sample colour${n>1?'s':''} (${hand} set by hand, ${n-hand} from the palette${keys>n?`; under ${keys} data names, so each name a sample is written as gets its colour`:''}; sample_palette${Object.keys(sn).length?` and ${Object.keys(sn).length} shown-as name${Object.keys(sn).length>1?'s':''} (sample_names)`:fOk?'':' only'}${fOk?` and the font, ${menu||ff} (font_family)`:''})`,'ok');
 }
 // Open the Look panel and bring one of its controls into view (command palette).
 function _openLookFor(id){
@@ -30204,15 +30211,23 @@ function _chartRepBase(name){
 }
 // The value columns grouped by replicate base: [{key, cols:[...]}]. A base needs two
 // columns or more; a column without one stays a series of its own.
-function _chartRepGroups(cols, yCols){
-  const out=[], byBase=new Map();
-  yCols.forEach(yc=>{ const b=_chartRepBase(_chartColName(cols,yc)); if(b!=null){ if(!byBase.has(b)) byBase.set(b,[]); byBase.get(b).push(yc); } });
+// bare: the name bare replicates (Rep1–Rep3) are averaged under — the chart's own name for
+// them (_chartRepBare), else "Mean".
+function _chartRepGroups(cols, yCols, bare){
+  const out=[], byBase=new Map(), base=n=>{ const b=_chartRepBase(n); return b==='Mean'&&bare?bare:b; };
+  yCols.forEach(yc=>{ const b=base(_chartColName(cols,yc)); if(b!=null){ if(!byBase.has(b)) byBase.set(b,[]); byBase.get(b).push(yc); } });
   const done=new Set();
-  yCols.forEach(yc=>{ const b=_chartRepBase(_chartColName(cols,yc));
+  yCols.forEach(yc=>{ const b=base(_chartColName(cols,yc));
     if(b!=null&&byBase.get(b).length>1){ if(done.has(b)) return; done.add(b); out.push({key:b, cols:byBase.get(b)}); }
     else out.push({key:_chartColName(cols,yc), cols:[yc]}); });
   return out;
 }
+// The name a chart's bare replicate columns are averaged under: its file's name, kept from the
+// import (Replace data keeps it). Every Rep1–Rep3 chart's series was called "Mean", and a
+// shown-as name is figure-wide, so renaming one dose–response renamed the others, the key
+// lost a curve and paper_style.json carried "Mean" → anti-PD-1 on (charts6-09). A chart
+// made before this, or typed by hand, keeps "Mean".
+function _chartRepBare(ch){ const n=ch&&ch.data&&ch.data.repName; return n?String(n):null; }
 function _chartHasRepGroups(cols, yCols){ return _chartRepGroups(cols, yCols).some(g=>g.cols.length>1); }
 // "WT_SD", "MOI 0 SD", "dfliC.sem": an error column and the series it belongs to.
 const _CH_ERR_RE=/^(.+?)[\s_.\-]+(sd|s\.d\.|stdev|std|stddev|sem|s\.e\.m\.|se|err|error|ci|ci95)$/i;
@@ -30289,7 +30304,7 @@ function _chartShape(ch, warn){
   const numericX=_chartNumericX(kind), wide=!numericX&&m.layout==='columns';
   const sc=(!wide&&m.seriesCol!=null&&m.seriesCol!==''&&+m.seriesCol!==xc&&+m.seriesCol<cols.length)?+m.seriesCol:null;
   const ecMap=ch.error==='column'?_chartErrMap(ch):{};
-  let sdefs=(!wide&&m.repCols)?_chartRepGroups(cols,yCols):yCols.map(yc=>({key:_chartColName(cols,yc), cols:[yc]}));
+  let sdefs=(!wide&&m.repCols)?_chartRepGroups(cols,yCols,_chartRepBare(ch)):yCols.map(yc=>({key:_chartColName(cols,yc), cols:[yc]}));
   // Plate wells (A1, B12 …): replicates by plate row or column, and the mean of the blank
   // wells at each time point taken from every other well.
   let blankCols=null;
@@ -30347,7 +30362,10 @@ function _chartShape(ch, warn){
     by.forEach(g=>{ if(g.members.length>1) out.push(g); }); return m; };
   let cats2=cats, skeys2=skeys;
   if(_chartCategorical(kind)&&cats.length>1){ const cm=canon(cats, merged.cats);
-    if(merged.cats.length){ obs.forEach(o=>{ o.cat=cm.get(o.cat)??o.cat; }); cats2=cats.filter(c=>cm.get(c)===c); } }
+    if(merged.cats.length){ obs.forEach(o=>{ o.cat=cm.get(o.cat)??o.cat; }); cats2=cats.filter(c=>cm.get(c)===c);
+      // the values each pooled group holds, per series: the note said n = 2 for two names
+      // pooling six values (charts6-18)
+      merged.cats.forEach(g=>{ const O=obs.filter(o=>o.cat===g.key); g.nv=Math.round(O.length/(new Set(O.map(o=>o.s)).size||1)); }); } }
   if(!wide&&skeys.length>1){ const sm=canon(skeys, merged.series);
     if(merged.series.length){ obs.forEach(o=>{ o.s=sm.get(o.s)??o.s; }); skeys2=skeys.filter(k=>sm.get(k)===k); } }
   return {obs, cats:_chartOrdered(ch,cats2), catsData:cats2, skeys:skeys2, wide, sc, yLog, xLog, merged};
@@ -31863,7 +31881,7 @@ function _loadDataFile(f, fail, opts){
     const W=canvasLogicalW||parseInt((document.getElementById('fm-canvas-w')||{}).value)||1200;
     const H=canvasLogicalH||parseInt((document.getElementById('fm-canvas-h')||{}).value)||900;
     const w=380,h=280, ch=_defaultChart('bar');
-    ch.data={columns:parsed.columns, rows:parsed.rows, source:'file', sourceName:f.name, units:parsed.units||null, durations:parsed.durations&&parsed.durations.length?parsed.durations:null, ...(parsed.instrument?{instrument:parsed.instrument}:{}), ...(enc==='windows-1252'?{encoding:enc}:{}), ...(parsed.summary&&parsed.summary.length?{summary:parsed.summary}:{})};
+    ch.data={columns:parsed.columns, rows:parsed.rows, source:'file', sourceName:f.name, repName:String(f.name||'').replace(/\.[a-z0-9]{1,5}$/i,'').trim()||null, units:parsed.units||null, durations:parsed.durations&&parsed.durations.length?parsed.durations:null, ...(parsed.instrument?{instrument:parsed.instrument}:{}), ...(enc==='windows-1252'?{encoding:enc}:{}), ...(parsed.summary&&parsed.summary.length?{summary:parsed.summary}:{})};
     // A first guess from the table's shape — X, values, error columns, layout, series,
     // chart type — every part of it a control in the dialog that opens next.
     _chartApplyGuess(ch, _chartGuess(parsed), false);
@@ -32682,7 +32700,7 @@ function _chartModalRefresh(){
       const keys=(by==='none'?W.map(w=>({key:_chartColName(cols,w.col)})):_chartWellGroups(cols, ch.mapping.yCols||[], by, _chartWellContent(ch)).filter(g=>W.some(w=>g.cols.includes(w.col)))).map(g=>g.key);
       const bl=wl.blank!=null&&keys.includes(String(wl.blank))?String(wl.blank):'';
       document.getElementById('chart-wells-blank').innerHTML='<option value="">none</option>'+keys.map(k=>`<option value="${esc(k)}"${k===bl?' selected':''}>subtract ${esc(k)}</option>`).join(''); } }
-  if(hasRep){ const g=_chartRepGroups(cols, ch.mapping.yCols||[]).filter(q=>q.cols.length>1);
+  if(hasRep){ const g=_chartRepGroups(cols, ch.mapping.yCols||[], _chartRepBare(ch)).filter(q=>q.cols.length>1);
     document.getElementById('chart-rep-note').textContent='('+g.map(q=>`${q.key}: ${q.cols.length}`).join(', ')+')'; }
   show('chart-heat-mid-wrap', gv('chart-colorscale')==='diverging', 'inline-flex');
   // Log axes: offered where they mean something; otherwise disabled, with the reason.
@@ -32802,14 +32820,14 @@ function _chartRenderNames(){
   const catOrder=stat.catKeys&&((stat.boxes&&!(stat.nSeries>1))||stat.catColours||(stat.groups&&(stat.seriesNames||[]).length===1))?stat.catKeys:null;
   const orderBtns=stat.catKeys&&!catOrder;   // series coloured, categories still reorderable below
   const F=_sampleNames();
-  const row=(it,i,arr)=>{ const c=_chartDraftColours[it.key]||it.color; const disp=(ch.names&&ch.names[it.key])||(_own(F,it.key)?F[it.key]:'')||'';
+  const row=(it,i,arr)=>{ const c=_chartDraftColours[it.key]||it.color, edit=it.grp?'_chartNameEditGroup':'_chartNameEdit'; const disp=(ch.names&&ch.names[it.key])||(_own(F,it.key)?F[it.key]:'')||'';
     return `<div style="display:flex;gap:4px;align-items:center;margin-top:2px" data-key="${esc(it.key)}">
       <input type="color" value="${esc(_hex6(c))}" style="width:26px;height:20px;padding:0" title="${esc(it.key)}'s colour in every chart and the legend key" onchange="_chartColourEdit(this.closest('[data-key]').dataset.key,this.value)">
       <span style="min-width:90px;max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="Name in the data">${esc(it.key)}</span>
-      <input type="text" value="${esc(disp)}" placeholder="shown as ${esc(it.key)}" style="flex:1;min-width:80px" title="Shown as … in every chart of the figure, their legends and the key (format marks work: *fliC* is italic)" oninput="_chartNameEdit(this.closest('[data-key]').dataset.key,this.value)">${(()=>{ const sh=_chartDisp(ch,it.key); return disp&&sh!==disp?`<span class="chart-name-via" style="color:var(--muted);font-size:10px;white-space:nowrap" title="${esc(_rtText(disp))} is a sample of the figure, shown as ${esc(_rtText(sh))} (its name in another chart)">→ ${esc(_rtText(sh))}</span>`:''; })()}
+      <input type="text" value="${esc(disp)}" placeholder="shown as ${esc(it.key)}" style="flex:1;min-width:80px" title="Shown as … in every chart of the figure, their legends and the key (format marks work: *fliC* is italic)" oninput="${edit}(this.closest('[data-key]').dataset.key,this.value)">${(()=>{ const sh=_chartDisp(ch,it.key); return disp&&sh!==disp?`<span class="chart-name-via" style="color:var(--muted);font-size:10px;white-space:nowrap" title="${esc(_rtText(disp))} is a sample of the figure, shown as ${esc(_rtText(sh))} (its name in another chart)">→ ${esc(_rtText(sh))}</span>`:''; })()}
       ${it.cat?`<button class="icon-btn" title="Move left" ${i?'':'disabled'} onclick="_chartOrderMove(this.closest('[data-key]').dataset.key,-1)">↑</button><button class="icon-btn" title="Move right" ${i<arr.length-1?'':'disabled'} onclick="_chartOrderMove(this.closest('[data-key]').dataset.key,1)">↓</button>`:''}</div>`; };
   let html=items.map(row).join('');
-  if(orderBtns&&stat.catKeys.length>1) html+=`<div style="margin-top:4px;color:var(--muted);font-size:10px">Category order:</div>`+stat.catKeys.map((k,i,arr)=>row({key:k, color:'#ffffff', cat:true},i,arr).replace(/<input type="color"[^>]*>/,'<span style="width:26px"></span>')).join('');
+  if(orderBtns&&stat.catKeys.length>1) html+=`<div style="margin-top:4px;color:var(--muted);font-size:10px">Category order:</div>`+stat.catKeys.map((k,i,arr)=>row({key:k, color:'#ffffff', cat:true, grp:true},i,arr).replace(/<input type="color"[^>]*>/,'<span style="width:26px"></span>')).join('');
   if(hid) hid.value=keep;
   html=html||'<span style="font-size:10px;color:var(--muted)">No series yet</span>';
   // Unchanged rows are left alone: the Y title's change event (fired as a click moves
@@ -32830,6 +32848,24 @@ function _chartNameEdit(key,val){
     if(!own) _chartDraftNames[key]=(val.trim()===''||val===key)?null:val; else _chartDraftOwn.add(key);
     if(_chartMergeDefaults(ch, before)){ sv('chart-err', ch.error); sc('chart-points', !!ch.style.showPoints); _chartRenderErrCols(); }
     _chartMergeNote(); _chartRenderSigList(); _chartPreview(); }   // a name that pools a bracket's two groups is said at once
+}
+// A Category order row stands for its whole group: samples given one shown-as name are one
+// group there, labelled by the first, and a name typed in it renamed only that first sample —
+// a 4-sample KO group took four rename–Apply rounds, and stopping after one left the
+// brackets on a group of one (charts6-08). The name now goes to every sample of the group.
+function _chartNameEditGroup(key,val){
+  const ch=_chartTarget(); if(!ch) return;
+  const g=_chartMerged(ch).find(q=>String(q.key)===String(key)||(q.members||[]).some(k=>String(k)===String(key)));
+  const keys=g?g.members.map(String):[String(key)];
+  if(keys.length<2){ _chartNameEdit(key,val); return; }
+  ch.names=ch.names||{}; val=String(val??'');
+  const before=_chartMerged(ch);
+  keys.forEach(k=>{ const clear=val.trim()===''||val===k;
+    if(clear) delete ch.names[k]; else ch.names[k]=val;
+    if(_chartDraft===ch){ if(!_chartOwnKey(ch,k)) _chartDraftNames[k]=clear?null:val; else _chartDraftOwn.add(k); } });
+  if(_chartDraft===ch){
+    if(_chartMergeDefaults(ch, before)){ sv('chart-err', ch.error); sc('chart-points', !!ch.style.showPoints); _chartRenderErrCols(); }
+    _chartMergeNote(); _chartRenderSigList(); _chartPreview(); }
 }
 // So are a plate's wells and its rows and columns ("Row C", "Column 2", "B3"): Row C of
 // another plate is another sample. A name given to one (Row C shown as dacrB) still makes
@@ -32876,7 +32912,7 @@ function _chartMergeNote(){
   if(!M.length){ w.style.display='none'; w.textContent=''; return; }
   const ek=ch.error==='sd'?'mean ± SD':ch.error==='sem'?'mean ± SEM':ch.error==='column'?'mean, error from a column':'mean (no error bars)';
   w.style.display='block';
-  w.textContent=`One name, one sample — ${M.map(g=>`${g.name}: ${g.members.map(k=>_rtText(String(k))).join(', ')} (n = ${g.members.length})`).join('; ')}: drawn as one ${_chartNumericX(ch.kind)?'series':'group'}, ${ek}${ch.style&&ch.style.showPoints?', with the points':''}.${ch.link?' The chart stays linked to the densitometry.':''} Give them different names to show them apart.`;
+  w.textContent=`One name, one sample — ${M.map(g=>`${g.name}: ${g.members.map(k=>_rtText(String(k))).join(', ')} (${g.nv!=null&&g.nv!==g.members.length?`${g.members.length} names, n = ${g.nv} values`:`n = ${g.members.length}`})`).join('; ')}: drawn as one ${_chartNumericX(ch.kind)?'series':'group'}, ${ek}${ch.style&&ch.style.showPoints?', with the points':''}.${ch.link?' The chart stays linked to the densitometry.':''} Give them different names to show them apart.`;
 }
 // The figure's "shown as" names: {data name: shown as, or null to show the data name}.
 // Inside the caller's undo step; a chart's own name for one of these is dropped.

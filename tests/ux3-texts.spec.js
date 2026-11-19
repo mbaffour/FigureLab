@@ -403,7 +403,7 @@ test('freeform3-19 / charts3-11: the legend text starter writes a superscripted 
   const t = await page.evaluate(() => _keyText([
     { name: 'AcrB^{D407A}', kind: 'series', color: '#000000', words: 'black, filled circles' },
     { name: 'WT', kind: 'series', color: '#000000', desc: _listAnd(['filled bars', 'solid line', 'filled circles']) }]));
-  expect(t).toContain('AcrB(D407A) (black, filled circles)');
+  expect(t).toContain('AcrBD407A (black, filled circles)');   // written on the line, as the caption and source data write it (round 6, freeform6-14)
   expect(t).not.toContain('^(');
   expect(t).toContain('filled bars, solid line and filled circles');
   expect(errors).toEqual([]);
