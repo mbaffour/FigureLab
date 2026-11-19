@@ -2857,6 +2857,7 @@ code{background:var(--bg);padding:1px 5px;border-radius:3px;font-size:10px;color
   <input type="checkbox" id="ann-float-halo">
   <span class="fl-lbl" id="ann-float-corner-lbl">Corner</span>
   <select id="ann-float-corner" style="width:52px;padding:2px 4px;border:1px solid var(--border);border-radius:4px;background:var(--surf2);color:var(--text);font-size:11px;font-family:var(--mono)">
+    <option value="auto" title="The first corner clear of the picture's scale bar, its letter and the boxed region">Auto</option>
     <option value="tl">↖ TL</option><option value="tr">↗ TR</option>
     <option value="bl">↙ BL</option><option value="br" selected>↘ BR</option>
   </select>
@@ -6677,11 +6678,11 @@ function _scaleBarsNotDrawn(){
   const out=[];
   // Only the layout on screen draws bars: the other one's skip flags are stale.
   if(layoutMode!=='freeform') _figurePanels().forEach(im=>{
-    if(im._sbSkip) out.push({label:`panel ${im.label||'(unlabelled)'}`, why:im._sbSkip});
+    if(im._sbSkip) out.push({label:`panel ${im.label||'(unlabelled)'}`, why:im._sbSkip, cover:!!im._sbCoverBy});
   });
   else if(typeof freeformElements!=='undefined'){
     freeformElements.forEach(el=>{
-      if(el&&el._sbSkip) out.push({label:`object ${el.label||'(unlabelled)'}`, why:el._sbSkip});
+      if(el&&el._sbSkip) out.push({label:`object ${el.label||'(unlabelled)'}`, why:el._sbSkip, cover:!!el._sbCoverBy});
     });
   }
   return out;
@@ -13163,7 +13164,7 @@ function render(targetCanvas, exportScale, opts){
           }
         }
         // Scale bar
-        im._sbSkip=null; im._sbRect=null;
+        im._sbSkip=null; im._sbRect=null; im._sbCoverBy=null;
         if(im.sbOn && im.umPerPx>0 && im.sbUm>0){
           // NOT rounded to an integer. Everything here is drawn in logical units and
           // scaled once by S at the end, so rounding happened BEFORE supersampling —
@@ -13187,6 +13188,10 @@ function render(targetCanvas, exportScale, opts){
             const _cn=_sbCorner(im, _cd, {dx,dy,dw,dh,ox,oy,ow,oh,sp,barPx,sbH,txt:_sfs0?_sfs0+3:0, ctx:_vecHole||_plot?null:ctx, S, ink:sbClr, auto:sbAuto});
             im._sbCornerUsed=_cn;
             const sbX=_cn[1]==='l'?ox+sp:ox+ow-sp-barPx, sbY=_cn[0]==='t'?oy+sp+(_sfs0?_sfs0+3:0):oy+oh-sp-sbH;
+            // A magnified inset placed over it by hand: not drawn, and said (freeform6-01).
+            const _cov=annotations.some(a=>a&&a.type==='inset'&&!a.hidden)?_insetsOverBar({x:px,y:py,w:apw,h:aph,idx:imgIdx},
+              [{x:sbX, y:sbY-(_sfs0?_sfs0+3:0), w:barPx, h:sbH+(_sfs0?_sfs0+3:0)}], totalW, totalH):[];
+            if(_cov.length){ im._sbCoverBy=_cov; im._sbSkip=_sbCoveredWhy(_cov); } else {
             // Auto contrast: a white bar on a bright-field image is invisible. Sample the
             // bar and the text line above it together, so both come out the same ink.
             const barInk=sbAuto?_autoInk(ctx,S,sbX,sbY-16,barPx,sbH+16,sbClr):sbClr;
@@ -13212,6 +13217,7 @@ function render(targetCanvas, exportScale, opts){
               const sa=sbAuto?_sbTextInk(ctx,S,'sb',imgIdx,lbl,tcx,sbY-3,sfont,sfs,barInk):null;
               emitText('sb',imgIdx,lbl, tcx, sbY-3, sfont, sa?sa.ink:barInk, 'center','alphabetic',0, sa&&sa.bg);
               ctx.textAlign='left';
+            }
             }
           }
         }
@@ -15967,7 +15973,8 @@ function _checkCompliance(asJ){
       note:_sbNotDrawn.length
         ? `${_sbNotDrawn.length} scale bar(s) enabled but NOT drawn — ${_sbNotDrawn.map(s=>`${esc(s.label)}: ${esc(s.why)}`).join('; ')}`
         : (_P.some(im=>im.sbOn&&im.umPerPx>0)?(uncal?'Every calibrated scale bar is drawn (the uncalibrated ones above are not)':'Every enabled scale bar is drawn ✓'):'Does not apply — no calibrated scale bar is switched on'),
-      info:!_sbNotDrawn.length&&!_P.some(im=>im.sbOn&&im.umPerPx>0), uncounted:!_sbNotDrawn.length&&!_P.some(im=>im.sbOn&&im.umPerPx>0)},
+      info:!_sbNotDrawn.length&&!_P.some(im=>im.sbOn&&im.umPerPx>0), uncounted:!_sbNotDrawn.length&&!_P.some(im=>im.sbOn&&im.umPerPx>0),
+      ...(_sbNotDrawn.some(s=>s.cover)?{fix:{a:'insetclear',t:'Move the inset clear'}}:{})},
     {label:'Adjustment sanity', ok:extreme===0, warn:extreme>0, note:extreme?`${extreme} panel(s) with extreme brightness/contrast/gamma`:'Within normal range ✓'},
     // Compared panels showing the same channel at different display ranges is the
     // classic silent unfairness: the reader assumes GFP in A and GFP in B were shown the
@@ -16107,6 +16114,7 @@ function _auditFix(action){
   }
   else if(action==='ckkeycolours'){ _ckKeyColoursFix(); }
   else if(_CK_LAYOUT_FIX[action]){ _ckFix(action); }
+  else if(action==='insetclear'){ _insetsClearBars(); }
   else if(action==='sboffuncal'){ scaleBarsOffUncalibrated(); }
   else if(action==='noscale'){
     // The pictures the row asked about need no scale: marked, one undo step, kept with the figure.
@@ -18347,7 +18355,7 @@ function showAnnFloat(idx){
     document.getElementById('ann-float-fill-color').value=a.fillColor||'#000000';
     document.getElementById('ann-float-fill-opacity').value=a.fillOpacity??0.6;
   }
-  if(isInset) document.getElementById('ann-float-corner').value=a.insetCorner||'br';
+  if(isInset) document.getElementById('ann-float-corner').value=a.insetCorner||'auto';
   // Position near annotation centre in screen coords
   const rect=annCanvas.getBoundingClientRect();
   const W=annCanvas.width, H=annCanvas.height;
@@ -19094,7 +19102,7 @@ annCanvas.addEventListener('mouseup', e=>{
     // colour, and after a T Text on a white canvas that was #111111 on a black box over a
     // dark picture (freeform3-03).
     color:activeTool==='textbox'?'#ffffff':_annInk((annState.x0+x)/2,(annState.y0+y)/2), width:gi('ann-width'),
-    ...(activeTool==='inset'?{insetCorner:'br'}:{}),
+    ...(activeTool==='inset'?{insetCorner:'auto'}:{}),   // a corner clear of the bar and the letter (freeform6-01)
     ...(activeTool==='spotlight'?{fill:true,fillColor:'#000000',fillOpacity:0.6}:{}),
     ...(activeTool==='textbox'?{text:'Label',fill:true,fillColor:'#000000',fillOpacity:0.6,shape:'rect',fontSize:16,fontFamily:'',bold:false,italic:false}:{}),
   });
@@ -19682,6 +19690,104 @@ function _ffPinGeo(){
   return geo;
 }
 
+// ── The magnified inset mark (Annotate & Draw › 🔍 Inset) ─────────────
+// Where it is: the boxed source region, the picture it is on (its home: the grid panel or
+// freeform object under the box's centre) and the corner of that picture the enlargement
+// goes to. It always went to the bottom-right corner, which is where the scale bar is:
+// the TIFF had no bar and the PDF printed the bar's “750 µm” inside a 2× inset, while the
+// check said every bar was drawn and the caption gave the bar (freeform6-01). A new inset
+// has no corner of its own ('auto') and takes, each time it is drawn, the first corner clear
+// of its picture's scale bar and label, its letter and tag, and the boxed region — so a bar
+// switched on after the inset moves the inset, not under it. A corner chosen in the inset's
+// toolbar (and every inset saved before this, stored as 'br') is kept; a bar it covers is
+// not drawn, and the check says so (Scale bar drawn, with a fix).
+function _insetHome(cx, cy){
+  if(layoutMode==='freeform'){
+    const el=[...(freeformElements||[])].sort((p,q)=>p.zIndex-q.zIndex)
+      .find(e=>e&&!e.hidden&&['image','aiicon','chart','genemap'].includes(e.type)&&cx>=e.x&&cx<=e.x+e.w&&cy>=e.y&&cy<=e.y+e.h);
+    return el?{x:el.x, y:el.y, w:el.w, h:el.h, el, idx:freeformElements.indexOf(el)}:null;
+  }
+  return panelBounds.find(p=>cx>=p.x&&cx<=p.x+p.w&&cy>=p.y&&cy<=p.y+p.h)||null;
+}
+function _rectsHit(a, b, m){ m=m||0; return !!(a&&b)&&a.x-m<b.x+b.w&&a.x+a.w+m>b.x&&a.y-m<b.y+b.h&&a.y+a.h+m>b.y; }
+// What an inset must not cover on its home: the scale bar with its label, the letter, the tag.
+function _insetFurn(pb){
+  const out=[];
+  if(pb.el){
+    const el=pb.el; if(el.type!=='image'&&el.type!=='aiicon') return out;
+    const f=_ffFurniture(el, {noInsets:true});
+    if(f.sb) out.push({x:f.sb.x, y:f.sb.y, w:f.sb.w, h:f.sb.h, sb:true});
+    if(f.sbText) out.push({..._sbTextRect(f.sbText), sb:true});
+    if(f.label){ const L=f.label; out.push(L.bg?{x:L.bg.x, y:L.bg.y, w:L.bg.w, h:L.bg.h}:{x:L.x, y:L.y, w:L.fs*1.2*Math.max(1,String(L.str).length), h:L.fs*1.2}); }
+    return out;
+  }
+  const im=images[pb.idx];
+  if(im&&im._sbRect){ const r=im._sbRect, t=_figTextPx()+3; out.push({x:r.x, y:r.y-t, w:r.w, h:r.h+t, sb:true}); }
+  (figTextItems||[]).forEach(t=>{ if(t&&t.idx===pb.idx&&t.bbox&&['panel','tag','sb','cbar'].includes(t.kind)) out.push({...t.bbox, sb:t.kind==='sb'}); });
+  return out;
+}
+function _sbTextRect(T){
+  if(!_rulerMc) _rulerMc=document.createElement('canvas').getContext('2d');
+  _rulerMc.font=T.font; const tw=_rulerMc.measureText(_rtText(String(T.str))).width;
+  return {x:T.x-tw/2, y:T.y-T.fs, w:tw, h:T.fs+3};
+}
+// o.pb: the home, when the caller knows it (the grid's renderer, mid-render); o.furn: what to
+// keep clear, when the caller has it (the freeform bar, which asks before it is drawn).
+function _insetGeom(a, W, H, o){
+  if(!a||a.type!=='inset') return null;
+  o=o||{};
+  const srcX=Math.min(a.xf,a.x2f)*W, srcY=Math.min(a.yf,a.y2f)*H;
+  const srcW=Math.abs(a.x2f-a.xf)*W, srcH=Math.abs(a.y2f-a.yf)*H;
+  if(srcW<4||srcH<4) return null;
+  const pb=o.pb||_insetHome(srcX+srcW/2, srcY+srcH/2);
+  if(!pb) return null;
+  // Inset size: same aspect ratio, max 42% of panel short side
+  const ar=srcW/srcH, maxS=Math.min(pb.w,pb.h)*0.42;
+  let iW=ar>=1?maxS*ar:maxS, iH=ar>=1?maxS:maxS/ar;
+  if(iW>pb.w*0.48){iW=pb.w*0.48;iH=iW/ar;}
+  if(iH>pb.h*0.48){iH=pb.h*0.48;iW=iH*ar;}
+  const pad=4, src={x:srcX, y:srcY, w:srcW, h:srcH};
+  const at=cn=>({x:cn.includes('r')?pb.x+pb.w-iW-pad:pb.x+pad, y:cn.includes('b')?pb.y+pb.h-iH-pad:pb.y+pad, w:iW, h:iH});
+  const auto=!a.insetCorner||a.insetCorner==='auto';
+  let corner=auto?'br':a.insetCorner;
+  if(auto){
+    const furn=o.furn||_insetFurn(pb), C=['br','bl','tr','tl'];
+    const clear=(cn,list)=>!list.some(r=>_rectsHit(at(cn), r, 2));
+    corner=C.find(cn=>clear(cn,furn)&&!_rectsHit(at(cn),src))||C.find(cn=>clear(cn,furn))
+      ||C.find(cn=>clear(cn,furn.filter(r=>r.sb)))||'br';
+  }
+  const d=at(corner);
+  return {src, pb, corner, auto, x:d.x, y:d.y, w:iW, h:iH, mag:iW/srcW};
+}
+// The insets whose enlargement covers a bar placed at rect R on home pb (its geometry passed,
+// as the renderer has it before the bar is drawn).
+function _insetsOverBar(pb, R, W, H){
+  return annotations.filter(a=>{ if(!a||a.type!=='inset'||a.hidden) return false;
+    const sx=(Math.min(a.xf,a.x2f)+Math.abs(a.x2f-a.xf)/2)*W, sy=(Math.min(a.yf,a.y2f)+Math.abs(a.y2f-a.yf)/2)*H;
+    if(!(sx>=pb.x&&sx<=pb.x+pb.w&&sy>=pb.y&&sy<=pb.y+pb.h)) return false;
+    const G=_insetGeom(a, W, H, {pb, furn:R}); return !!G&&R.some(r=>_rectsHit(G, r)); });
+}
+const _sbCoveredWhy=L=>`covered by the magnified inset${_SB_CORNER_NAME[L[0].insetCorner]?` in its ${_SB_CORNER_NAME[L[0].insetCorner]} corner`:''}, so it is not drawn and the caption does not give it; set the inset's Corner to Auto (or another corner) in its toolbar, or press “Move the inset clear”`;
+// The check's fix: every inset that covers a bar goes back to choosing its own corner.
+function _insetsClearBars(){
+  const L=[...new Set([...(images||[]), ...(freeformElements||[])].flatMap(p=>(p&&p._sbCoverBy)||[]))].filter(a=>annotations.includes(a));
+  if(!L.length){ toast('No inset covers a scale bar','ok'); return; }
+  pushUndo(); L.forEach(a=>{ a.insetCorner='auto'; }); render();
+  toast(`${L.length>1?`${L.length} insets`:'The inset'} moved to a corner clear of the scale bar, letter and boxed region (Ctrl+Z undoes)`,'ok');
+}
+// The caption's words for the insets on a picture: how much each enlarges its boxed region.
+// Computed from where the inset is drawn now, never stored.
+function _insetCapClause(im){
+  const W=canvasLogicalW||0, H=canvasLogicalH||0; if(!(W>0&&H>0)) return '';
+  const mags=[];
+  annotations.forEach(a=>{ if(!a||a.type!=='inset'||a.hidden) return;
+    const G=_insetGeom(a, W, H); if(!G) return;
+    const home=G.pb.el||(G.pb.idx!=null?images[G.pb.idx]:null); if(home!==im) return;
+    mags.push((+G.mag).toFixed(1)+'×'); });
+  if(!mags.length) return '';
+  const bar=_scaleBarDrawn(im)?' (the scale bar applies to the main image)':'';
+  return mags.length>1?`Insets: the boxed regions enlarged ${_listAnd(mags)}${bar}.`:`Inset: the boxed region enlarged ${mags[0]}${bar}.`;
+}
 function drawAnnotations(ctx, W, H){
   const fam=gv('label-font')||'system-ui,sans-serif';
   const wt=gc('label-bold')?'bold':'normal';
@@ -19689,22 +19795,8 @@ function drawAnnotations(ctx, W, H){
   // Draw insets first (they sample already-rendered panels)
   annotations.forEach(a => {
     if(a.type!=='inset'||a.hidden) return;
-    const srcX=Math.min(a.xf,a.x2f)*W, srcY=Math.min(a.yf,a.y2f)*H;
-    const srcW=Math.abs(a.x2f-a.xf)*W, srcH=Math.abs(a.y2f-a.yf)*H;
-    if(srcW<4||srcH<4) return;
-    // Find panel containing the centre of the selection
-    const cx2=srcX+srcW/2, cy2=srcY+srcH/2;
-    const pb=panelBounds.find(p=>cx2>=p.x&&cx2<=p.x+p.w&&cy2>=p.y&&cy2<=p.y+p.h);
-    if(!pb) return;
-    // Inset size: same aspect ratio, max 42% of panel short side
-    const ar=srcW/srcH, maxS=Math.min(pb.w,pb.h)*0.42;
-    let iW=ar>=1?maxS*ar:maxS, iH=ar>=1?maxS:maxS/ar;
-    if(iW>pb.w*0.48){iW=pb.w*0.48;iH=iW/ar;}
-    if(iH>pb.h*0.48){iH=pb.h*0.48;iW=iH*ar;}
-    // Inset position: corner of panel
-    const corner=a.insetCorner||'br', pad=4;
-    const ix=corner.includes('r')?pb.x+pb.w-iW-pad:pb.x+pad;
-    const iy=corner.includes('b')?pb.y+pb.h-iH-pad:pb.y+pad;
+    const G=_insetGeom(a, W, H); if(!G) return;
+    const {x:srcX, y:srcY, w:srcW, h:srcH}=G.src, ix=G.x, iy=G.y, iW=G.w, iH=G.h;
     ctx.save();
     // Draw zoomed copy from already-rendered canvas. The source rect indexes the
     // backing store (physical px), so scale it by the current transform when the
@@ -22622,6 +22714,7 @@ function _panelHistory(im, letter){
     (p&&p._replaced||[]).forEach(r=>ops.push({op:'parentReplaced', from:r.from, to:r.to, at:r.at, ...(r.channel?{channel:r.channel}:{}),
       note:`the parent's ${r.channel?r.channel+' channel':'image'} was replaced (${r.from} → ${r.to}); this inset shows the new one`}));
   }
+  { const ic=_insetCapClause(im); if(ic) ops.push({op:'magnifiedInsetMark', note:ic.replace(/^Insets?: /,'')}); }
   return {panel:L||'(unlettered)', source:_sourceName(im)||'(unnamed)', operations:ops};
 }
 // Every panel the records describe, from the figure as it is at export: the grid's panels
@@ -25535,6 +25628,7 @@ function _captionText(){
       // The bar burned into the image, kept as the panel's scale bar (Auto-detect › Keep).
       s+=` Scale bar (in the image), ${_sbLabel({sbUm:im.sbBurnedIn.um, sbUnit:im.sbBurnedIn.unit})} (${_pxSizeText(im.umPerPx)}).`;
     }
+    { const ic=_insetCapClause(im); if(ic) s+=` ${ic}`; }   // a magnified inset mark's enlargement (freeform6-01)
     // The field of view actually shown — the cropped region in physical units — which a
     // methods section needs and a reader cannot recover from a scale bar alone.
     if(im.umPerPx>0&&!parent){ const fov=_fovText(im); if(fov) s+=` Field of view ${fov}.`; }
@@ -26035,7 +26129,7 @@ function _applyFigControls(s){
 // panel — linked insets, background keying, acquisition times and the panel's id were
 // dropped — so this names only what is NOT saved, and a new field is kept by default.
 const _PANEL_TRANSIENT=new Set(['img','raw','dispRaw','rawRec','dispRawRec','_imgEl','src','svgSource','channels',
-  '_adjCache','_adjKey','_cropCache','_cropKey','_sbSkip','_sbCornerUsed','insetOrphaned','_compCache','_compKey',
+  '_adjCache','_adjKey','_cropCache','_cropKey','_sbSkip','_sbCornerUsed','_sbCoverBy','insetOrphaned','_compCache','_compKey',
   '_chartStat','_chartKey','_chartCache','_genemapStat','_genemapKey','_genemapCache','_dpKey','_thumb']);
 const _CHANNEL_TRANSIENT=new Set(['img','raw','rawRec','src','_adjCache','_adjKey','_cropCache','_cropKey']);
 // ── Native samples in a saved session ─────────────────────────
@@ -28715,9 +28809,9 @@ function renderFreeform(canvas, ctx, S, opts){
 // A freeform image object's scale bar, its length and its label: where they go and how
 // they look. The canvas draws from this and the layered SVG and PowerPoint exports write
 // the same three as shapes and text, so they cannot disagree. Sets el._sbSkip as before.
-function _ffFurniture(el){
+function _ffFurniture(el, o){
   const out={sb:null, sbText:null, label:null};
-  el._sbSkip=null;
+  el._sbSkip=null; if(!(o&&o.noInsets)) el._sbCoverBy=null;
   if(el.sbOn&&el.umPerPx>0){
     // The displayed magnification is el.w / the CROPPED source width — using the full
     // natural width would draw the bar short by exactly the crop factor.
@@ -28768,6 +28862,14 @@ function _ffFurniture(el){
         // the figure's text size, as in the grid
         out.sbText={kind:'sb', str:_sbLabel(el), x:tcx, y:sbY-3, fs:sfs, font:sfont,
           fill:color, align:'center', baseline:'alphabetic', rot:0};
+      }
+      // A magnified inset over the bar: neither bar nor label is drawn (in any export), and
+      // the check and the caption say so, rather than a hidden bar whose label the PDF
+      // printed inside the inset (freeform6-01).
+      if(!(o&&o.noInsets)&&annotations.some(a=>a&&a.type==='inset'&&!a.hidden)){
+        const R=[{x:out.sb.x, y:out.sb.y, w:out.sb.w, h:out.sb.h}]; if(out.sbText) R.push(_sbTextRect(out.sbText));
+        const L=_insetsOverBar({x:el.x, y:el.y, w:el.w, h:el.h, el}, R, canvasLogicalW||1, canvasLogicalH||1);
+        if(L.length){ el._sbCoverBy=L; el._sbSkip=_sbCoveredWhy(L); out.sb=null; out.sbText=null; }
       }
     }
   }
