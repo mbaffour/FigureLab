@@ -19700,8 +19700,8 @@ function showConfirmModal(title, body, onOk, opts){
   fresh.className='btn '+(opts.primary?'btn-primary':'btn-danger');
   document.getElementById('cm-cancel').textContent=opts.cancel||'Cancel';
   // opts.onCancel: the other answer does something too (Discard), beside closing the box
-  if(opts.onCancel){ const cb=document.getElementById('cm-cancel'), c2=cb.cloneNode(true); cb.parentNode.replaceChild(c2,cb);
-    c2.addEventListener('click',()=>{ m.remove(); opts.onCancel(); }); }
+  { const cb=document.getElementById('cm-cancel'), c2=cb.cloneNode(true); cb.parentNode.replaceChild(c2,cb);
+    c2.addEventListener('click',()=>{ m.remove(); if(opts.onCancel) opts.onCancel(); }); }
   fresh.addEventListener('click',()=>{ m.remove(); onOk(); });
   m.style.display='flex';
   // the keyboard lands in the dialog: on the main action, or on Cancel when it is a destructive one
@@ -29907,7 +29907,13 @@ function _parseDelimited(text){
       while(j<rows.length&&pre.length<3&&!wid(rows[j])&&!blank(rows[j])) pre.push(rows[j++]);
       const wells=[]; while(j<rows.length&&wid(rows[j])) wells.push(rows[j++]);
       const ci=H.findIndex(v=>/^content$/i.test(ct(v))), first=Math.max(split?2:1, ci+1);
-      const vcols=[]; for(let c=first;c<Math.max(...wells.map(r=>r.length),H.length);c++) if(wells.some(r=>nre.test(ct(r[c])))) vcols.push(c);
+      let vcols=[]; for(let c=first;c<Math.max(...wells.map(r=>r.length),H.length);c++) if(wells.some(r=>nre.test(ct(r[c])))) vcols.push(c);
+      // A second block beside the first ("Blank corrected based on Raw Data (600) 1 …", a
+      // second wavelength) repeats the read times: only the first block is read, and the
+      // rest is said — averaged in, every time point would be a mean of two readings.
+      const stemOf=c=>ct(H[c]).replace(/\s*\d+\s*$/,''), st0=vcols.length?stemOf(vcols[0]):'';
+      const otherBlocks=[...new Set(vcols.filter(c=>stemOf(c)!==st0).map(stemOf))];
+      if(st0&&otherBlocks.length) vcols=vcols.filter(c=>stemOf(c)===st0);
       const tr=pre.find(r=>r.some(v=>/^time\b/i.test(ct(v))));
       // a time row, or a run of reads: a Gen5 standard curve ("Well, Conc/Dil, 450") is no run
       if(wells.length>=3&&vcols.length>=2&&(tr||vcols.length>=6)){
@@ -29926,7 +29932,7 @@ function _parseDelimited(text){
         const kind=rows.slice(0,hk).map(r=>ct(r[0])).find(v=>/^(absorbance|optical density|fluorescence(\s+intensity)?|luminescence)$/i.test(v));
         const measure=kind&&wl?`${kind} (${wl[1]} nm)`:stemH;
         instrument={lines:hk, transposed:true, reader:'BMG', measure, at:ct(H[0]), below:below.length, belowFirst:below.length?ct(below[0].find(v=>ct(v)!=='')).replace(/:$/,''):'',
-          content:Object.keys(content).length?content:null};
+          content:Object.keys(content).length?content:null, block:st0&&otherBlocks.length?st0:'', otherBlocks:st0&&otherBlocks.length?otherBlocks:null};
         if(secs) bmgDur={col:xName, unit, form:'labels', was:`the read times (“${ct(tr[vcols[0]])}” … “${ct(tr[vcols[vcols.length-1]])}”)`};
         const out=[[xName, ...wells.map(wid)], ...vcols.map((c,k)=>[String(xs[k]), ...wells.map(r=>ct(r[c]))])];
         rows.length=0; out.forEach(r=>rows.push(r));
@@ -30333,7 +30339,8 @@ function _chartTempLeftOut(ch){
   // a second measurement the first guess left out (age beside thickness, newcomer6-01)
   const O=(m.leftOut||[]).filter(i=>i<cols.length&&!(m.yCols||[]).includes(i)&&!L.includes(i)&&i!==(m.xCol??0));
   return [L.length?`${L.map(i=>_chartColName(cols,i)).join(', ')} (temperature) not plotted — tick it under Y columns to plot it`:'',
-    O.length?`also in the file: ${O.map(i=>_chartColName(cols,i)).join(', ')} — not plotted; tick ${O.length>1?'them':'it'} under Y columns to chart ${O.length>1?'them':'it'}`:''].filter(Boolean).join(' · ');
+    O.length?`also in the file: ${O.map(i=>_chartColName(cols,i)).join(', ')} — not plotted; tick ${O.length>1?'them':'it'} under Y columns to chart ${O.length>1?'them':'it'}`:'',
+    ...(m.idCols||[]).filter(i=>i<cols.length&&i!==(m.xCol??0)&&i!==m.seriesCol).map(i=>`${_chartColName(cols,i)} names each row once: read as the replicates’ ID, not a group — pick it as X to chart one bar per row`)].filter(Boolean).join(' · ');
 }
 // Cells of the plotted columns that hold no value — blank, NA, n.d. … — in rows that are
 // drawn: left out of every mean and n, never read as 0. {n, by:{'NA':2,'n.d.':2,blank:2}}
@@ -30341,6 +30348,7 @@ function _chartTempLeftOut(ch){
 // be taken for a value (charts6-04).
 function _chartMissing(ch){
   if(!ch||['heatmap','survival'].includes(ch.kind)) return null;
+  if(ch.link||ch.unlinked||(ch.data&&ch.data.source==='densitometry')) return null;   // n.d. lanes: the densitometry's own words
   const D=ch.data||{}, cols=D.columns||[], rows=D.rows||[], m=ch.mapping||{};
   const wide=!_chartNumericX(ch.kind)&&m.layout==='columns', xc=m.xCol??0, ec=new Set(Object.values(m.errCols||{}).map(Number));
   const yc=(m.yCols||[]).filter(i=>i<cols.length&&!ec.has(i)); if(!yc.length) return null;
@@ -30357,6 +30365,17 @@ function _chartMissingWords(M){
   const parts=Object.entries(M.by).map(([k,c])=>`${c} ${k==='blank'?'blank':k}`);
   const nd=Object.keys(M.by).some(k=>/^n\.?\s*d\.?$|^nd$|bdl|lod|not detected/i.test(k));
   return `${M.n} missing value${M.n>1?'s':''} (${parts.join(', ')}) left out — not counted as 0${nd?'; n.d. (often below detection) is left out, not drawn at 0':''}`;
+}
+// A text column that names each row once and reads as an ID — its header says so (sample,
+// mouse, donor, Paciente …), or every value is a shared stem with a counter (WT_unstim_1 …
+// WT_unstim_4, MWT1 … MWT5, P01 … P24): the replicate's ID, not a group (charts6-03). A
+// unique column without either (antibiotic names, genes) stays a group.
+function _chartIsIdCol(cols, rows, i){
+  if(rows.length<3) return false;
+  const vs=rows.map(r=>r[i]); if(vs.some(v=>typeof v!=='string'||v.trim()==='')||new Set(vs).size!==vs.length) return false;
+  if(_CH_ID_RE.test(String(cols[i]??'').trim())||_CH_SUBJECT_RE.test(String(cols[i]??'').trim())||/^(sample|samples|sample[\s_]*(name|id)|name|file|file\s*name|filename|well|mouse[\s_]*no|animal[\s_]*no)$/i.test(String(cols[i]??'').trim())) return true;
+  const by=new Map(); for(const v of vs){ const m=/^(.*?)[\s_.#-]*\d+(\.[a-z0-9]{2,4})?$/i.exec(v.trim()); if(!m) return false; by.set(m[1],(by.get(m[1])||0)+1); }
+  return [...by.values()].every(n=>n>=2);
 }
 // A paired chart: one column per condition (Data layout › Columns), each row one subject,
 // its values joined (Beeswarm › "join each row's values").
@@ -30442,7 +30461,7 @@ function _chartUnusedTextCols(ch){
     if(i===xc||i===sc||(m.yCols||[]).includes(i)||_CH_ID_RE.test(String(c).trim())) return;
     if(!rows.some(r=>typeof r[i]==='string'&&r[i].trim()!=='')||rows.some(r=>typeof r[i]==='number')) return;
     // a column naming each row once (mouse MWT1 …) is the replicates' ID: averaging over it is the point (charts6-03)
-    if(rows.length>=3&&new Set(rows.map(r=>String(r[i]??''))).size===rows.length) return;
+    if(_chartIsIdCol(cols, rows, i)) return;
     const by=new Map(); rows.forEach(r=>{ const k=String(r[xc]); if(!by.has(k)) by.set(k,new Set()); by.get(k).add(String(r[i]??'')); });
     if([...by.values()].some(q=>q.size>1)){ const vs=[...new Set(rows.map(r=>String(r[i]??'')))]; out.push({name:_chartColName(cols,i), n:vs.length, values:vs}); }
   });
@@ -30481,7 +30500,7 @@ function _chartGuess(parsed){
   const nondecr=i=>{ for(let k=1;k<rows.length;k++){ if(!(rows[k][i]>=rows[k-1][i])) return false; } return rows.length>1; };
   const textCols=cols.map((_,i)=>i).filter(i=>isText[i]);
   const numCols=cols.map((_,i)=>i).filter(i=>isNum[i]&&!idLike[i]);
-  const g={kind:'bar', mapping:{xCol:0, yCols:[], seriesCol:null, errCol:null, errCols:{}, layout:'xcol', repCols:false, wells:null, leftOut:null, paired:false}, error:'none', showPoints:false, xTitle:'', yTitle:''};
+  const g={kind:'bar', mapping:{xCol:0, yCols:[], seriesCol:null, errCol:null, errCols:{}, layout:'xcol', repCols:false, wells:null, leftOut:null, paired:false, idCols:null}, error:'none', showPoints:false, xTitle:'', yTitle:''};
   const M=g.mapping;
   const tempLike=cols.map(c=>_CH_TEMP_RE.test(String(c)));
   const valueCols=x=>{ const v=numCols.filter(i=>i!==x&&!errLike[i]); const nt=v.filter(i=>!tempLike[i]); return nt.length?nt:v; };
@@ -30522,9 +30541,10 @@ function _chartGuess(parsed){
     // The groups are the first text column whose values repeat: a column naming each row
     // once (sample = WT_unstim_1 …, mouse = MWT1 …, Paciente = P01 …) is the replicate's
     // ID, no x — one bar per mouse (charts6-03). With no other, it is the x.
-    const uniq=i=>rows.length>=3&&distinct(i)===rows.length;
+    const uniq=i=>_chartIsIdCol(cols, rows, i);
     const grp=textCols.filter(i=>!uniq(i)&&!idLike[i]);
     M.xCol=grp.length?grp[0]:textCols[0];
+    if(grp.length){ const ids=textCols.filter(i=>uniq(i)&&i!==M.xCol); if(ids.length) M.idCols=ids; }
     let vals=valueCols(M.xCol);
     // A column numbering the replicates 1, 2, 3 … inside every group (whatever its header
     // says) counts them; it is no x and no value — also when it starts again inside each
@@ -31791,6 +31811,7 @@ function _csvInstrumentNote(I){
   if(I.reader==='BMG') b.push('a BMG MARS table export');
   if(I.lines) b.push(`${I.lines} instrument line${I.lines>1?'s':''} above the table skipped (it starts at “${I.at}”)`);
   if(I.transposed) b.push('the wells ran down the rows: turned to one column per well');
+  if(I.otherBlocks&&I.otherBlocks.length) b.push(`only the first block read (“${I.block}”): ${I.otherBlocks.map(x=>`“${x}”`).join(', ')} left out`);
   if(I.content){ const g=[...new Set(Object.values(I.content))]; b.push(`its Content column (${g.slice(0,4).join(', ')}${g.length>4?', …':''}) kept to group the wells by`); }
   if(I.below) b.push(`${I.below} line${I.below>1?'s':''} below it${I.belowFirst?` (“${I.belowFirst}”)`:''} left out`);
   return b.join('; ');
@@ -32792,6 +32813,8 @@ function _chartNameEdit(key,val){
 function _chartOwnKey(ch, key){
   if((ch.link||ch.unlinked)&&/^Lane \d+$/.test(String(key))) return true;
   const m=ch.mapping||{};
+  // a plate's Content groups (Sample X1 of another plate is another sample)
+  { const CT=_chartWellContent(ch); if(CT&&_chartNumericX(ch.kind)&&Object.values(CT).includes(String(key))) return true; }
   return !!(_chartNumericX(ch.kind)&&/^(Row [A-P]|Column \d{1,2}|[A-P]\d{1,2})$/.test(String(key))&&_chartWellCols((ch.data&&ch.data.columns)||[], m.yCols||[]).length);
 }
 // Samples named one by one whose names share a group (Spleen_WT_1.fcs … Spleen_KO_4.fcs, a

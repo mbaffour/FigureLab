@@ -408,3 +408,94 @@ test('phage6-05: a RefSeq contig — informative products kept, hypothetical one
   expect(await page.evaluate(() => images.find(p => p && p.type === 'genemap').map.style.labelBy)).toBe('locus');
   expect(errors).toEqual([]);
 });
+
+// ── phage6-01, other MARS layouts: split Well Row / Well Col, times in seconds, a second block ─
+test('phage6-01 (MARS variants): "Well Row, Well Col", a numeric "Time [s]" row and a second block beside the first — the first block read, the second said', async ({ page }) => {
+  const errors = await loadApp(page);
+  await page.evaluate(TOASTS);
+  const rowsOf = ['A', 'B', 'C'], n = 8;
+  const head = ['Well Row', 'Well Col', 'Content', ...Array.from({ length: n }, (_, i) => `Raw Data (600) ${i + 1}`), ...Array.from({ length: n }, (_, i) => `Blank corrected based on Raw Data (600) ${i + 1}`)];
+  const time = ['', '', 'Time [s]', ...Array.from({ length: n }, (_, i) => String(i * 900)), ...Array.from({ length: n }, (_, i) => String(i * 900))];
+  const lines = ['User: USER', 'Test Name: OD600', 'Absorbance', '', head.join(','), time.join(',')];
+  rowsOf.forEach((r, ri) => [1, 2].forEach(c => lines.push([r, c, ri === 0 ? 'Blank B' : `Sample X${ri}`, ...Array.from({ length: n }, (_, i) => (0.1 + ri * 0.01 * i).toFixed(4)), ...Array.from({ length: n }, () => '9.9999')].join(','))));
+  await page.evaluate(T => addFiles([new File([T], 'mars_split.csv', { type: 'text/csv' })]), lines.join('\r\n'));
+  await expect(modal(page)).toBeVisible();
+  const c = await chart(page);
+  expect([c.kind, c.x, c.y, c.rows]).toEqual(['line', 'Time (min)', ['A01', 'A02', 'B01', 'B02', 'C01', 'C02'], n]);
+  const P = await page.evaluate(() => { const el = images.find(p => p && p.type === 'chart'); return _chartPlotted({ ...el, chart: _chartDraft }).rows; });
+  expect(P.filter(r => r.skey === 'Sample X2').map(r => r.x)).toEqual([0, 15, 30, 45, 60, 75, 90, 105]);
+  expect(Math.max(...P.map(r => r.mean))).toBeLessThan(1);           // the 9.9999 block is not averaged in
+  await expect(status(page)).toContainText('only the first block read (“Raw Data (600)”): “Blank corrected based on Raw Data (600)” left out');
+  expect(errors).toEqual([]);
+});
+
+// ── phage6-01: a plate's Content names are that chart's own ─────────────────────────────
+test('phage6-01: "Sample X1" shown as KP-01 in one plate chart does not rename Sample X1 of another plate', async ({ page }) => {
+  const errors = await loadApp(page);
+  await add(page, 'Odo3_KP01_lysis_CLARIOstar_20261117.csv');
+  await modal(page).locator('#chart-names [data-key="Sample X1"] input[type=text]').fill('KP-01');
+  await apply(page);
+  await add(page, 'Odo3_KP01_lysis_CLARIOstar_noheader.csv'); await apply(page);
+  const d = await page.evaluate(() => images.filter(p => p && p.type === 'chart').map(el => _chartDisp(el.chart, 'Sample X1')));
+  expect(d).toEqual(['KP-01', 'Sample X1']);
+  expect(errors).toEqual([]);
+});
+
+// ── charts6-03: a unique column that is no ID stays the groups; an ID is said ───────────
+test('charts6-03: a column of distinct names that is no ID (antibiotics) stays X; an ID column skipped is named on the status line', async ({ page }) => {
+  const errors = await loadApp(page);
+  await page.evaluate(T => addFiles([new File([T], 'mic.csv', { type: 'text/csv' })]), 'antibiotic,class,MIC\nampicillin,beta-lactam,4\ncefotaxime,beta-lactam,0.25\nciprofloxacin,quinolone,0.03\nlevofloxacin,quinolone,0.06\ngentamicin,aminoglycoside,1');
+  await expect(modal(page)).toBeVisible();
+  expect((await chart(page)).x).toBe('antibiotic');
+  await apply(page);
+  await add(page, 'ELISA_IL6_concentrations.csv');
+  await expect(status(page)).toContainText('sample names each row once: read as the replicates’ ID, not a group');
+  expect(errors).toEqual([]);
+});
+
+// ── newcomer6-02 through ⇄ Replace from file, and charts6-02 pasted into the data box ─────
+test('newcomer6-02/charts6-02: ⇄ Replace from file… reads a Windows-1252 file too; a Gen5 plate pasted into the data box is named a plate layout', async ({ page }) => {
+  const errors = await loadApp(page);
+  await add(page, 'ELISA_IL6_concentrations.csv');
+  const [chooser] = await Promise.all([page.waitForEvent('filechooser'), modal(page).getByRole('button', { name: '⇄ Replace from file…' }).click()]);
+  await chooser.setFiles(path.join(FX, 'grosor_epidermico.csv'));
+  await expect(status(page)).toContainText('not UTF-8: read as Windows-1252');
+  expect((await page.evaluate(() => _chartDraft.data.columns))).toContain('Grosor epidérmico (µm)');
+  await modal(page).locator('#chart-data-ta').fill(fs.readFileSync(path.join(FX, 'ELISA_IL6_plate1_Gen5.csv'), 'utf8'));
+  await expect(status(page)).toContainText('⚠ This is a plate layout from BioTek Gen5');
+  await expect(status(page)).not.toContainText('Windows-1252');
+  expect(errors).toEqual([]);
+});
+
+// ── after a reload: the new settings come back ─────────────────────────────────────────
+test('reload: a replaced chart\'s file name, a BMG chart\'s Content grouping, a paired chart and a gene map\'s Label by come back with the session', async ({ page }) => {
+  const errors = await loadApp(page);
+  await add(page, 'Odo3_KP01_lysis_CLARIOstar_20261117.csv'); await apply(page);
+  await add(page, 'PBMC_IFNg_CD8_paired.csv'); await apply(page);
+  await add(page, 'FlowJo_spleen_CD4_Treg_table.csv');
+  const [chooser] = await Promise.all([page.waitForEvent('filechooser'), modal(page).getByRole('button', { name: '⇄ Replace from file…' }).click()]);
+  await chooser.setFiles(path.join(FX, 'FlowJo_spleen_CD4_Treg_table_v2.csv'));
+  await expect(status(page)).toContainText('_v2.csv');
+  await apply(page);
+  await add(page, 'vps_I_cluster_hypothetical.gb');
+  const gm = page.locator('#genemap-modal');
+  await gm.locator('#gm-labelby').selectOption('product');
+  await gm.getByRole('button', { name: 'Apply' }).click();
+  const snap = () => page.evaluate(() => ({
+    charts: images.filter(p => p && p.type === 'chart').map(el => ({ name: el.name, wells: el.chart.mapping.wells || null, content: !!(el.chart.data.instrument && el.chart.data.instrument.content), paired: _chartPaired(el.chart) })),
+    map: (m => ({ labelBy: m.style.labelBy, q: (m.gbQuals || []).length, names: m.features.map(f => f.name) }))(images.find(p => p && p.type === 'genemap').map) }));
+  const before = await snap();
+  expect(before.map.names).toContain('hypothetical protein');
+  await page.evaluate(() => autosaveNow());
+  await page.reload();
+  await page.waitForFunction(() => typeof render === 'function' && typeof _commitImage === 'function');
+  await page.locator('div', { hasText: /Recover unsaved session/ }).last().locator('.btn-primary').click();
+  await page.waitForFunction(() => images.filter(p => p && (p.type === 'chart' || p.type === 'genemap')).length === 4);
+  const after = await snap();
+  expect(after).toEqual(before);
+  expect(after.charts.map(c => c.name)).toContain('FlowJo_spleen_CD4_Treg_table_v2.csv');
+  expect(after.charts[0].wells).toEqual({ by: 'content', blank: null });
+  expect(after.charts[1].paired).toBe(true);
+  expect(after.map.labelBy).toBe('product');
+  expect(errors).toEqual([]);
+});

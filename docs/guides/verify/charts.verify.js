@@ -223,12 +223,21 @@ const TRUTH = {
     await L.shot(T, 'E1-ymax-preview', chart.locator('canvas, svg').first());
     return note || 'note checked by eye in out/charts/shots/E1-ymax-preview.png';
   });
-  await step(T, 'E2 Cancel leaves the chart exactly as it was', async () => {
+  await step(T, 'E2 Esc with a change asks "Apply your changes to chart B?" (Esc again goes back to the dialog); Cancel leaves the chart exactly as it was', async () => {
     const before = await p.evaluate(() => JSON.stringify(images.find(im => im && im.label === 'B').chart));
+    await p.keyboard.press('Escape');
+    const ask = p.locator('#confirm-modal-bg');
+    await ask.waitFor({ state: 'visible' });
+    const q = (await ask.innerText()).split('\n')[0];
+    expect(/Apply your changes to chart B\?/.test(q) && await ask.getByRole('button', { name: 'Discard' }).count() === 1, q);
+    await p.keyboard.press('Escape');
+    await p.waitForTimeout(200);
+    expect(await chart.isVisible() && await chart.locator('#chart-ymax').inputValue() === '0.8', 'Esc on the question did not go back to the dialog with the edit');
     await chart.getByRole('button', { name: 'Cancel' }).click();
     await p.waitForTimeout(300);
     const after = await p.evaluate(() => JSON.stringify(images.find(im => im && im.label === 'B').chart));
     expect(before === after && !/"yMax":0\.8|"ymax":0\.8/.test(after), 'chart changed after Cancel');
+    return `Esc: "${q}"; Cancel: unchanged`;
   });
   await step(T, 'E3 ⚙ › 📊 Edit chart data and style… opens the same dialog; Y max 0.8 → Apply', async () => {
     const row = p.locator('#img-list > *').nth(1);
