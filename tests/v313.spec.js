@@ -73,7 +73,7 @@ test('each deliverable sets the real canvas and states its caveat', async ({ pag
     ['graphicalAbstract', 1328, 531, '300', /Elsevier/],
     ['tocImage', 1063, 591, '300', /do NOT accept graphical abstracts/],
     ['posterA0', 2384, 3370, '150', /print shop/],
-    ['slide169', 1920, 1080, '96', /16:9/],
+    ['slide169', 1920, 1080, '150', /16:9/],   // 150 dpi (was 96: soft slide pictures, freeform6-04)
   ]) {
     const r = await page.evaluate((k) => {
       applyDeliverable(k);

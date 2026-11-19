@@ -18602,13 +18602,13 @@ annCanvas.addEventListener('mousedown', e=>{
     }
     if(activeTool==='axes'){
       pushUndo();
-      annotations.push({type:'axes', xf:x/W, yf:y/H, text:'D V A P', color:gv('ann-color'), width:gi('ann-width'), fontSize:12});
+      annotations.push({type:'axes', xf:x/W, yf:y/H, text:'D V A P', color:_annInk(x,y), width:gi('ann-width'), fontSize:12});
       renderAnnotationList(); scheduleRender(0);
       return;
     }
     if(activeTool==='counter'){
       pushUndo();
-      annotations.push({type:'counter', xf:x/W, yf:y/H, n:_counterNext(), color:gv('ann-color'), width:2});
+      annotations.push({type:'counter', xf:x/W, yf:y/H, n:_counterNext(), color:_annInk(x,y), width:2});
       renderAnnotationList(); scheduleRender(0);   // renderAnnotationList updates the chip
       return;
     }
@@ -19529,11 +19529,20 @@ document.getElementById('ann-float-del').addEventListener('click', ()=>{
 // micrograph and invisible on a freeform canvas's white background: an arrow drawn on a
 // graphical abstract was there only in the sidebar's count. Until the colour is chosen by
 // hand, a freeform annotation takes black or white by what is under it.
+// Only the sidebar's Color is that choice. Selecting a mark copies its colour into the
+// sidebar, and any colour there other than white used to count as picked: after a Rect's
+// Fill or a text's colour was edited (or a dark mark merely clicked), every later arrow came
+// out #111111 on a dark micrograph, and stayed so after ✕ New (freeform6-02). In the grid a
+// mark started on the white margin, outside every panel, takes the dark ink too: a spot
+// matrix's strain names typed there came out white on white (phage6-04).
 var _annColorTouched=false;
 document.getElementById('ann-color').addEventListener('input', ()=>{ _annColorTouched=true; });
 function _annInk(x, y){
   const c=gv('ann-color')||'#ffffff';
-  if(layoutMode!=='freeform'||_annColorTouched||c.toLowerCase()!=='#ffffff') return c;
+  if(_annColorTouched) return c;
+  if(layoutMode!=='freeform'){
+    if(panelBounds.some(p=>x>=p.x&&x<=p.x+p.w&&y>=p.y&&y<=p.y+p.h)) return c;
+  }
   try{
     const fc=document.getElementById('fig-canvas'), k=fc.width/(canvasLogicalW||fc.width);
     const px=Math.max(0,Math.min(fc.width-5,Math.round(x*k)-2)), py=Math.max(0,Math.min(fc.height-5,Math.round(y*k)-2));
@@ -20180,8 +20189,11 @@ const DELIVERABLES={
     note:'Fits 90×50 mm at 300 dpi, white background, minimal text. Most Nature journals do NOT accept graphical abstracts — verify yours does.'},
   posterA0:{label:'Poster panel (A0 portrait)', w:2384, h:3370, dpi:150, widthMm:841,
     note:'A0 is 841×1189 mm. 150 dpi is normal for large-format printing; check with your print shop.'},
-  slide169:{label:'Slide (16:9)', w:1920, h:1080, dpi:96, widthMm:338,
-    note:'Full-bleed 16:9 for PowerPoint or Keynote at 1920×1080.'},
+  // 150 dpi over the 338 mm (13.33 in) slide is 1996 px: every picture at least as sharp as a
+  // 1920 × 1080 projector. At 96 dpi the PowerPoint's pictures were 1277 px across the slide,
+  // upscaled 1.5× on a 1080p projector (freeform6-04).
+  slide169:{label:'Slide (16:9)', w:1920, h:1080, dpi:150, widthMm:338,
+    note:'Full-bleed 16:9 for PowerPoint or Keynote: a 338 mm (13.33 in) slide, its pictures exported at 150 dpi — 1996 px across, at least as sharp as a 1920×1080 projector.'},
 };
 function applyDeliverable(key){
   const d=DELIVERABLES[key]; if(!d) return;
@@ -24074,9 +24086,16 @@ function _layerFreeform(dpi, o){
   const Lw=canvasLogicalW||1, Lh=canvasLogicalH||1, S=_layerScale(dpi, Lw, Lh);
   const sorted=[...freeformElements].sort((a,b)=>a.zIndex-b.zIndex);
   const why=new Map();
-  // A magnified inset copies whatever is under it, across objects: those stay together.
+  // A magnified inset copies the pixels under its boxed region into a corner of its picture:
+  // the objects under the box or the enlargement are painted together with it. Every picture
+  // on the canvas used to be flattened with one inset, and named as the reason (freeform6-03).
   const insets=annotations.filter(a=>a&&a.type==='inset'&&!a.hidden);
-  if(insets.length) sorted.forEach(el=>{ if(el.type==='image'||el.type==='aiicon') why.set(el, 'a magnified inset copies its pixels'); });
+  const _isVec=el=>el.type!=='image'&&!!_svgFreeformVector(el);
+  if(insets.length){
+    const R=[]; insets.forEach(a=>{ const G=_insetGeom(a, Lw, Lh); if(G){ R.push(G.src, {x:G.x, y:G.y, w:G.w, h:G.h}); if(G.pb.el) R.push(G.pb); } });
+    sorted.forEach(el=>{ if(el.type==='connector'||_isVec(el)) return;
+      if(R.some(r=>_rectsHit(r, {x:el.x, y:el.y, w:el.w, h:el.h}))) why.set(el, 'a magnified inset copies its pixels'); });
+  }
   const out=[]; let run=[];
   const flush=()=>{
     if(!run.length) return;
@@ -24088,24 +24107,29 @@ function _layerFreeform(dpi, o){
   };
   // Annotations sent behind objects (a.z) go in at their place in the stack, as
   // {kind:'anns'} items, so the layered SVG and the PowerPoint stack them as the figure does.
-  // (With a magnified inset everything is one picture; they stay with the top marks then.)
-  const belowAll=insets.length?[]:annotations.filter(a=>a&&a.z!=null&&!a.hidden&&a.type!=='inset').sort((p,q)=>p.z-q.z);
+  const belowAll=annotations.filter(a=>a&&a.z!=null&&!a.hidden&&a.type!=='inset').sort((p,q)=>p.z-q.z);
   let bi=0;
   const _below=z=>{ const list=[]; while(bi<belowAll.length&&belowAll[bi].z<z) list.push(belowAll[bi++]);
     if(list.length){ flush(); out.push({kind:'anns', list}); } };
   const savedAnns=annotations;
   try{
-    if(insets.length){
-      // One picture of every object with the insets painted from it, as the PNG has
-      // them; charts, gene maps and connectors stay vector above it, as in the flat SVG.
-      const c=document.createElement('canvas');
-      annotations=insets;
-      render(c, S, {noBg:true, skipCharts:true});
-      const ib=_inkBounds(c), isVec=el=>el.type!=='image'&&!!_svgFreeformVector(el);
-      if(ib) out.push({kind:'slice', els:sorted.filter(el=>!isVec(el)), canvas:_cropCanvas(c, ib), r:ib});
-      sorted.filter(isVec).forEach(el=>out.push({kind:'vector', el, svg:_svgFreeformVector(el)}));
-    } else sorted.forEach(el=>{
+    let insetDone=false;
+    sorted.forEach(el=>{
       _below(el.zIndex);                       // annotations sent behind this object come first
+      if(why.has(el)){
+        // The objects an inset copies from, painted once, together, with the insets on them,
+        // at the place of the lowest of them.
+        if(insetDone) return;
+        insetDone=true; flush();
+        const fl=sorted.filter(e=>why.has(e)), c=document.createElement('canvas');
+        render(c, S, {ffOnly:new Set(fl), noBg:true, skipCharts:true});
+        const cx=c.getContext('2d'); cx.setTransform(S,0,0,S,0,0);
+        annotations=insets;
+        try{ _annExport=true; drawAnnotations(cx, Lw, Lh); } finally { _annExport=false; annotations=savedAnns; }
+        const ib=_inkBounds(c);
+        if(ib) out.push({kind:'slice', els:fl, canvas:_cropCanvas(c, ib), r:ib});
+        return;
+      }
       const isImg=(el.type==='image'||el.type==='aiicon');
       const vec=_svgFreeformVector(el);
       if(isImg && !why.has(el)){
@@ -26116,6 +26140,10 @@ function _applyFigControls(s){
     if(id==='hidden-gap') v=_hiddenGapFrom(v, s&&s.images);
     if(v===undefined||v===null) v=_ctlDefault(id);
     if(id==='label-font'||id==='axis-font') _ensureFontOption(v);
+    // A DPI or printed width a deliverable added to its menu (the slide's, the poster's) is not
+    // in the markup: set back on a reload or an undo, the menu showed blank (freeform6-04).
+    if((id==='export-dpi'||id==='export-width-mm')&&v!==''&&v!=null){ const sel=document.getElementById(id);
+      if(sel&&![...sel.options].some(o=>o.value===String(v))){ const op=document.createElement('option'); op.value=String(v); op.textContent=id==='export-dpi'?`${v}`:`${v} mm`; sel.appendChild(op); } }
     if(k==='c') sc(id,!!v); else sv(id,v);
   });
   const pf=document.getElementById('pf-lzw'); if(pf) pf.checked=gc('export-tiff-lzw');
@@ -26379,6 +26407,7 @@ function _resetFigureState(opts){
   if(!opts.keepImages){ _lastExportFmt=null; _ckExports=[]; }
   _nameBeforeJournal=null;            // the name a journal replaced belongs to the figure that had it
   _applyFigControls(null);
+  _annColorTouched=false; sv('ann-color','#ffffff');   // the next figure's marks take their ink by what is under them again (freeform6-02)
   if(!opts.keepImages) images=[];
   annotations=[]; measurements=[]; freeformElements=[]; figGroups=[];
   _pinPrev={grid:null, ff:null};      // a loaded mark was made on the loaded layout, not this one
@@ -28569,7 +28598,12 @@ function updateFreeformElemList(){
       <button class="icon-btn" title="Delete" style="font-size:10px">×</button>`;
     row.addEventListener('click',ev=>{
       if(ev.target.tagName==='BUTTON') return;
-      selectedElems.clear(); selectedElems.add(i);
+      // A plain click picks this object alone, as on the canvas: a selected mark stayed
+      // selected with it, the fields showed the union of both, and a typed Y moved both
+      // (freeform6-07). Shift/⌘/Ctrl-click adds it to the selection or takes it out.
+      if(ev.shiftKey||ev.metaKey||ev.ctrlKey){ if(selectedElems.has(i)) selectedElems.delete(i); else selectedElems.add(i); }
+      else { selectedElems.clear(); selectedElems.add(i); if(typeof ffAnnSel!=='undefined') ffAnnSel.clear();
+        if(selectedAnnotation>=0){ selectedAnnotation=-1; hideAnnFloat(); drawAnnOverlay(); } }
       drawFreeformOverlay(); updateFreeformElemList();
     });
     // One undo step, as the Delete key is: without one, Ctrl+Z went back past the removal

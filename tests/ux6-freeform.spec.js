@@ -35,7 +35,7 @@ const barOn = page => page.evaluate(() => { const el = freeformElements[0]; el.u
 async function drawInset(page) {
   await page.evaluate(() => setTool('inset'));
   await gesture(page, 'drag', [[200, 140], [260, 180], [320, 220]]);
-  await page.evaluate(() => { setTool('select'); render(); });
+  await page.evaluate(() => { setTool('none'); render(); });
 }
 
 // ── freeform6-01 (hard) ────────────────────────────────────────────────────────────
@@ -120,5 +120,134 @@ test('freeform6-01 (grid): a grid panel\'s bar covered by an inset placed by han
   expect(r.auto.row).toBe('✓');
   expect(r.forced.icon).toBe('✗');
   expect(r.forced.text).toMatch(/covered by the magnified inset/);
+  expect(errors).toEqual([]);
+});
+
+// ── freeform6-02 and phage6-04 (the colour half) ───────────────────────────────────
+test('freeform6-02: editing or selecting a mark does not set the colour of the next one; ✕ New starts from auto again', async ({ page }) => {
+  const errors = await loadApp(page);
+  await page.evaluate(HELPERS);
+  await seedFreeform(page, [{ type: 'image', x: 20, y: 20, w: 300, h: 300, label: 'A', fill: '#101010' }]);
+  const newArrowOnDark = async () => {
+    await page.evaluate(() => setTool('arrow'));
+    await gesture(page, 'drag', [[60, 60], [90, 90], [120, 120]]);
+    return page.evaluate(() => annotations[annotations.length - 1].color);
+  };
+  // A Rect on the white canvas, then its Fill and its colour changed in its own toolbar.
+  await page.evaluate(() => setTool('rect'));
+  await gesture(page, 'drag', [[500, 600], [600, 650], [700, 700]]);
+  await page.evaluate(() => setTool('none'));
+  await gesture(page, 'click', [[500, 650]]);
+  const sel = await page.evaluate(() => selectedAnnotation);
+  expect(sel).toBeGreaterThanOrEqual(0);
+  await page.evaluate(() => {
+    const f = document.getElementById('ann-float-fill-color'); f.value = '#e3eef7'; f.dispatchEvent(new Event('input', { bubbles: true }));
+    const c = document.getElementById('ann-float-color'); c.value = '#cc0000'; c.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(await page.evaluate(() => annotations[0].color)).toBe('#cc0000');
+  expect(await newArrowOnDark()).toBe('#ffffff');           // was #cc0000 (and #111111 after a Fill edit)
+  // The sidebar's Color is the choice, and ✕ New forgets it.
+  await page.evaluate(() => { const c = document.getElementById('ann-color'); c.value = '#00aa00'; c.dispatchEvent(new Event('input', { bubbles: true })); });
+  expect(await newArrowOnDark()).toBe('#00aa00');
+  await page.evaluate(() => { confirmNewFigure(); document.getElementById('cm-ok').click(); });
+  await seedFreeform(page, [{ type: 'image', x: 20, y: 20, w: 300, h: 300, label: 'A', fill: '#101010' }]);
+  expect(await newArrowOnDark()).toBe('#ffffff');
+  expect(errors).toEqual([]);
+});
+
+test('phage6-04: text typed on a grid figure\'s white margin starts dark, on a panel white', async ({ page }) => {
+  const errors = await loadApp(page);
+  await seedPanels(page, 2);
+  await page.evaluate(() => { sv('m-left', '120'); render(); });
+  const pts = await page.evaluate(() => {
+    const W = canvasLogicalW, H = canvasLogicalH, inPb = (x, y) => panelBounds.some(p => x >= p.x && x <= p.x + p.w && y >= p.y && y <= p.y + p.h);
+    const pb = panelBounds[0]; let out = null;
+    for (let x = 4; x < W && !out; x += 4) for (let y = 4; y < H && !out; y += 4) if (!inPb(x, y)) { const d = document.getElementById('fig-canvas').getContext('2d').getImageData(Math.round(x * document.getElementById('fig-canvas').width / W), Math.round(y * document.getElementById('fig-canvas').height / H), 1, 1).data; if (d[0] > 240 && d[1] > 240) out = [x, y]; }
+    return { margin: out, panel: [pb.x + pb.w / 2, pb.y + pb.h / 2] };
+  });
+  expect(pts.margin).not.toBeNull();
+  const type = async (pt, txt) => {
+    await page.evaluate(() => setTool('text'));
+    await gesture(page, 'click', [pt]);
+    await page.fill('#ann-text-input', txt);
+    await page.press('#ann-text-input', 'Enter');
+    return page.evaluate(() => annotations[annotations.length - 1].color);
+  };
+  expect(await type(pts.margin, 'KP-01')).toBe('#111111');   // was #ffffff on the white margin
+  expect(await type(pts.panel, 'spot')).toBe('#ffffff');
+  expect(errors).toEqual([]);
+});
+
+// ── freeform6-03 ───────────────────────────────────────────────────────────────────
+test('freeform6-03: one magnified inset flattens only the picture it is on in the layered SVG and the PowerPoint', async ({ page }) => {
+  const errors = await loadApp(page);
+  await seedFreeform(page, [
+    { type: 'image', x: 20, y: 20, w: 300, h: 240, label: 'A', fill: '#203040' },
+    { type: 'image', x: 340, y: 20, w: 300, h: 240, label: 'B', fill: '#402030' },
+    { type: 'image', x: 660, y: 20, w: 300, h: 240, label: 'C', fill: '#304020' }]);
+  await page.evaluate(() => setTool('inset'));
+  await gesture(page, 'drag', [[60, 60], [90, 80], [120, 100]]);
+  await page.evaluate(() => { setTool('none'); render(); });
+  const r = await page.evaluate(async () => {
+    sv('export-svg-mode', 'layered');
+    const svg = new TextDecoder().decode((await _captureDownload(() => exportSVG('f', 150, document.getElementById('fig-canvas')))).data);
+    const svgToast = `${_lastLayerReport.panels} — flattened: ${_lastLayerReport.fallback}`;
+    const rd = window.dl; window.dl = () => {};
+    try { await exportPPTX(); } finally { window.dl = rd; }
+    const pptToast = document.getElementById('toast').textContent;
+    const L = _layerFreeform(150);
+    return { svgToast, pptToast, images: L.items.filter(i => i.kind === 'image').map(i => i.el.label),
+      flat: L.fallback.map(f => f.el.label), layers: (svg.match(/inkscape:label="[^"]*"/g) || []) };
+  });
+  expect(r.flat).toEqual(['A']);                         // was A, B and C
+  expect(r.images).toEqual(['B', 'C']);
+  expect(r.svgToast).toMatch(/^2 — flattened: A \(a magnified inset copies its pixels\)$/);
+  expect(r.svgToast).not.toMatch(/\bB\b|\bC\b/);
+  expect(r.pptToast).toMatch(/1 panel flattened together/);
+  expect(errors).toEqual([]);
+});
+
+// ── freeform6-04 ───────────────────────────────────────────────────────────────────
+test('freeform6-04: the 16:9 slide exports its pictures at least 1920 px across, and a reloaded DPI is shown in its menu', async ({ page }) => {
+  const errors = await loadApp(page);
+  await seedFreeform(page, [{ type: 'image', x: 20, y: 20, w: 900, h: 500, label: 'A', iw: 3000, ih: 1600 }]);
+  const r = await page.evaluate(() => {
+    applyDeliverable('slide169'); document.getElementById('info-modal-bg')?.remove(); render();
+    const pf = _physFacts(), c = renderExportCanvas(getExportDPI());
+    const shown = s => { const e = document.getElementById(s); return e.selectedIndex >= 0 ? e.options[e.selectedIndex].textContent : ''; };
+    const out = { dpi: gv('export-dpi'), px: pf.px, exportW: c.width, menu: shown('export-dpi') };
+    // a session saved with the old 96-dpi slide preset: its DPI is in the menu, not blank
+    _applyFigControls({ exportDpi: '96', exportWidthMm: '338' });
+    out.reload = { dpi: getExportDPI(), menu: shown('export-dpi'), mm: shown('export-width-mm') };
+    return out;
+  });
+  expect(r.exportW).toBeGreaterThanOrEqual(1920);          // was 1277 px for the 1920-px slide
+  expect(r.menu).toMatch(/150/);
+  expect(r.reload.dpi).toBe(96);
+  expect(r.reload.menu).toMatch(/96/);                     // was blank
+  expect(r.reload.mm).toMatch(/338/);
+  expect(errors).toEqual([]);
+});
+
+// ── freeform6-07 ───────────────────────────────────────────────────────────────────
+test('freeform6-07: a plain click in the Elements list selects that object alone; Shift-click adds', async ({ page }) => {
+  const errors = await loadApp(page);
+  await seedFreeform(page, [{ type: 'image', x: 600, y: 300, w: 200, h: 150, label: 'A', fill: '#336699' }]);
+  await page.evaluate(() => setTool('rect'));
+  await gesture(page, 'drag', [[40, 40], [200, 200], [400, 400]]);
+  await page.evaluate(() => setTool('none'));
+  await gesture(page, 'click', [[40, 200]]);                 // the box's left edge: the box is selected
+  expect(await page.evaluate(() => _ffSelItems().length)).toBe(1);
+  await page.locator('#fm-elem-list .tpl-saved').first().click();
+  const r = await page.evaluate(() => ({ n: _ffSelItems().length, w: +gv('geo-w'), box: { ...annotations[0] } }));
+  expect(r.n).toBe(1);                                      // was 2: the box and the picture
+  expect(r.w).toBe(200);                                    // was the union's width
+  await page.evaluate(() => _geoApply('y', '320'));
+  const after = await page.evaluate(() => ({ y: freeformElements[0].y, yf: annotations[0].yf }));
+  expect(after.y).toBe(320);
+  expect(after.yf).toBe(r.box.yf);                          // the box did not move with it
+  await gesture(page, 'click', [[40, 200]]);
+  await page.locator('#fm-elem-list .tpl-saved').first().click({ modifiers: ['Shift'] });
+  expect(await page.evaluate(() => _ffSelItems().length)).toBe(2);
   expect(errors).toEqual([]);
 });
