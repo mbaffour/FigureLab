@@ -347,15 +347,18 @@ test('fluor4-01: a typed tag over a letter is caught by the compliance check and
   const row = await page.evaluate(() => __row('Text over text'));
   expect(row.icon).toBe('⚠');
   expect(row.text).toMatch(/letter D/);
-  expect(row.fixes).toContain('Move tags to the other edge');
+  expect(row.fixes).toContain('Move tags to a clear corner');
   const title = await page.evaluate(() => __report().title);
   expect(title).not.toMatch(/(\d+)\/\1 passed/);                  // the headline no longer reads all-passed
   await page.evaluate(() => doExportPreflight('png'));
   await expect(page.locator('#preflight-body')).toContainText('Text over text');
   await page.evaluate(() => closePreflight());
-  await page.evaluate(() => { checkCompliance(); const b = [...document.querySelectorAll('#info-modal-bg .compliance-row button')].find(b => b.textContent.trim() === 'Move tags to the other edge'); b.click(); __close(); });
+  await page.evaluate(() => { checkCompliance(); const b = [...document.querySelectorAll('#info-modal-bg .compliance-row button')].find(b => b.textContent.trim() === 'Move tags to a clear corner'); b.click(); __close(); });
   const pos = await page.evaluate(() => gv('tag-pos'));
-  expect(pos).toBe('br');
+  // ux6 (fluor6-11): the corner with the fewest overlaps, not always the other edge — here the
+  // top left, where the tags step aside from the letters; at the bottom right two tags still met.
+  expect(pos).not.toBe('tr');
+  expect(await page.evaluate(() => _ckTextOver().pairs.length)).toBe(0);
   const left = await page.evaluate((fn) => { render(); return new Function('return (' + fn + ')()')(); }, overlapsLetter.toString());
   expect(left).toEqual([]);
   expect(errors).toEqual([]);

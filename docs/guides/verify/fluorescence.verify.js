@@ -785,7 +785,7 @@ const { step, expect, btn } = L;
     const vis = await m.locator('#inset-place-row').isVisible();
     const sel = await m.locator('#inset-place').inputValue();
     const optTxt = (await m.locator('#inset-place option:checked').innerText()).trim();
-    expect(vis && sel === 'free' && optTxt === 'in the first free cell (no panel moves)', 'Put it: ' + JSON.stringify({ vis, sel, optTxt }));
+    expect(vis && sel === 'free' && /^in the first free cell: (after \S+, )?row \d+(, beside it)? \(no panel moves\)$/.test(optTxt), 'Put it: ' + JSON.stringify({ vis, sel, optTxt }));
     for (const [k, v] of [['x', 300], ['y', 80], ['w', 128], ['h', 128]]) {
       await m.locator('#crop-px-' + k).fill(String(v)); await m.locator('#crop-px-' + k).press('Tab');
     }

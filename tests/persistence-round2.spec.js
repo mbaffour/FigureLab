@@ -122,7 +122,10 @@ test('a saved session keeps linked insets, background keying, acquisition times 
   expect(B.vals).toEqual(A.vals);
   expect(B.cap).toBe(A.cap);
   expect(B.cap).toMatch(/Magnified view/);
-  expect(B.S).toBe(A.S);                          // the whole file, byte for byte
+  // the whole file, byte for byte — but the figure's log, which carries on after reopening
+  // (ux6, phage6-16: generateCaption above is a new step in it), is compared as a prefix
+  const noLog = t => { const o = JSON.parse(t); const l = o.reproLog || []; delete o.reproLog; return { o: JSON.stringify(o), l }; };
+  { const a = noLog(A.S), b = noLog(B.S); expect(b.o).toBe(a.o); expect(b.l.slice(0, a.l.length)).toEqual(a.l); }
   expect(B.px).toBe(A.px);                        // and the figure, pixel for pixel
   expect(B.modal).toBe(false);                    // nothing to re-drop
   expect(await geom(p)).toEqual(before);

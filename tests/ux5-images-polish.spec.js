@@ -197,6 +197,6 @@ test('fluor5-03: a tag that cannot step aside from a wide outline is reported un
   });
   expect(r.row && r.row.icon).toBe('⚠');
   expect(r.row.text).toMatch(/the outline of inset [A-Z]/);
-  expect(r.row.fixes).toContain('Move tags to the other edge');
+  expect(r.row.fixes).toContain('Move tags to a clear corner');
   expect(errors).toEqual([]);
 });
