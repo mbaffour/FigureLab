@@ -9792,7 +9792,7 @@ function _gelTargetName(a){ const lc=images[_gelLoadingIdx(a)], L=_gelLoadingLab
   if(/^[A-Za-z0-9]{1,3}$/.test(L)) return t?`${t} (panel ${L})`:`panel ${L}`;
   return t||L; }
 // "the loading control in panel B" / "total protein in panel B, whole-lane signal"
-function _gelLoadingWhat(a){ return _gelLoadMode(a)==='total'?`total protein in panel ${_gelLoadingLabel(a)}, whole-lane signal`:_gelLoadTarget(a)?`another target, ${_gelTargetName(a)}`:`the loading control in panel ${_gelLoadingLabel(a)}`; }
+function _gelLoadingWhat(a){ return _gelLoadMode(a)==='total'?`total protein in ${_gelLcPhrase(a)}, whole-lane signal`:_gelLoadTarget(a)?`another target, ${_gelTargetName(a)}`:`the loading control in ${_gelLcPhrase(a)}`; }
 function _gelLoadSatLanes(a){ return a&&a.loading?a.loading.lanes.map((l,i)=>l.saturated?i+1:0).filter(Boolean):[]; }
 // The total-protein background in words. A pairing saved before the lane-by-lane
 // background (no a.loading.gaps) was measured the old way, and is described as such.
@@ -9825,18 +9825,24 @@ function _gelLoadingStale(a,im){
   const li=_gelLoadingIdx(a), lc=images[li], LCP=a.loading.target?'the other target\'s panel':'the loading-control panel';
   if(!lc) return `${LCP} ${a.loading.label} is no longer in the figure`;
   if(im&&lc===im) return (a.loading.target?'the other target':'the loading control')+' is now this panel itself';
-  if(_gelCropKey(lc)!==a.loading.cropKey) return `${LCP} ${formatLabel(lc.label)||li+1} was re-cropped after it was measured`;
+  // By its letter, else as the reader sees it ("the other target, the IP FLAG: HA strip,"):
+  // "panel 4" was its place in the list, shown nowhere (blot6-11).
+  const who=_panelWho(lc), N=/^[A-Za-z0-9]{1,3}$/.test(who)?`${LCP} ${who}`:`${a.loading.target?'the other target':'the loading control'}, ${who},`;
+  if(_gelCropKey(lc)!==a.loading.cropKey) return `${N} was re-cropped after it was measured`;
   const fp=_gelFingerprint(lc);
-  if(fp!=null&&a.loading.fp!=null&&fp!==a.loading.fp) return `${LCP} ${formatLabel(lc.label)||li+1} has a different image now`;
+  if(fp!=null&&a.loading.fp!=null&&fp!==a.loading.fp) return `${N} has a different image now`;
   // Paired from the panel's own analysis: that analysis must still be the one used. Paired
   // from a detection of its own: any analysis the panel has since been given must agree
   // with it, in whichever order the two were made.
   const own=a.loading.from==='its own analysis', now=lc.gelAnalysis&&_gelFresh(lc)?_gelLoadStamp(lc.gelAnalysis,a.loading.mode):null;
-  if(a.loading.stamp&&(own?!(lc.gelAnalysis&&_gelLoadStamp(lc.gelAnalysis,a.loading.mode)===a.loading.stamp):(now!=null&&now!==a.loading.stamp))) return `${LCP} ${formatLabel(lc.label)||li+1} was re-analysed or edited after it was used`;
+  if(a.loading.stamp&&(own?!(lc.gelAnalysis&&_gelLoadStamp(lc.gelAnalysis,a.loading.mode)===a.loading.stamp):(now!=null&&now!==a.loading.stamp))) return `${N} was re-analysed or edited after it was used`;
   return null;
 }
 // An unlettered loading-control strip by what it shows (its tag or caption note) or its
 // file — "panel 3" was its position in the list, which the figure never shows.
+// "panel B", or an unlettered strip as the reader sees it ("the Input: GAPDH strip") — not
+// "panel the Input: GAPDH strip" (blot5-11, blot6-11).
+function _gelLcPhrase(a){ const L=_gelLoadingLabel(a); return /^[A-Za-z0-9]{1,3}$/.test(L)?`panel ${L}`:L; }
 function _gelLoadingLabel(a){ const lc=images[_gelLoadingIdx(a)]; if(!lc) return a.loading.label;
   const L=_rtText(formatLabel(lc.label)); if(L) return L;
   const t=_rtText(String(lc.tag||lc.captionNote||'').trim());
@@ -10399,8 +10405,8 @@ function gelCSV(idx){
     ...(a.editsLost?[`# WARNING — hand edits not carried over to the ${a.editsLost.on==='image'?'new image':'new crop'}: ${a.editsLost.what.join('; ')}`]:[]),
     `# Reference lane: ${a.refLane!=null?a.refLane+1:'none'}`,
     `# Loading control: ${!a.loading?'none':lcStale?`STALE — ${lcStale}`:_gelLoadMode(a)==='total'
-      ?`total protein in panel ${lcLab}, whole-lane signal, lanes paired by order (${a.loading.from}; ${a.loading.sourceLabel}; ${a.loading.lanes.length} lanes each); lane value = Σ (signal − background) over every row and column of the lane, the background being ${_gelTpBgText(a)}${_gelTpNotes(a).length?'; '+_gelTpNotes(a).join('; '):''}${_gelLoadSatLanes(a).length?`; lane${_gelLoadSatLanes(a).length>1?'s':''} ${_listAnd(_gelLoadSatLanes(a).map(String))} of the total-protein image have clipped samples (or samples outside the image) — no normalised values are given for ${_gelLoadSatLanes(a).length>1?'them':'it'} (loading_lane_flag)`:''}`
-      :`${_gelLoadTarget(a)?`none — normalised to another target (phospho/total), ${_gelTargetName(a)}: `:''}panel ${lcLab}, lanes paired by order (${a.loading.from}; ${a.loading.sourceLabel}; ${a.loading.lanes.length} lanes each); lane value = ${_gelLoadPick(a).kind==='sum'?'summed band volume':_gelDenomText(a,false)}${_gelLoadMulti(a)?` — WARNING: ${_gelLoadMultiText(a)}`:''}${_gelLoadMissing(a).length?`; ${_gelLoadMissText(a)} — no normalised value there (loading_lane_flag NO_BAND)`:''}${_gelLoadSatLanes(a).length?`; lane${_gelLoadSatLanes(a).length>1?'s':''} ${_listAnd(_gelLoadSatLanes(a).map(String))} of the loading control have a saturated, cut or overlapping band — no normalised values are given for ${_gelLoadSatLanes(a).length>1?'them':'it'} (loading_lane_flag)`:''}`}`,
+      ?`total protein in ${_gelLcPhrase(a)}, whole-lane signal, lanes paired by order (${a.loading.from}; ${a.loading.sourceLabel}; ${a.loading.lanes.length} lanes each); lane value = Σ (signal − background) over every row and column of the lane, the background being ${_gelTpBgText(a)}${_gelTpNotes(a).length?'; '+_gelTpNotes(a).join('; '):''}${_gelLoadSatLanes(a).length?`; lane${_gelLoadSatLanes(a).length>1?'s':''} ${_listAnd(_gelLoadSatLanes(a).map(String))} of the total-protein image have clipped samples (or samples outside the image) — no normalised values are given for ${_gelLoadSatLanes(a).length>1?'them':'it'} (loading_lane_flag)`:''}`
+      :`${_gelLoadTarget(a)?`none — normalised to another target (phospho/total), ${_gelTargetName(a)}: `:''}${_gelLcPhrase(a)}, lanes paired by order (${a.loading.from}; ${a.loading.sourceLabel}; ${a.loading.lanes.length} lanes each); lane value = ${_gelLoadPick(a).kind==='sum'?'summed band volume':_gelDenomText(a,false)}${_gelLoadMulti(a)?` — WARNING: ${_gelLoadMultiText(a)}`:''}${_gelLoadMissing(a).length?`; ${_gelLoadMissText(a)} — no normalised value there (loading_lane_flag NO_BAND)`:''}${_gelLoadSatLanes(a).length?`; lane${_gelLoadSatLanes(a).length>1?'s':''} ${_listAnd(_gelLoadSatLanes(a).map(String))} of the loading control have a saturated, cut or overlapping band — no normalised values are given for ${_gelLoadSatLanes(a).length>1?'them':'it'} (loading_lane_flag)`:''}`}`,
     `# MW fit: ${fit?`log10(kDa) = ${fit.intercept.toFixed(5)} + ${fit.slope.toFixed(5)}·Rf over ${fit.n} markers in lane ${a.ladder.lane+1}, R² = ${fit.r2.toFixed(4)}; estimates outside the ladder's Rf range are marked extrapolated`:(a.ladder&&a.ladder.error)?`REFUSED — ${a.ladder.error}; no molecular weights are given`:'none'}`,
     `# Edited by hand: ${a.edits||0} edit(s)`,
   ];
@@ -10481,7 +10487,7 @@ function gelPlaceMWLabels(idx){
     annotations.push({type:'text', xf:x/M.W, yf:(M.fy(bands[i].yc)-fs/2)/M.H, text:t, fontSize:fs, color:'#000000', halo:false, blotPanel:im.id, mw:true, onLadder:true}); }
   if(typeof renderAnnotationList==='function') renderAnnotationList();
   scheduleRender(0);
-  toast(`${_replaced?'Replaced':'Placed'} ${n} MW labels on the ladder bands of panel ${_rtText(formatLabel(im.label))} — they move with the panel`,'ok');
+  toast(`${_replaced?'Replaced':'Placed'} ${n} MW labels on the ladder bands of ${_chartPanelWho(im)} — they move with the panel`,'ok');
   return true;
 }
 // Where each ladder size's band is on the figure now — [{kda, y}] in canvas px — for a
@@ -10522,9 +10528,9 @@ function _gelMovedMWLabels(im, prev, a){
   // Copies, never edits in place: the undo step just taken holds the old objects.
   annotations=annotations.map(x=>upd.has(x)?upd.get(x):x);
   if(typeof renderAnnotationList==='function') renderAnnotationList();
-  const L=_rtText(formatLabel(im.label))||'?';
-  if(left.length) return `MW label${left.length>1?'s':''} ${_listAnd(left)} of panel ${L} not moved: ${T?'no ladder band of that size':'the new ladder does not pair one size per band'} — ${left.length>1?'they stay':'it stays'} at the old scan’s height${left.length>1?'s':''} and ${left.length>1?'are':'is'} marked stale; ↕ Place MW labels again once the ladder is set`;
-  return moved?`${moved} MW label${moved>1?'s':''} of panel ${L} moved onto the new ladder’s bands`:'';
+  const L=_chartPanelWho(im);
+  if(left.length) return `MW label${left.length>1?'s':''} ${_listAnd(left)} of ${L} not moved: ${T?'no ladder band of that size':'the new ladder does not pair one size per band'} — ${left.length>1?'they stay':'it stays'} at the old scan’s height${left.length>1?'s':''} and ${left.length>1?'are':'is'} marked stale; ↕ Place MW labels again once the ladder is set`;
+  return moved?`${moved} MW label${moved>1?'s':''} of ${L} moved onto the new ladder’s bands`:'';
 }
 // MW labels of a panel that no longer sit on their ladder bands — placed on an analysis
 // that is out of date, left stale by a re-analysis, or more than a third of their height
@@ -10593,9 +10599,9 @@ function _gelMethodsSentences(P){
     const norm=[];
     // A loading control that changed or vanished after it was measured is not claimed.
     if(a.loading&&!_gelLoadingStale(a,im)) norm.push(_gelLoadMode(a)==='total'
-      ?`normalised to total protein in panel ${_gelLoadingLabel(a)}, whole-lane signal (each lane's signal summed over its full length above the membrane background ${_gelTpLocal(a)?'measured on either side of that lane and interpolated across it, row by row':'measured between the lanes'}${_gelTpUneven(a)?'; the stain\'s background was uneven and was corrected lane by lane':''}${_gelTpLocal(a)&&a.loading.oneSided&&a.loading.oneSided.length?`; lane${a.loading.oneSided.length>1?'s':''} ${_listAnd(a.loading.oneSided.map(String))}, with membrane on one side only, extrapolated along the trend of the other gaps`:''}), lanes paired by order${_gelLoadSatLanes(a).length?` (lane${_gelLoadSatLanes(a).length>1?'s':''} ${_listAnd(_gelLoadSatLanes(a).map(String))} not normalised: clipped in the total-protein image)`:''}`
+      ?`normalised to total protein in ${_gelLcPhrase(a)}, whole-lane signal (each lane's signal summed over its full length above the membrane background ${_gelTpLocal(a)?'measured on either side of that lane and interpolated across it, row by row':'measured between the lanes'}${_gelTpUneven(a)?'; the stain\'s background was uneven and was corrected lane by lane':''}${_gelTpLocal(a)&&a.loading.oneSided&&a.loading.oneSided.length?`; lane${a.loading.oneSided.length>1?'s':''} ${_listAnd(a.loading.oneSided.map(String))}, with membrane on one side only, extrapolated along the trend of the other gaps`:''}), lanes paired by order${_gelLoadSatLanes(a).length?` (lane${_gelLoadSatLanes(a).length>1?'s':''} ${_listAnd(_gelLoadSatLanes(a).map(String))} not normalised: clipped in the total-protein image)`:''}`
       :_gelLoadTarget(a)?`normalised to a second target, ${_gelTargetName(a)}, probed on its own blot (each band divided by ${_gelDenomText(a,true)}: a phospho/total ratio), lanes paired by order${_gelLoadMissing(a).length?` (lane${_gelLoadMissing(a).length>1?'s':''} ${_gelLaneList(_gelLoadMissing(a))} not normalised: no band there)`:''}`
-      :`normalised to the loading control in panel ${_gelLoadingLabel(a)}${_gelLoadPick(a).kind==='sum'?'':` (each band divided by ${_gelDenomText(a,true)})`}, lanes paired by order${_gelLoadMissing(a).length?` (lane${_gelLoadMissing(a).length>1?'s':''} ${_gelLaneList(_gelLoadMissing(a))} not normalised: no band there)`:''}`);
+      :`normalised to the loading control in ${_gelLcPhrase(a)}${_gelLoadPick(a).kind==='sum'?'':` (each band divided by ${_gelDenomText(a,true)})`}, lanes paired by order${_gelLoadMissing(a).length?` (lane${_gelLoadMissing(a).length>1?'s':''} ${_gelLaneList(_gelLoadMissing(a))} not normalised: no band there)`:''}`);
     if(a.refLane!=null) norm.push(`expressed relative to lane ${a.refLane+1}`);
     s+=(norm.length?'; volumes were '+_listAnd(norm):'')+'.';
     (a.doubletSites||[]).forEach(st=>{ const w=_gelDoubletWhere(a,st), ls=xs=>_gelLaneList(xs.map(i=>i+1));
@@ -10678,7 +10684,7 @@ function _gelComplianceRow(shown){
     if(lcWhy){ warn=true; notes.push(`${nm}: ${esc(lcWhy)} — set the ${_gelLoadTarget(a)?'other target':'loading control'} again`); }
     else if(a.loading){
       const bad=_gelLoadSatLanes(a);
-      notes.push(`${nm}: normalised to ${esc(_gelLoadMode(a)==='total'?`total protein in panel ${_gelLoadingLabel(a)}, whole-lane signal`:_gelLoadTarget(a)?`another target, ${_gelTargetName(a)} (phospho/total)`:`loading band(s) in panel ${_gelLoadingLabel(a)}`)}`);
+      notes.push(`${nm}: normalised to ${esc(_gelLoadMode(a)==='total'?`total protein in ${_gelLcPhrase(a)}, whole-lane signal`:_gelLoadTarget(a)?`another target, ${_gelTargetName(a)} (phospho/total)`:`loading band(s) in ${_gelLcPhrase(a)}`)}`);
       _gelTpNotes(a).forEach(s=>notes.push(`${nm}: ${esc(s)}`));
       if(_gelTpLocal(a)&&((a.loading.oneSided||[]).length||(a.loading.stainedGaps||[]).length)) warn=true;
       if(bad.length){ warn=true; notes.push(`${nm}: lane${bad.length>1?'s':''} ${bad.join(', ')} of the ${_gelLoadMode(a)==='total'?'total-protein image':'loading control'} ${bad.length>1?'are':'is'} saturated or cut — not normalised`); }
@@ -11023,9 +11029,9 @@ function _gelRenderModal(){
     ${!a.loading&&a.loadingDropped?`<div style="color:var(--warn);margin-top:3px">⚠ ${a.loadingDropped.target?'Normalisation to another target':'Loading control'} dropped at the re-analysis: ${esc(a.loadingDropped.why)}. No normalised values are shown — set the lane count to match, or pick the ${a.loadingDropped.target?'other target':'loading control'} again.</div>`:''}
     ${a.loading?(lcWhy?`<div style="color:var(--warn);margin-top:3px">⚠ Normalisation is stale: ${esc(lcWhy)}. No normalised values are shown — pick the ${_gelLoadTarget(a)?'other target':'loading control'} again.</div>`
       :_gelLoadMode(a)==='total'
-        ?`<div style="margin-top:3px">Normalised to <b>total protein in panel ${esc(_gelLoadingLabel(a))}</b>, whole-lane signal above the membrane between the lanes${_gelTpLocal(a)?' (on either side of each lane, interpolated across it)':''}, lanes paired by order (${esc(a.loading.from)}, ${a.loading.lanes.length} lanes each).</div>${_gelTpNotes(a).map((s,k)=>`<div style="color:${k===0&&_gelTpUneven(a)?'var(--muted)':'var(--warn)'};margin-top:2px">${k===0&&_gelTpUneven(a)?'':'⚠ '}${esc(s.charAt(0).toUpperCase()+s.slice(1))}.</div>`).join('')}`
+        ?`<div style="margin-top:3px">Normalised to <b>total protein in ${esc(_gelLcPhrase(a))}</b>, whole-lane signal above the membrane between the lanes${_gelTpLocal(a)?' (on either side of each lane, interpolated across it)':''}, lanes paired by order (${esc(a.loading.from)}, ${a.loading.lanes.length} lanes each).</div>${_gelTpNotes(a).map((s,k)=>`<div style="color:${k===0&&_gelTpUneven(a)?'var(--muted)':'var(--warn)'};margin-top:2px">${k===0&&_gelTpUneven(a)?'':'⚠ '}${esc(s.charAt(0).toUpperCase()+s.slice(1))}.</div>`).join('')}`
         :(_gelLoadTarget(a)?`<div style="margin-top:3px">Normalised to <b>another target, ${esc(_gelTargetName(a))}</b> (a phospho/total ratio: each band ÷ ${_gelLoadPick(a).kind==='sum'?'that blot\'s band volume in the paired lane':esc(_gelDenomText(a,true))}), lanes paired by order (${esc(a.loading.from)}, ${a.loading.lanes.length} lanes each). It is no loading control: show one as well where the journal asks.</div>`
-        :`<div style="margin-top:3px">Normalised to the loading control in <b>panel ${esc(_gelLoadingLabel(a))}</b> ${_gelLoadPick(a).kind==='sum'?'':` (each band ÷ ${esc(_gelDenomText(a,true))})`}, lanes paired by order (${esc(a.loading.from)}, ${a.loading.lanes.length} lanes each).</div>`)
+        :`<div style="margin-top:3px">Normalised to the loading control in <b>${esc(_gelLcPhrase(a))}</b> ${_gelLoadPick(a).kind==='sum'?'':` (each band ÷ ${esc(_gelDenomText(a,true))})`}, lanes paired by order (${esc(a.loading.from)}, ${a.loading.lanes.length} lanes each).</div>`)
         +(_gelLoadMulti(a)?`<div style="color:var(--warn);margin-top:3px">⚠ ${esc(_ucFirst(_gelLoadMultiText(a)))}.</div>`:'')
         +(_gelLoadMissing(a).length?`<div style="color:var(--warn);margin-top:3px">⚠ ${esc(_gelLoadMissText(a))} — n.d. there.</div>`:'')):''}
     ${a.loading&&!lcWhy&&_gelLoadSatLanes(a).length?`<div style="color:var(--warn);margin-top:3px">⚠ Lane${_gelLoadSatLanes(a).length>1?'s':''} ${esc(_listAnd(_gelLoadSatLanes(a).map(String)))} of the ${_gelLoadMode(a)==='total'?'total-protein image':'loading control'} ${_gelLoadSatLanes(a).length>1?'have':'has'} clipped samples (or reach past the image) — ${_gelLoadSatLanes(a).length>1?'their':'its'} bands are not normalised.</div>`:''}
@@ -23187,10 +23193,10 @@ async function exportSubmissionPackage(opts){
     // quantification chart was drawn from, which journals ask for as source data. They
     // used to be downloadable only one dialog at a time. A stale analysis ships with the
     // STALE line its CSV already opens with.
-    for(const im of (grid?_figurePanels():images.filter(Boolean))){
+    for(const im of (grid?_figurePanels().concat(_chartFeedHidden()):images.filter(Boolean))){
       if(!im||!im.gelAnalysis) continue;
       const gi_=images.indexOf(im); if(gi_<0) continue;
-      const tag=(_rtText(formatLabel(im.label))||_sourceName(im)||String(gi_+1)).normalize('NFKC').replace(/\.[A-Za-z0-9]{2,4}$/,'');
+      const tag=((im.excluded?'':_rtText(formatLabel(im.label)))||_sourceName(im)||String(gi_+1)).normalize('NFKC').replace(/\.[A-Za-z0-9]{2,4}$/,'');
       try{
         files.push({name:`source-data/panel_${tag}-densitometry.csv`, data:gelCSV(gi_)});
         const cx=_gelCtx(im,im.gelAnalysis);
@@ -25765,8 +25771,13 @@ function _dataCaption(el){
     if(sigBad.length) bits.push(`[⚠ ${sigBad.map(r=>`Bracket “${_rtText(r.text)}” is not drawn: ${r.why}`).join('; ')} — pick its groups again in the Chart dialog, or remove it.]`);
     // Where the numbers come from, as they are now: a chart typed by hand, or one whose
     // blot has changed, is not captioned as that panel's densitometry.
-    const ss=_chartSourceState(el), src=ch.data&&ch.data.sourceName;
+    const ss=_chartSourceState(el), src=ch.link&&ss.from&&/^densitometry, /.test(String(ch.data&&ch.data.sourceName||''))?`densitometry, ${ss.from}`:ch.data&&ch.data.sourceName;
     let note=_rtText(String(ch.caption||'').trim());   // OD_{600} → OD₆₀₀, as the axis titles are (freeform4-05)
+    // The note FigureLab wrote for a linked chart names its panels as they are now: a blot
+    // hidden after charting is named by its file, not by a letter printed nowhere (blot6-05).
+    if(ch.link&&/^Densitometry of panel/.test(note)&&(ss.state==='linked'||ss.state==='check')){ try{
+      const P=(ch.link.ids||[]).map(id=>images.find(p=>p&&p.id===id)), T=_chartLinkTable(ch);
+      if(P.every(p=>p&&p.gelAnalysis)&&!T.error) note=_rtText(_gelChartCaption(P, T, ch.link.metric)); }catch(e){} }
     if(ss.state==='stale') bits.push(`[⚠ Out of date: the densitometry of ${ss.from} has changed since this chart was made — update it before submitting.]`);
     else if(ss.state==='check') bits.push(`[⚠ Check before submitting: ${ss.why}.]`);
     else if(ss.state==='unlinked'||ss.state==='unlinkedChanged'){
@@ -26086,7 +26097,8 @@ function generateMethodsParagraph(){
     S.push(`Panel ${nm(im)} is a magnified view${mag?` (${(+mag).toFixed(1)}×)`:''} of the ${_insetFramesOn()?'boxed ':''}region in panel ${nm(p)}, displayed with the same settings.`);
   });
   // Densitometry speaks only for an analysis that still matches its panel's crop.
-  _gelMethodsSentences(P).forEach(x=>S.push(x));
+  // …and for hidden replicate blots a drawn chart is computed from (blot6-05).
+  _gelMethodsSentences(P.concat(_chartFeedHidden().filter(im=>!P.includes(im)))).forEach(x=>S.push(x));
   // Counts made on the pictures the figure shows (never on one since replaced).
   _measMethodsSentences(P, nm).forEach(x=>S.push(x));
   // Only what the app knows: it records AI-generated objects, and nothing else.
@@ -32782,7 +32794,7 @@ function _gelChartTable(ids, metric, names){
   const dn=im=>{ const a=im.gelAnalysis; if(!/^normLC/.test(metric)||!a.loading||_gelLoadMode(a)==='total'||_gelLoadingStale(a,im)) return '';
     const pk=_gelLoadPick(a); if(pk.kind==='sum'&&!_gelLoadMulti(a)) return '';
     return `, ÷ ${_gelLoadingWho(a).who}: ${pk.kind==='sum'?`every band summed (${_gelLoadMulti(a).n} bands in some lanes)`:_gelDenomText(a,false)}`; };
-  const chosen=P.map((im,k)=>`${out[k]}: the band at ${Tg[k]?_gelTargetText(Tg[k]):'— (no bands)'}${Tg[k]?` (${Tg[k].how})`:''}${dn(im)}`);
+  const chosen=P.map((im,k)=>`${im.excluded?_ucFirst(_panelWho(im)):out[k]}: the band at ${Tg[k]?_gelTargetText(Tg[k]):'— (no bands)'}${Tg[k]?` (${Tg[k].how})`:''}${dn(im)}`);
   return {columns:['Lane',...out], rows, names:out, chosen, nd};
 }
 // A link's series names by panel id. A link saved before they were kept takes them from
@@ -32950,7 +32962,7 @@ function _chartLinkState(el){
 // and pass compliance after its blot was replaced, with no word anywhere.
 function _chartSourceState(el){
   const ch=el&&el.chart; if(!ch) return {state:'none'};
-  if(ch.link){ const st=_chartLinkState(el), from=ch.link.panelNames||'its panels';
+  if(ch.link){ const st=_chartLinkState(el), from=_chartLinkFrom(ch.link)||ch.link.panelNames||'its panels';
     if(st.stale) return {state:'stale', from, why:st.why, text:`out of date with the densitometry of ${from}: ${st.why}`};
     // Read from the analyses, but not what the user meant: never called current.
     const cv=_chartLinkCaveats(ch);
@@ -33015,7 +33027,7 @@ function _chartOwnValuesDraft(){
 // The caption note a chart made from densitometry carries: what was measured, how, and
 // which band — written from the analyses as they are now.
 function _gelChartCaption(P, T, metric){
-  const label=_gelChartMetricLabel(metric, P), pn=T.names.map(n=>n.replace(/^Panel /,'')).join(', ');
+  const label=_gelChartMetricLabel(metric, P), pn=T.names.map((n,k)=>P[k]&&P[k].excluded?_panelWho(P[k]):n.replace(/^Panel /,'')).join(', ');
   return `Densitometry of panel${P.length>1?'s':''} ${pn} (FigureLab, lanes & bands; ${_gelBgShort(P[0].gelAnalysis)} background), ${label.charAt(0).toLowerCase()+label.slice(1)}: ${T.chosen.join('; ')}${T.nd?'; n.d., no quantifiable band at that position':''}.`;
 }
 // A linked chart's caption note, when FigureLab wrote it, follows an update: it kept the
@@ -39206,6 +39218,7 @@ function _s1Cropped(im){
 // or lane / ladder labels placed on it.
 function _s1Reasons(im){
   const r=[];
+  if(im.excluded&&_chartFeedHidden().includes(im)) r.push(`hidden, but ${_chartFedBy(im)} is drawn from it`);
   if(_s1Cropped(im)) r.push(Math.abs(+im.cropAngle||0)>1e-9?'tilted crop':'cropped');
   if(annotations.some(a=>a&&a.splice&&a.splicePanel===im.id)) r.push('splice marker');
   // MW labels are named as what they are (a strip with only a ladder's numbers read "lane labels")
@@ -39216,7 +39229,36 @@ function _s1Reasons(im){
 function _s1Selected(im){ return typeof im.s1==='boolean' ? im.s1 : _s1Reasons(im).length>0; }
 function _s1Panels(){
   if(layoutMode==='freeform') return [];
-  return _figurePanels().filter(im=>im&&(im.img||im._imgEl)&&!_isDataPanel(im));
+  // Hidden replicate blots a drawn chart is computed from are quantified blots too: journals
+  // ask for their uncropped originals and source data (blot6-05).
+  return _figurePanels().filter(im=>im&&(im.img||im._imgEl)&&!_isDataPanel(im)).concat(_chartFeedHidden().filter(im=>im.img||im._imgEl));
+}
+// Panels hidden from the figure whose numbers a drawn chart shows: the replicate blots pooled
+// into its bars and the blots they are divided by. Grid only (freeform exports every picture).
+function _chartFeedHidden(){
+  if(layoutMode==='freeform'||typeof _figureCharts!=='function') return [];
+  const shown=new Set(_figurePanels().filter(Boolean)), out=[];
+  const add=p=>{ if(p&&!shown.has(p)&&!out.includes(p)&&!_isDataPanel(p)) out.push(p); };
+  _figureCharts().forEach(el=>{ const L=el.chart&&el.chart.link; if(!L) return;
+    (L.ids||[]).forEach(id=>{ const im=images.find(p=>p&&p.id===id); if(!im) return;
+      add(im); if(im.gelAnalysis&&im.gelAnalysis.loading) add(images[_gelLoadingIdx(im.gelAnalysis)]); }); });
+  return out;
+}
+// Which chart a hidden panel feeds: "chart B".
+function _chartFedBy(im){
+  const el=_figureCharts().find(el=>{ const L=el.chart&&el.chart.link; return L&&(L.ids||[]).some(id=>{ const p=images.find(q=>q&&q.id===id); return p===im||(p&&p.gelAnalysis&&p.gelAnalysis.loading&&images[_gelLoadingIdx(p.gelAnalysis)]===im); }); });
+  if(!el) return 'a chart';
+  const l=_isDataPanel(el)?_rtText(formatLabel(el.label)):(el.letter?_rtText(formatLabel(el.letter)):'');
+  return l?`chart ${l}`:'a chart'; }
+// The panels a linked chart is computed from, as the reader can find them: letters of the
+// panels the figure shows, the others by row heading or file (blot6-05: "panels D, F, I"
+// named two hidden blots by letters printed nowhere).
+function _chartLinkFrom(L){
+  const P=(L&&L.ids||[]).map(id=>images.find(p=>p&&p.id===id));
+  if(!P.length||P.some(p=>!p)) return null;
+  const let_=P.filter(im=>!im.excluded&&_rtText(formatLabel(im.label))).map(im=>_rtText(formatLabel(im.label)));
+  const rest=P.filter(im=>im.excluded||!_rtText(formatLabel(im.label))).map(_panelWho);
+  return _listAnd([...(let_.length?[`panel${let_.length>1?'s':''} ${let_.join(', ')}`]:[]), ...rest]);
 }
 
 // The geometry the sheet draws, in source pixels — kept apart from the drawing so it can
@@ -39268,8 +39310,10 @@ function _s1PageCanvas(im, opts){
   const pt=([x,y])=>`(${r1(x)}, ${r1(y)})`;
   const L=[];   // [text, bold?]
   // A panel with no letter is titled by its file, not "Panel ?".
-  const _s1Name=_rtText(formatLabel(im.label));
-  L.push([_s1Name?`Panel ${_s1Name} — uncropped original`:`${_sourceName(im)||'Unlettered panel'} — uncropped original (no panel letter)`, true]);
+  // A hidden panel by its file (its letter is printed nowhere), a strip by its row heading.
+  const _s1Name=im.excluded?'':_rtText(formatLabel(im.label)), _s1Who=_panelWho(im);
+  L.push([im.excluded?`${_s1Who.replace(/ \(hidden\)$/,'')} — uncropped original (hidden in the figure; ${_chartFedBy(im)} is drawn from it)`
+    :_s1Name?`Panel ${_s1Name} — uncropped original`:/^the /.test(_s1Who)?`${_ucFirst(_s1Who)} — uncropped original`:`${_sourceName(im)||'Unlettered panel'} — uncropped original (no panel letter)`, true]);
   const MW=_s1Markers(im);
   if(MW) L.push([`Molecular-weight markers (kDa) from the ladder fit in lane ${MW.ladderLane}, drawn beside the ladder: ${MW.marks.map(m=>m.kda).join(', ')}. Lanes numbered 1–${MW.lanes.length} as in the densitometry.`]);
   L.push([`Source file: ${_sourceName(im)||'(unnamed)'} · ${G.iw} × ${G.ih} px`]);

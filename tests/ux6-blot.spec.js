@@ -212,3 +212,69 @@ test('blot6-06: replicate blots pooled under one name but charted at different s
   expect(s0.why).toMatch(/the Y title “Prey \/ bait” was typed for “Band volume ÷ the other target, relative to lane 3”, and the values are now divided as follows: panel A ÷ panel G; panel C ÷ panel D \(the summed volume of every band except the one at Rf 0\.7\d\); panel E ÷ panel F/);
   expect(errors).toEqual([]);
 });
+
+const ZIPREAD = `window._zipRead = async (bytes) => {
+  const dv = new DataView(bytes.buffer, bytes.byteOffset); const out = {}; let p = 0;
+  while (p + 30 <= bytes.length && dv.getUint32(p, true) === 0x04034b50) {
+    const csize = dv.getUint32(p + 18, true), nlen = dv.getUint16(p + 26, true), elen = dv.getUint16(p + 28, true);
+    const name = new TextDecoder().decode(bytes.subarray(p + 30, p + 30 + nlen)), off = p + 30 + nlen + elen, raw = bytes.subarray(off, off + csize);
+    out[name] = (dv.getUint16(p + 8, true) === 8 ? new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer()) : raw);
+    p = off + csize;
+  }
+  return out; };`;
+test('blot6-05: hidden replicate blots a chart is drawn from go into S1, the source data and Methods, and are named by file, not by a letter the figure does not print', async ({ page }) => {
+  test.setTimeout(120000);
+  const errors = await loadApp(page);
+  await threeReps(page);
+  // Hide replicates 2 and 3 with the eye icon
+  for (const k of [2, 3, 4, 5]) await page.locator(`[data-eye="${k}"]`).click();
+  const r = await page.evaluate(() => ({ s1: _s1Panels().map(im => im.name), ticked: _s1Panels().filter(_s1Selected).map(im => im.name) }));
+  expect(r.s1).toEqual(expect.arrayContaining(['rep2_IP-antiFLAG_blot-HA.tif', 'rep2_IP-antiFLAG_blot-FLAG.tif', 'rep3_IP-antiFLAG_blot-HA.tif', 'rep3_IP-antiFLAG_blot-FLAG.tif']));
+  expect(r.ticked.filter(n => /rep[23]/.test(n)).length).toBe(4);       // ticked: a chart is drawn from them
+  // The S1 dialog lists them, ticked, and says why
+  await page.evaluate(() => openS1Dialog());
+  const list = await page.locator('#s1-list').innerText();
+  expect(list).toMatch(/“rep2_IP-antiFLAG_blot-HA\.tif” \(hidden\)[\s\S]*hidden, but chart . is drawn from it/);
+  await page.locator('#s1-cancel').click();
+  // Methods and caption
+  const cap = await page.evaluate(() => { render(); return _captionText(); });
+  expect(cap).not.toMatch(/panels? [A-Z], [C-F]\b.*densitometry|densitometry, panels A, C, E/);
+  expect(cap).toMatch(/densitometry of panel A, “rep2_IP-antiFLAG_blot-HA\.tif” \(hidden\) and “rep3_IP-antiFLAG_blot-HA\.tif” \(hidden\)|Densitometry of panels A, “rep2_IP-antiFLAG_blot-HA\.tif” \(hidden\), “rep3_IP-antiFLAG_blot-HA\.tif” \(hidden\)/);
+  // The package: every quantified blot's densitometry, and S1 with six pages
+  await page.evaluate(ZIPREAD);
+  const pk = await page.evaluate(async () => { const cap = await _captureDownload(() => exportSubmissionPackage()); const files = await _zipRead(cap.data);
+    const names = Object.keys(files); const meth = names.find(n => /methods\.txt$/.test(n));
+    return { names: names.filter(n => n.startsWith('source-data/')), s1: names.filter(n => /S1|raw_images|uncropped/i.test(n)), meth: meth ? new TextDecoder().decode(files[meth]) : '' }; });
+  for (const f of ['rep2_IP-antiFLAG_blot-HA', 'rep2_IP-antiFLAG_blot-FLAG', 'rep3_IP-antiFLAG_blot-HA', 'rep3_IP-antiFLAG_blot-FLAG'])
+    expect(pk.names).toContain(`source-data/panel_${f}-densitometry.csv`);
+  expect(pk.s1.length).toBeGreaterThan(0);
+  expect(pk.meth).toMatch(/Band densitometry of “rep2_IP-antiFLAG_blot-HA\.tif” \(hidden\) was performed/);
+  expect(errors).toEqual([]);
+});
+
+test('blot6-11 / blot5-11 / blot2-09: an unlettered strip with a row label is named by it in the stale note, Methods, the MW-label toast and its S1 page — never "panel 4", "panel ?" or "panel the … strip"', async ({ page }) => {
+  const errors = await loadApp(page);
+  const gapdh = make(ladder().concat([1, 2, 3, 4, 5].map(li => [li, 37, 15000 * [1, 0.72, 1.25, 0.9, 1.05][li - 1], 5.0])), { top: 330, bottom: 540, seed: 641 });
+  await addStrips(page, [tif('rep1_IP-antiFLAG_blot-HA.tif', ipHA(1)), tif('rep1_input_blot-GAPDH.tif', gapdh)]);
+  await page.evaluate(() => { sv('cols', '1'); sv('rows', '3'); sv('show-row-labels', true); onLayoutChange();
+    images[1].label = ''; images[1].cropT = 1; render();
+    const ins = [...document.querySelectorAll('#row-label-inputs input')]; ins[0].value = 'IP FLAG: HA'; ins[1].value = 'Input: GAPDH'; ins.forEach(i => i.dispatchEvent(new Event('input'))); render();
+    runGelAnalysis(0); gelSetLadder(0, 0, '55, 35, 25'); gelSetRefLane(0, 2); runGelAnalysis(1); gelSetLadder(1, 0, '55, 35, 25'); gelPlaceMWLabels(1); gelSetLoading(0, 1, 'bands'); });
+  const m = await page.evaluate(() => _gelMethodsSentences([images[0]]).join(' '));
+  expect(m).toMatch(/normalised to the loading control in the Input: GAPDH strip, lanes paired by order/);
+  expect(m).not.toMatch(/panel the /);
+  await toasts(page);
+  // Re-cropped: the stale note names the strip
+  await page.evaluate(() => { images[1].cropT = 3; render(); });
+  const why = await page.evaluate(() => _gelLoadingStale(images[0].gelAnalysis, images[0]));
+  expect(why).toBe('the loading control, the Input: GAPDH strip, was re-cropped after it was measured');
+  const tt = await page.evaluate(() => { runGelAnalysis(1); images[1].cropT = 5; render(); const prev = images[1].gelAnalysis; runGelAnalysis(1);
+    annotations = annotations.map(x => x.mw && x.blotPanel === images[1].id ? { ...x, yf: x.yf + 0.05 } : x);
+    return window.__T.join(' ‖ ') + ' ‖ ' + _gelMovedMWLabels(images[1], { cropKey: 'old', fp: null }, images[1].gelAnalysis); });
+  expect(tt).toMatch(/MW labels? of the Input: GAPDH strip moved onto the new ladder/);
+  expect(tt).not.toMatch(/panel \?|panel 2\b/);
+  // S1 page title
+  const t = await page.evaluate(() => { const c = _s1PageCanvas(images[1], { forPdf: true }); return (c._s1 && c._s1.title) || JSON.stringify(c.items || c._items || '').slice(0, 400); });
+  expect(t).toMatch(/The Input: GAPDH strip — uncropped original/);
+  expect(errors).toEqual([]);
+});
