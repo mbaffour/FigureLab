@@ -2837,6 +2837,7 @@ code{background:var(--bg);padding:1px 5px;border-radius:3px;font-size:10px;color
   <button title="Group (Ctrl+G)" id="ctx-group" style="display:none" onclick="groupSelectedElems()">⧉̲</button>
   <button title="Ungroup (Ctrl+Shift+G)" id="ctx-ungroup" style="display:none" onclick="ungroupSelectedElems()">⿴</button>
   <button title="Connect the two selected objects" id="ctx-connect" style="display:none" onclick="connectSelected()">⇢</button>
+  <button title="Swap the two selected objects' places (each keeps its shape; letters stay with the places)" id="ctx-swap" style="display:none" onclick="ffSwapSelected()">⇄</button>
   <button title="Copy style" onclick="copyElemStyle()">🎨</button>
   <button title="Paste style onto selection" id="ctx-paste" style="display:none" onclick="pasteElemStyle()">⇥</button>
   <button title="Lock / unlock" id="ctx-lock" onclick="toggleLockSelected()">🔒</button>
@@ -5496,7 +5497,7 @@ const CMD_REGISTRY=[
   {label:'Make a panel span two columns or rows (big panel)', keys:'span col span row span merge cells big large larger panel two rows two columns 2x2 double wide tall bigger one panel', run:()=>_cmdpPanelControl('.f-colspan','Set Col span and Row span for this panel — 2 and 2 makes it four cells big')},
   {label:'Copy one panel’s look to every panel (Apply to all)', keys:'copy style apply to all same settings brightness contrast lut levels match panels uniform paste style', run:()=>_cmdpPanelControl('[data-applyall]','“↔ Apply to all” copies this panel’s brightness, contrast, gamma, LUT and levels to every panel')},
   {label:'Margins around the figure', keys:'margin margins edge border around outside top left bottom right padding space room for labels', run:()=>_cmdpGoto('m-left','Margins in px: Left makes room for row headings, Top for column headings')},
-  {label:'Swap or reorder panels', keys:'reorder swap order move panels rearrange drag sort sequence position keyboard', run:()=>toast('Drag a panel on the canvas onto another to swap them, or drag a row’s ⠿ handle in the image list. By keyboard: Tab to the figure, pick a panel with the arrow keys and press Shift+arrow. ⌘K “Sort panels by filename” sorts them all','ok')},
+  {label:'Swap or reorder panels', keys:'reorder swap order move panels rearrange drag sort sequence position keyboard exchange objects', run:()=>layoutMode==='freeform'?(_ffSelCount()===2&&selectedElems.size===2?ffSwapSelected():toast('Freeform: select the two objects to swap (click one, Shift-click the other), then ⇄ Swap in the bar above them or ⌘K “Swap or reorder panels” again; each keeps its shape, fitted in the other’s box','ok')):toast('Drag a panel on the canvas onto another to swap them, or drag a row’s ⠿ handle in the image list. By keyboard: Tab to the figure, pick a panel with the arrow keys and press Shift+arrow. ⌘K “Sort panels by filename” sorts them all','ok')},
   {label:'Align selected objects: left edges (freeform)', keys:'align left edges line up objects freeform', run:()=>_cmdpFree(()=>alignElems('left'))},
   {label:'Align selected objects: top edges (freeform)', keys:'align top edges line up objects freeform', run:()=>_cmdpFree(()=>alignElems('top'))},
   {label:'Align selected objects: centres (freeform)', keys:'align centre center middle objects freeform', run:()=>_cmdpFree(()=>alignElems('centerH'))},
@@ -21038,17 +21039,47 @@ function _gmOwnSize(el){ const s=(el.map&&el.map.style)||{}; return +s.fontPt>0|
 // A text box whose size was raised from d to v px: it clips its words, so a box the new
 // size no longer fits grows by the same ratio from its top-left corner (kept on the canvas),
 // and keeps its line breaks. A box that still fits is left as drawn.
+// Raised text in a text box wraps at the box's width and the box grows taller: it grew wider
+// and taller by the same factor, so a raised box ran over the picture beside it ("High
+// c-di-GMP → …" 470 → 718 px wide, over picture C; freeform6-08). It widens only for a word
+// longer than the box is wide, and as before (both ways) only when the canvas leaves no room
+// below. What a grown box now covers that it did not is recorded for the toast.
+var _tbGrowHits=[];
 function _tbGrowFor(a, d, v){
   if(!(v>d)||a.x2f==null) return;
   const W=canvasLogicalW||1, H=canvasLogicalH||1, T=_tbLayout(a,W,H); if(!T||!T.overflow) return;
+  const before=_overTargets(_annBox(a,W,H), a);
   const r=v/d, x0=Math.min(a.xf,a.x2f), y0=Math.min(a.yf,a.y2f), w=Math.abs(a.x2f-a.xf), h=Math.abs(a.y2f-a.yf);
-  const nw=Math.min(1-x0, w*r), nh=Math.min(1-y0, h*r);
-  a.xf=x0; a.yf=y0; a.x2f=x0+nw; a.y2f=y0+nh;
+  a.xf=x0; a.yf=y0; a.x2f=x0+w; a.y2f=y0+h;
+  const word=Math.max(0, ...T.lines.map(l=>l.w));          // a wrapped line wider than the box is one word
+  if(word>T.bw-16+0.5) a.x2f=x0+Math.min(1-x0, (word+18)/W);
+  const T2=_tbLayout(a,W,H);
+  if(T2) a.y2f=y0+Math.min(1-y0, Math.max(h, (T2.lines.length*T2.lh+6)/H));
+  const T3=_tbLayout(a,W,H);
+  if(!T3||T3.overflow){ a.x2f=x0+Math.min(1-x0, Math.max(a.x2f-x0, w*r)); a.y2f=y0+Math.min(1-y0, Math.max(a.y2f-y0, h*r)); }
+  const now=_overTargets(_annBox(a,W,H), a).filter(n=>!before.includes(n));
+  if(now.length) _tbGrowHits.push({str:_rtText(String(a.text||'')), onto:now});
 }
+// The pictures, objects and boxes a rect overlaps, by name (self left out).
+function _overTargets(b, self){
+  if(!b) return [];
+  const W=canvasLogicalW||1, H=canvasLogicalH||1, out=[];
+  if(layoutMode==='freeform') (freeformElements||[]).forEach(el=>{ if(!el||el===self||el.hidden||!['image','aiicon','chart','genemap','text'].includes(el.type)) return;
+    if(!_rectsHit(b, {x:el.x, y:el.y, w:el.w, h:el.h}, -1)) return;
+    const L=_rtText(formatLabel(el.type==='chart'||el.type==='genemap'?el.letter||'':el.label||''));
+    out.push(el.type==='text'?`text “${_rtText(String(el.text||'')).slice(0,24)}”`:`${el.type==='chart'?'chart':el.type==='genemap'?'gene map':'picture'} ${L||`“${el.label||el.name||el.type}”`}`); });
+  else panelBounds.forEach(p=>{ const im=images[p.idx]; if(im&&_rectsHit(b, p, -1)) out.push(`panel ${_rtText(formatLabel(im.label||''))||'(unlettered)'}`); });
+  annotations.forEach(a=>{ if(!a||a===self||a.hidden||!['rect','ellipse','textbox'].includes(a.type)) return;
+    let r=null; try{ r=_annBox(a,W,H); }catch(e){} if(!r||!_rectsHit(b, r, -1)) return;
+    out.push(a.type==='textbox'?`text box “${_rtText(String(a.text||'')).slice(0,24)}”`:`a ${a.type==='ellipse'?'ellipse':'box'}`); });
+  return out;
+}
+const _tbGrowNote=()=>_tbGrowHits.length?`. ${_listAnd(_tbGrowHits.map(o=>`${_qt(o.str.length>32?o.str.slice(0,31)+'…':o.str)} now covers ${_listAnd(o.onto)}`))} — move ${_tbGrowHits.length>1?'them':'it'} or make room`:'';
 // Bring every adjustable text size into the journal's range at final print size. The
 // heading size moves the canvas width (the row-heading band), which moves pt per px when a
 // printed width is set, so it settles over a few passes. The caller records the undo step.
 function _journalClampText(J){
+  _tbGrowHits=[];
   if(J.ptMin==null&&J.ptMax==null) return false;
   let changed=false;
   for(let pass=0;pass<5;pass++){
@@ -21609,12 +21640,15 @@ function _ckTextEdgeMove(){
     const dx=b.x+b.w>W-m?Math.max(m-b.x, (W-m)-(b.x+b.w)):(b.x<0?m-b.x:0);
     const dy=b.y+b.h>H-m?Math.max(m-b.y, (H-m)-(b.y+b.h)):(b.y<0?m-b.y:0);
     if(!dx&&!dy) return;
+    const self=o.a||o.el, was=_overTargets(b, self);
     if(o.a) _annMove(o.a, dx, dy, W, H); else { o.el.x+=dx; o.el.y+=dy; }
-    moved.push({str:o.str, side:o.side, by:Math.round(Math.abs(dx||dy)), dir:dx<0?'left':dx>0?'right':dy<0?'up':'down', wide});
+    // where it lands: moved inside onto a picture, it was reported as fixed (freeform6-08)
+    const onto=_overTargets({x:b.x+dx, y:b.y+dy, w:b.w, h:b.h}, self).filter(n=>!was.includes(n));
+    moved.push({str:o.str, side:o.side, by:Math.round(Math.abs(dx||dy)), dir:dx<0?'left':dx>0?'right':dy<0?'up':'down', wide, ...(onto.length?{onto}:{})});
   });
   return moved;
 }
-const _ckEdgeWords=L=>_listAnd(L.map(o=>`${_qt(o.str)} ${o.wide?`(wider than the figure: shorten it or set it smaller)`:`moved ${o.by} px ${o.dir}`}`));
+const _ckEdgeWords=L=>_listAnd(L.map(o=>`${_qt(o.str)} ${o.wide?`(wider than the figure: shorten it or set it smaller)`:`moved ${o.by} px ${o.dir}${o.onto?` (now over ${_listAnd(o.onto)} — move it where it reads)`:''}`}`));
 // The Text size rows say it too: a size that passes is no use on words the export cuts.
 function _ckEdgeTextNote(){
   const L=_ckTextOffEdge(); if(!L.length) return null;
@@ -21630,7 +21664,7 @@ function _ckTextEdgeRow(){
 function _ckTextEdgeFix(){
   pushUndo(); const mv=_ckTextEdgeMove(); render(); if(typeof renderAnnotationList==='function') renderAnnotationList();
   if(mv.length) logAction('textMovedInside',{n:mv.length});
-  toast(mv.length?`Text moved inside the figure: ${_ckEdgeWords(mv)}`:'Nothing to move — no text runs past the edge', mv.some(o=>o.wide)?'warn':'ok');
+  toast(mv.length?`Text moved inside the figure: ${_ckEdgeWords(mv)}`:'Nothing to move — no text runs past the edge', mv.some(o=>o.wide||o.onto)?'warn':'ok');
 }
 _GENERAL_ROWS.push('Charts from densitometry');
 _GENERAL_ROWS.push('Measurements');
@@ -22010,7 +22044,7 @@ function _journalFix(action){
     if(did){ _pushSnap(snap);
       // The size the text was set to, rounded as the report rounds it (the toast said 7.1 pt
       // and the row 7.2 pt: freeform5-08).
-      toast(`Text raised to ${TEXT_PT_SOFT} pt${lifted.length?`; ${_listAnd(lifted.map(_qt))} to ${_ckF1(liftPt)} pt, so ${lifted.length>1?'their':'its'} superscripts and subscripts print at ${TEXT_PT_FLOOR} pt or more`:''}${mv.length?`. ${_ckEdgeWords(mv)} to stay inside the figure`:''}`, mv.some(o=>o.wide)?'warn':'ok'); }
+      toast(`Text raised to ${TEXT_PT_SOFT} pt${lifted.length?`; ${_listAnd(lifted.map(_qt))} to ${_ckF1(liftPt)} pt, so ${lifted.length>1?'their':'its'} superscripts and subscripts print at ${TEXT_PT_FLOOR} pt or more`:''}${mv.length?`. ${_ckEdgeWords(mv)} to stay inside the figure`:''}${_tbGrowNote()}`, mv.some(o=>o.wide||o.onto)||_tbGrowHits.length?'warn':'ok'); }
     else toast('Nothing here can be raised — the smallest text has a size of its own; change it where it was made','warn');
     if(typeof renderAnnotationList==='function') renderAnnotationList();
     return true;
@@ -22018,7 +22052,7 @@ function _journalFix(action){
   if(action==='jtextfloor'){
     // Everything Fit can set, up to FigureLab's floor; one undo step, none if nothing moves.
     render(); const snap=snapshotState();
-    if(_journalClampText({ptMin:TEXT_PT_FLOOR, ptMax:null})){ const mv=_ckTextEdgeMove(); if(mv.length){ render(); toast(`Text raised to ${TEXT_PT_FLOOR} pt; ${_ckEdgeWords(mv)} to stay inside the figure`, mv.some(o=>o.wide)?'warn':'ok'); } _pushSnap(snap); }
+    if(_journalClampText({ptMin:TEXT_PT_FLOOR, ptMax:null})){ const mv=_ckTextEdgeMove(); if(mv.length||_tbGrowHits.length){ render(); toast(`Text raised to ${TEXT_PT_FLOOR} pt${mv.length?`; ${_ckEdgeWords(mv)} to stay inside the figure`:''}${_tbGrowNote()}`, mv.some(o=>o.wide||o.onto)||_tbGrowHits.length?'warn':'ok'); } _pushSnap(snap); }
     else toast('Nothing here can be raised — the smallest text has a size of its own; change it where it was made','warn');
     if(typeof renderAnnotationList==='function') renderAnnotationList();
     return true;
@@ -22037,7 +22071,7 @@ function _journalFix(action){
     if(st&&st.clash){ toast('The title is drawn 4 px larger than the headings, so both cannot fit this range at this width — drop the title or change the printed width','warn'); return true; }
     if(_textStepEmpty(st)){ toast('Nothing Fit can change — see the Text size row','warn'); return true; }
     const snap=snapshotState();
-    if(_journalClampText(J)){ const mv=_ckTextEdgeMove(); if(mv.length){ render(); toast(`Text fitted; ${_ckEdgeWords(mv)} to stay inside the figure`, mv.some(o=>o.wide)?'warn':'ok'); } _pushSnap(snap); }
+    if(_journalClampText(J)){ const mv=_ckTextEdgeMove(); if(mv.length||_tbGrowHits.length){ render(); toast(`Text fitted${mv.length?`; ${_ckEdgeWords(mv)} to stay inside the figure`:''}${_tbGrowNote()}`, mv.some(o=>o.wide||o.onto)||_tbGrowHits.length?'warn':'ok'); } _pushSnap(snap); }
     if(typeof renderAnnotationList==='function') renderAnnotationList();
     if(layoutMode==='freeform'&&typeof updateFreeformElemList==='function') updateFreeformElemList();
     return true;
@@ -28471,7 +28505,11 @@ function _drawConnector(el, emit){
 // Create a connector between the two selected elements.
 function connectSelected(){
   const ids=[...selectedElems].filter(i=>freeformElements[i]&&freeformElements[i].type!=='connector');
-  if(ids.length!==2){ toast('Select exactly two objects to connect','warn'); return; }
+  if(ids.length!==2){
+    // Two □ Rects selected read "Select exactly two objects" — they were two (freeform6-05).
+    const marks=typeof _ffAnnSelList==='function'?_ffAnnSelList().length:0;
+    toast(marks?`A connector joins two objects (pictures, charts, gene maps, icons, text objects); boxes, ellipses and text boxes drawn with Annotate & Draw cannot be connected — use icons or T text objects as the boxes, or draw a ↗ Arrow`
+      :'Select exactly two objects to connect (Shift-click the second)','warn'); return; }
   const a=freeformElements[ids[0]], b=freeformElements[ids[1]];
   if(a.id===b.id){ toast('Cannot connect an object to itself','warn'); return; }
   addFreeformElement({ type:'connector', from:{el:a.id,side:'auto',dx:0,dy:0}, to:{el:b.id,side:'auto',dx:0,dy:0},
@@ -28481,6 +28519,29 @@ function connectSelected(){
   logAction('connector',{from:a.id,to:b.id});
   _syncConnectorBBoxes(); updateFreeformElemList(); drawFreeformOverlay(); scheduleRender(0);
   toast('Connected — the line follows both objects as they move','ok');
+}
+// Swap two selected objects' places: each is fitted, keeping its shape, into the other's box
+// (centred), and the letters stay with the places, so the reading order holds. Freeform had
+// no swap: ⌘K gave the grid's drag-to-swap, and a drag dropped one picture on the other;
+// X, Y, W, H and both letters were retyped by hand (freeform6-09). One undo step.
+function _ffLetterKey(el){ return el.type==='chart'||el.type==='genemap'?'letter':(el.type==='image'||el.type==='aiicon')?'label':null; }
+function ffSwapSelected(){
+  const ids=[...selectedElems].filter(i=>freeformElements[i]&&freeformElements[i].type!=='connector');
+  if(ids.length!==2){ toast('Select the two objects to swap (click one, Shift-click the other), then ⇄ Swap','warn'); return; }
+  const a=freeformElements[ids[0]], b=freeformElements[ids[1]];
+  if(a.locked||b.locked){ toast('Unlock both objects first (🔒) to swap them','warn'); return; }
+  pushUndo();
+  const A={x:a.x, y:a.y, w:a.w, h:a.h}, B={x:b.x, y:b.y, w:b.w, h:b.h};
+  const fit=(el, box)=>{ const k=Math.min(box.w/Math.max(1e-6,el.w), box.h/Math.max(1e-6,el.h)), w=el.w*k, h=el.h*k;
+    el.x=_r4(box.x+(box.w-w)/2); el.y=_r4(box.y+(box.h-h)/2); el.w=_r4(w); el.h=_r4(h); };
+  fit(a, B); fit(b, A);
+  const ka=_ffLetterKey(a), kb=_ffLetterKey(b), nm=el=>_rtText(formatLabel(el[_ffLetterKey(el)]||''))||`“${el.name||el.label||el.type}”`;
+  const na=nm(a), nb=nm(b);
+  let lt='';
+  if(ka&&kb&&(a[ka]||b[kb])){ const t=a[ka]; a[ka]=b[kb]; b[kb]=t; lt='; the letters stay with the places'; }
+  _syncConnectorBBoxes(); updateFreeformElemList(); drawFreeformOverlay(); positionCtxToolbar(); updateElemPropsBar(); scheduleRender(0);
+  logAction('swapObjects',{a:na, b:nb});
+  toast(`Swapped ${na} and ${nb}: each keeps its shape, fitted in the other's box${lt} (Ctrl+Z undoes)`,'ok');
 }
 // Remove connectors whose anchored endpoint no longer exists.
 function _pruneDanglingConnectors(){
@@ -35071,6 +35132,7 @@ function positionCtxToolbar(){
   // Connect shows when exactly two non-connector objects are selected.
   const nonConn=[...selectedElems].filter(i=>freeformElements[i]&&freeformElements[i].type!=='connector');
   const cb=document.getElementById('ctx-connect'); if(cb) cb.style.display=(nonConn.length===2)?'':'none';
+  const swb=document.getElementById('ctx-swap'); if(swb) swb.style.display=(nonConn.length===2)?'':'none';
   tb.style.display='flex';
   const tbW=tb.offsetWidth||160, tbH=tb.offsetHeight||34;
   let left=rect.left+((minX+maxX)/2)*sx-tbW/2;

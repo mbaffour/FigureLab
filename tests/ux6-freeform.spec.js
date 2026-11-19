@@ -251,3 +251,79 @@ test('freeform6-07: a plain click in the Elements list selects that object alone
   expect(await page.evaluate(() => _ffSelItems().length)).toBe(2);
   expect(errors).toEqual([]);
 });
+
+// ── freeform6-08 ───────────────────────────────────────────────────────────────────
+test('freeform6-08: Raise to 6 pt wraps a text box taller at its width, and names what it now covers', async ({ page }) => {
+  const errors = await loadApp(page);
+  await seedFreeform(page, [{ type: 'image', x: 500, y: 200, w: 400, h: 400, label: 'C', fill: '#333333' }]);
+  const r = await page.evaluate(() => {
+    sv('fm-canvas-w', '1200'); sv('fm-canvas-h', '900'); sv('export-width-mm', '89'); render();
+    const W = canvasLogicalW, H = canvasLogicalH;
+    annotations.push({ type: 'textbox', xf: 20 / W, yf: 300 / H, x2f: 490 / W, y2f: 360 / H, text: 'High c-di-GMP → matrix genes on, biofilm grows (K_d ≈ 1 µM)', color: '#ffffff',
+      fill: true, fillColor: '#000000', fillOpacity: 0.6, shape: 'rect', fontSize: 10, width: 2 });
+    annotations.push({ type: 'rect', xf: 20 / W, yf: 368 / H, x2f: 490 / W, y2f: 450 / H, color: '#111111', width: 2 });
+    render();
+    _auditFix('jtextsoft');
+    const b = _annBox(annotations[0], W, H), T = _tbLayout(annotations[0], W, H);
+    return { b, overflow: T.overflow, toast: document.getElementById('toast').textContent, fs: annotations[0].fontSize };
+  });
+  expect(r.fs).toBeGreaterThan(10);
+  expect(r.b.w).toBeCloseTo(470, 0);                       // was 718 px wide, over picture C
+  expect(r.b.x + r.b.w).toBeLessThan(500);
+  expect(r.overflow).toBe(false);
+  expect(r.b.h).toBeGreaterThan(60);
+  expect(r.toast).toMatch(/now covers a box — move it or make room/);
+  expect(errors).toEqual([]);
+});
+
+test('freeform6-08: text moved inside the figure onto a picture is said in the toast', async ({ page }) => {
+  const errors = await loadApp(page);
+  await seedFreeform(page, [{ type: 'image', x: 1000, y: 100, w: 100, h: 300, label: 'C', fill: '#333333' }]);
+  const r = await page.evaluate(() => {
+    sv('fm-canvas-w', '1200'); render();
+    const W = canvasLogicalW, H = canvasLogicalH;
+    annotations.push({ type: 'text', xf: 1150 / W, yf: 200 / H, text: 'label beside it', color: '#111111', fontSize: 16 });
+    render(); _ckTextEdgeFix();
+    return document.getElementById('toast').textContent;
+  });
+  expect(r).toMatch(/moved \d+ px left \(now over picture C/);
+  expect(errors).toEqual([]);
+});
+
+// ── freeform6-09 and freeform6-05 ─────────────────────────────────────────────────
+test('freeform6-09: ⌘K swaps two selected objects — each keeps its shape in the other\'s box, the letters stay with the places', async ({ page }) => {
+  const errors = await loadApp(page);
+  await seedFreeform(page, [
+    { type: 'image', x: 20, y: 20, w: 400, h: 300, label: 'b', fill: '#203040' },
+    { type: 'image', x: 500, y: 400, w: 200, h: 200, label: 'd', fill: '#402030' }]);
+  // two clicks on the canvas: the second with Shift
+  await gesture(page, 'click', [[200, 150]]);
+  await page.evaluate(() => { const c = document.getElementById('ann-canvas'), r = c.getBoundingClientRect(), k = r.width / canvasLogicalW;
+    for (const t of ['mousedown', 'mouseup']) c.dispatchEvent(new MouseEvent(t, { bubbles: true, clientX: r.left + 600 * k, clientY: r.top + 500 * k, shiftKey: true, buttons: t === 'mousedown' ? 1 : 0 })); });
+  expect(await page.evaluate(() => selectedElems.size)).toBe(2);
+  expect(await page.evaluate(() => getComputedStyle(document.getElementById('ctx-swap')).display)).not.toBe('none');
+  const r = await page.evaluate(() => {
+    CMD_REGISTRY.find(c => c.label === 'Swap or reorder panels').run();
+    const [p, q] = freeformElements;
+    return { p: { x: p.x, y: p.y, w: p.w, h: p.h, label: p.label, fill: p.src === q.src }, q: { x: q.x, y: q.y, w: q.w, h: q.h, label: q.label }, toast: document.getElementById('toast').textContent };
+  });
+  // the 4:3 picture into the 200 × 200 box: 200 × 150, centred
+  expect(r.p).toMatchObject({ x: 500, y: 425, w: 200, h: 150, label: 'd' });
+  // the square into the 400 × 300 box: 300 × 300, centred
+  expect(r.q).toMatchObject({ x: 70, y: 20, w: 300, h: 300, label: 'b' });
+  expect(r.toast).toMatch(/Swapped b and d/i);
+  await page.evaluate(() => undo());
+  expect(await page.evaluate(() => [freeformElements[0].x, freeformElements[0].label])).toEqual([20, 'b']);
+  expect(errors).toEqual([]);
+});
+
+test('freeform6-05: trying to connect two drawn boxes says that marks cannot be connected', async ({ page }) => {
+  const errors = await loadApp(page);
+  await seedFreeform(page, [{ type: 'image', x: 700, y: 500, w: 100, h: 100, label: 'A' }]);
+  await page.evaluate(() => setTool('rect'));
+  await gesture(page, 'drag', [[40, 40], [100, 100], [200, 200]]);
+  await gesture(page, 'drag', [[300, 40], [400, 100], [500, 200]]);
+  await page.evaluate(() => { setTool('none'); ffAnnSel.clear(); annotations.forEach(a => ffAnnSel.add(a)); connectSelected(); });
+  expect(await page.evaluate(() => document.getElementById('toast').textContent)).toMatch(/cannot be connected/);
+  expect(errors).toEqual([]);
+});
