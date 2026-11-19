@@ -1767,7 +1767,7 @@ code{background:var(--bg);padding:1px 5px;border-radius:3px;font-size:10px;color
 <!-- ── Chart editor modal ───────────────────────────────────── -->
 <div class="modal-bg" id="chart-modal">
   <div class="modal" style="max-width:860px">
-    <button class="modal-close" onclick="cancelChartModal()" aria-label="Close" title="Close without applying (Esc)">×</button>
+    <button class="modal-close" onclick="_chartCloseAsk()" aria-label="Close" title="Close (Esc) — asks whether to apply your changes">×</button>
     <h3>📊 Chart</h3>
     <div style="display:flex;gap:14px;flex-wrap:wrap">
       <div style="flex:1;min-width:280px">
@@ -1850,6 +1850,7 @@ code{background:var(--bg);padding:1px 5px;border-radius:3px;font-size:10px;color
           <label><input type="checkbox" id="chart-legend"> legend</label>
           <label><input type="checkbox" id="chart-grid"> grid</label>
           <label><input type="checkbox" id="chart-points"> points</label>
+          <label id="chart-paired-wrap" style="display:none" title="Paired (before–after) data: each row is one subject (a donor, a mouse) and each ticked column one condition — that row's dots are joined by a line, as in Prism's before–after graph"><input type="checkbox" id="chart-paired"> join each row’s values (paired)</label>
         </div>
         <div id="chart-log-why" style="font-size:10px;color:var(--muted);display:none"></div>
         <label style="font-size:11px">Palette
@@ -1870,6 +1871,7 @@ code{background:var(--bg);padding:1px 5px;border-radius:3px;font-size:10px;color
         <span class="help-chip" tabindex="0" role="button" aria-label="About names and colours" data-tip="Show a group or series under another name (ΔfliC for dfliC; *fliC* for italics) without editing the data: the data name stays, so its colour, the source data and the lab style still match. A colour set here is that sample's colour in every chart and in the legend key, saved with the figure — Look › Sample colours lists them all.">?</span></div>
       <div id="chart-names" style="font-size:11px"></div>
       <div id="chart-merge-note" style="font-size:10px;color:var(--muted);margin-top:3px;display:none"></div>
+      <div id="chart-namegroup" style="font-size:10px;margin-top:3px;display:none"></div>
     </div>
     <div style="margin-top:8px">
       <div class="sec-lbl">Significance brackets
@@ -1886,7 +1888,7 @@ code{background:var(--bg);padding:1px 5px;border-radius:3px;font-size:10px;color
     </div>
     <label style="font-size:11px;display:block;margin-top:8px">Caption note<input type="text" id="chart-caption" style="width:100%" placeholder="e.g. Mean ± SEM, n = 3, two-tailed t-test"></label>
     <div id="chart-link-note" style="font-size:10px;margin-top:6px;display:none"></div>
-    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px">
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px;position:sticky;bottom:-20px;background:var(--surface);padding:8px 0 4px;border-top:1px solid var(--border);z-index:2">
       <button class="btn" onclick="cancelChartModal()">Cancel</button>
       <button class="btn btn-primary" onclick="applyChartModal()">Apply</button>
     </div>
@@ -1925,6 +1927,13 @@ code{background:var(--bg);padding:1px 5px;border-radius:3px;font-size:10px;color
           </select></label>
         <label style="font-size:11px">Title
           <input type="text" id="gm-title" style="width:100%" placeholder="e.g. pFL-GFP"></label>
+        <label id="gm-labelby-wrap" style="font-size:11px;display:none" title="Which GenBank qualifier names each feature in the table, on the map and in the caption. Names typed in the table are replaced when you change this.">Label features by
+          <select id="gm-labelby" style="width:100%" onchange="_gmLabelBy(this.value)">
+            <option value="auto">gene, else product, else locus tag (hypothetical proteins by locus tag)</option>
+            <option value="gene">gene, else locus tag</option>
+            <option value="locus">locus tag</option>
+            <option value="product">product</option>
+          </select></label>
         <label style="font-size:11px">Glyph colours
           <select id="gm-palette" style="width:100%">
             <option value="sbol">SBOL Visual (by feature type)</option>
@@ -2480,7 +2489,7 @@ code{background:var(--bg);padding:1px 5px;border-radius:3px;font-size:10px;color
   <li>Use <span class="help-ui">⤢ Rescale…</span> to multiply every coordinate at once — the design keeps its proportions at a new total length.</li>
   <li>Export as <span class="help-ui">SVG</span> for real vector geometry and editable text, or at 300–600 DPI for a raster figure.</li>
 </ol>
-<div class="help-callout"><b>What import reads</b> GenBank import takes the LOCUS length, the circular/linear flag, and the FEATURES table (using <span class="help-ui">/label</span>, <span class="help-ui">/gene</span> or <span class="help-ui">/product</span> for names, and honouring <span class="help-ui">complement()</span> for the reverse strand). Nothing is inferred and no feature is invented — a <span class="help-ui">join()</span> is drawn as its overall span, so exon structure isn't represented. FASTA gives you a correctly sized empty backbone to annotate.</div>
+<div class="help-callout"><b>What import reads</b> GenBank import takes the LOCUS length, the circular/linear flag, and the FEATURES table (naming each feature by <span class="help-ui">/label</span>, else <span class="help-ui">/gene</span>, else a <span class="help-ui">/product</span> that is not “hypothetical protein”, else the <span class="help-ui">/locus_tag</span> — <b>Label features by</b> in the gene-map dialog picks another — and honouring <span class="help-ui">complement()</span> for the reverse strand). Nothing is inferred and no feature is invented — a <span class="help-ui">join()</span> is drawn as its overall span, so exon structure isn't represented. FASTA gives you a correctly sized empty backbone to annotate.</div>
 <!-- /HELP:USECASES -->
       </div>
       <div class="help-pane" id="help-pane-faq">
@@ -2510,7 +2519,7 @@ code{background:var(--bg);padding:1px 5px;border-radius:3px;font-size:10px;color
 
 <h3 class="help-h">Gene maps &amp; genetic circuits</h3>
 <details class="faq-item"><summary class="faq-q">How does the bp scale work?</summary><div class="faq-a"><p class="help-p">Every feature is positioned by its base-pair coordinates against the <b>backbone length</b>, so that single number sets the scale of the whole drawing. Change the length and features stay at their bp positions while the drawing rescales; resize the element and the bp-per-pixel readout in the properties bar updates. To scale a <i>design</i> rather than the drawing, use <span class="help-ui">⤢ Rescale…</span>, which multiplies every coordinate so the construct keeps its proportions at a new total size.</p></div></details>
-<details class="faq-item"><summary class="faq-q">What does GenBank import actually read?</summary><div class="faq-a"><p class="help-p">The LOCUS length, the circular/linear flag, and the FEATURES table — feature keys mapped onto SBOL glyphs, <span class="help-ui">/label</span>, <span class="help-ui">/gene</span> or <span class="help-ui">/product</span> used for names, and <span class="help-ui">complement()</span> honoured as the reverse strand. The sequence itself is ignored, the record-wide <span class="help-ui">source</span> feature is skipped, and a <span class="help-ui">join()</span> is drawn as its overall span, so spliced exon structure is not represented. Nothing is inferred: the map shows what the file declares and no more. FASTA gives a correctly sized empty backbone for you to annotate.</p></div></details>
+<details class="faq-item"><summary class="faq-q">What does GenBank import actually read?</summary><div class="faq-a"><p class="help-p">The LOCUS length, the circular/linear flag, and the FEATURES table — feature keys mapped onto SBOL glyphs, names from <span class="help-ui">/label</span>, else <span class="help-ui">/gene</span>, else an informative <span class="help-ui">/product</span>, else the <span class="help-ui">/locus_tag</span> (a mobile_element by its <span class="help-ui">/mobile_element_type</span>; <b>Label features by</b> picks another), and <span class="help-ui">complement()</span> honoured as the reverse strand. The sequence itself is ignored, the record-wide <span class="help-ui">source</span> feature is skipped, and a <span class="help-ui">join()</span> is drawn as its overall span, so spliced exon structure is not represented. Nothing is inferred: the map shows what the file declares and no more. FASTA gives a correctly sized empty backbone for you to annotate.</p></div></details>
 <details class="faq-item"><summary class="faq-q">Are gene maps vector in the export?</summary><div class="faq-a"><p class="help-p">Yes. Like charts, a gene map's geometry is written once and replayed into either the canvas or an SVG backend, so <span class="help-ui">Export SVG</span> gives you real <code>&lt;polyline&gt;</code>/<code>&lt;rect&gt;</code> glyphs and live <code>&lt;text&gt;</code> labels you can restyle in Illustrator or Inkscape. Raster exports redraw the map at the target DPI rather than upscaling a preview, so it stays crisp at 600 dpi.</p></div></details>
 
 <h3 class="help-h">Export &amp; print quality</h3>
@@ -19690,6 +19699,9 @@ function showConfirmModal(title, body, onOk, opts){
   fresh.textContent=opts.ok||'Confirm';
   fresh.className='btn '+(opts.primary?'btn-primary':'btn-danger');
   document.getElementById('cm-cancel').textContent=opts.cancel||'Cancel';
+  // opts.onCancel: the other answer does something too (Discard), beside closing the box
+  if(opts.onCancel){ const cb=document.getElementById('cm-cancel'), c2=cb.cloneNode(true); cb.parentNode.replaceChild(c2,cb);
+    c2.addEventListener('click',()=>{ m.remove(); opts.onCancel(); }); }
   fresh.addEventListener('click',()=>{ m.remove(); onOk(); });
   m.style.display='flex';
   // the keyboard lands in the dialog: on the main action, or on Cancel when it is a destructive one
@@ -22445,6 +22457,9 @@ async function exportSubmissionPackage(){
       const head=[]; head.push('# Source data for '+(el.label||('chart '+(ci+1)))+' ('+el.chart.kind+')');
       if(el.chart.error&&el.chart.error!=='none') head.push('# Error bars: '+(el.chart.error==='sd'?'SD, sample (n-1 denominator)':el.chart.error==='sem'?'SEM = SD/sqrt(n), SD with n-1':'taken from a data column'));
       { const wt=_chartWellsText(el.chart); if(wt) head.push('# Plate wells: '+wt+' (the raw table below is as read; the plotted values are after this)'); }
+      { const mw=_chartMissingWords(_chartMissing(el.chart)); if(mw) head.push('# Missing: '+mw+'; every mean and n below counts only the values given'); }
+      if(_chartPaired(el.chart)) head.push(`# Paired: each row is one ${_chartColName(D.columns, el.chart.mapping.xCol??0)}; its values in the ${el.chart.mapping.yCols.length} group columns are joined by a line`);
+      { const dx=_chartLogXDropped(el); if(dx) head.push(`# Log X axis: ${dx}; they are in the table below, not in the plotted values`); }
       { const lf=_chartLogFloor(el); if(lf) head.push(`# Log axis: ${_chartLogFloorWords(lf)} cannot be placed on it and ${lf.means+lf.values>1?'are':'is'} drawn at the axis floor (y = ${_fmtTick(lf.floor)}) as open marks; every mean and n below includes the values ≤ 0`); }
       { const ss=_chartSourceState(el);
         if(ss.state==='linked') head.push(`# Linked to the densitometry of ${ss.from} (source-data/panel_…-densitometry.csv); current with it`);
@@ -24993,7 +25008,8 @@ function _dataCaption(el){
     if(ser.length>1) d+=` (${cats.length>1&&(ch.kind==='groupedBar'||ch.kind==='bar')?'bars':'series'}: ${many(ser,8)})`;
     else if(ser.length===1&&pl&&pl.numericX) d+=` (values: ${ser[0]})`;
     else if(!cats.length&&!ser.length&&ys.length) d+=` (${ys.length>1?'series':'values'}: ${many(ys,8)})`;
-    if(pl&&pl.ylog) d+=', on a log scale';
+    // which axis is logarithmic: a log X used to go unsaid (charts6-06)
+    if(pl&&pl.ylog&&pl.xlog) d+=', on log–log axes'; else if(pl&&pl.ylog) d+=', on a log scale'; else if(pl&&pl.xlog) d+=', x axis on a log scale';
     // a mean of 0 on a log axis: where it is drawn, and that it is in the mean (charts5-05)
     const lf=_chartLogFloor(el);
     bits.push(d+'.');
@@ -25024,6 +25040,9 @@ function _dataCaption(el){
         else if(ch.kind==='scatter'&&!agg) bits.push('Each point is one value.');
       } else if(ch.kind==='survival') bits.push('Kaplan–Meier estimates.');
     }
+    { const M=_chartMissing(ch); if(M&&pl&&pl.rows.length) bits.push(`${_ucFirst(_chartMissingWords(M))}; n counts only the values given.`); }
+    if(_chartPaired(ch)&&pl&&pl.rows.length) bits.push(`Lines join the values of each ${_rtText(_chartColName(cols, m.xCol??0))} (paired).`);
+    { const dx=_chartLogXDropped(el); if(dx) bits.push(`${_ucFirst(dx)}.`); }
     if(lf) bits.push(`On the log axis, ${_chartLogFloorWords(lf)} ${lf.means+lf.values>1?'are':'is'} drawn at the axis floor (${_fmtTick(lf.floor)}) as open marks; means and n include them.`);
     // Significance brackets are the author's own: said so, by the groups they join.
     // By the groups they join now (charts5-01); one that cannot be drawn is flagged, not captioned.
@@ -26920,7 +26939,7 @@ const _DIALOGS = {
   'crop-modal':      { close:()=>{ if(cropEdState.leveling) toggleCropLevel(false); else closeCropModal(); },
                        backdrop:false },   // the box, a tilt, pending multi-crop regions — Apply commits them
   'calib-modal':     { close:()=>closeCalib(), backdrop:false },        // two clicked points + a typed length
-  'chart-modal':     { close:()=>cancelChartModal(), backdrop:false },  // pasted data, committed by Apply; a menu chart never applied goes
+  'chart-modal':     { close:()=>_chartCloseAsk(), backdrop:false },  // pasted data, committed by Apply; a menu chart never applied goes
   'genemap-modal':   { close:()=>cancelGenemapModal(), backdrop:false }, // a feature table, committed by Apply
   'cmd-palette':     { close:()=>closeCmdPalette() },
   'preflight-modal': { close:()=>closePreflight() },   // only a file name to lose; it always closed on the backdrop
@@ -29799,6 +29818,14 @@ function recolorIcon(color){
 // transparency over prohibition.
 // ═══════════════════════════════════════════════════════════════
 
+// A read time written in words, as BMG's MARS writes them: "0 h", "15 min", "1 h 15 min",
+// "30 s", "2 h 5 min 30 s" → seconds; anything else → null.
+function _hmsLabel(s){
+  const m=/^\s*(?:(\d+(?:[.,]\d+)?)\s*h(?:ours?|rs?)?)?\s*(?:(\d+(?:[.,]\d+)?)\s*min(?:utes?|s)?)?\s*(?:(\d+(?:[.,]\d+)?)\s*s(?:ec(?:onds?|s)?)?)?\s*$/i.exec(String(s??''));
+  if(!m||(m[1]==null&&m[2]==null&&m[3]==null)) return null;
+  const n=v=>v==null?0:parseFloat(String(v).replace(',','.'));
+  return n(m[1])*3600+n(m[2])*60+n(m[3]);
+}
 // Parse delimited text (CSV/TSV) → {columns:[...], rows:[[...]], delim}.
 // RFC4180-ish: quoted fields, embedded newlines/delimiters, doubled "" escapes.
 // Numeric coercion only on a strict number match; everything else stays a string.
@@ -29863,8 +29890,49 @@ function _parseDelimited(text){
   // above it is skipped and the reading says so; wells in rows are turned to one column
   // per well. The block above used to be read as the table, cut to the width of its first
   // line: "Application: Tecan i-control" against 2 columns (charts5-02/03, phage5-03).
-  let instrument=null;
-  { const ct=v=>String(v??'').trim(), well=v=>/^[A-Pa-p]0?\d{1,2}$/.test(ct(v)), tHead=v=>/^(time|cycle|kinetic|zeit|temps|tiempo)\b/i.test(ct(v));
+  let instrument=null, bmgDur=null;
+  // A BMG (CLARIOstar, FLUOstar, SPECTROstar …) MARS table export: settings lines ("User:",
+  // "Test Name:", "Absorbance"), a header row "Well, Content, Raw Data (600) 1 …" (or "Well
+  // Row, Well Col, Content, …"), a second header row of read times (",Time,0 h,15 min,
+  // 1 h 15 min …", or "Time [s]" in numbers) and one row per well (A01 …). It is turned to
+  // one column per well against time, in minutes (hours from a 3 h run), and the Content
+  // column (Blank B, Sample X1 …) is kept to group the wells by. It was read as one column
+  // of settings lines, a bar chart of "User: USER" (phage6-01).
+  { const ct=v=>String(v??'').trim(), nre=/^[+-]?(\d+[.,]?\d*|[.,]\d+)([eE][+-]?\d+)?$/, blank=r=>r.every(v=>ct(v)==='');
+    const hk=rows.findIndex(r=>/^well(\s*(id|name))?$/i.test(ct(r[0]))||(/^well\s*row$/i.test(ct(r[0]))&&/^well\s*col(umn)?$/i.test(ct(r[1]))));
+    if(hk>=0){
+      const H=rows[hk], split=/^well\s*row$/i.test(ct(H[0]));
+      const wid=r=>{ const a=ct(r[0]); if(split){ const b=ct(r[1]); return /^[A-Pa-p]$/.test(a)&&/^\d{1,2}$/.test(b)?a.toUpperCase()+b.padStart(2,'0'):''; } return /^[A-Pa-p]0?\d{1,2}$/.test(a)?a:''; };
+      let j=hk+1; const pre=[];
+      while(j<rows.length&&pre.length<3&&!wid(rows[j])&&!blank(rows[j])) pre.push(rows[j++]);
+      const wells=[]; while(j<rows.length&&wid(rows[j])) wells.push(rows[j++]);
+      const ci=H.findIndex(v=>/^content$/i.test(ct(v))), first=Math.max(split?2:1, ci+1);
+      const vcols=[]; for(let c=first;c<Math.max(...wells.map(r=>r.length),H.length);c++) if(wells.some(r=>nre.test(ct(r[c])))) vcols.push(c);
+      const tr=pre.find(r=>r.some(v=>/^time\b/i.test(ct(v))));
+      // a time row, or a run of reads: a Gen5 standard curve ("Well, Conc/Dil, 450") is no run
+      if(wells.length>=3&&vcols.length>=2&&(tr||vcols.length>=6)){
+        let secs=null;
+        if(tr){ const lab=ct(tr.find(v=>/^time\b/i.test(ct(v)))), u=/[\[(]\s*(s|sec|min|h)\s*[\])]/i.exec(lab);
+          const T=vcols.map(c=>{ const s=ct(tr[c]), d=_hmsLabel(s); if(d!=null) return d;
+            if(u&&nre.test(s)){ const v=parseFloat(s.replace(',','.')); return /^h/i.test(u[1])?v*3600:/^m/i.test(u[1])?v*60:v; } return NaN; });
+          if(T.every(isFinite)) secs=T; }
+        const unit=secs&&Math.max(...secs)>=3*3600?'h':'min', xName=secs?`Time (${unit})`:'Cycle';
+        const xs=secs?secs.map(t=>+(unit==='h'?t/3600:t/60).toFixed(6)):vcols.map((c,k)=>{ const m=/(\d+)\s*$/.exec(ct(H[c])); return m?+m[1]:k+1; });
+        const content={}; if(ci>=0) wells.forEach(r=>{ const v=ct(r[ci]); if(v) content[wid(r)]=v; });
+        const below=rows.slice(j).filter(r=>!blank(r));
+        // what was read, for the Y title: "Absorbance" among the settings and the "(600)" of
+        // "Raw Data (600) 1" → Absorbance (600 nm); else the header's own words
+        const stemH=ct(H[vcols[0]]).replace(/\s*\d+\s*$/,''), wl=/\((\d{3})(?:\s*nm)?\)/.exec(stemH);
+        const kind=rows.slice(0,hk).map(r=>ct(r[0])).find(v=>/^(absorbance|optical density|fluorescence(\s+intensity)?|luminescence)$/i.test(v));
+        const measure=kind&&wl?`${kind} (${wl[1]} nm)`:stemH;
+        instrument={lines:hk, transposed:true, reader:'BMG', measure, at:ct(H[0]), below:below.length, belowFirst:below.length?ct(below[0].find(v=>ct(v)!=='')).replace(/:$/,''):'',
+          content:Object.keys(content).length?content:null};
+        if(secs) bmgDur={col:xName, unit, form:'labels', was:`the read times (“${ct(tr[vcols[0]])}” … “${ct(tr[vcols[vcols.length-1]])}”)`};
+        const out=[[xName, ...wells.map(wid)], ...vcols.map((c,k)=>[String(xs[k]), ...wells.map(r=>ct(r[c]))])];
+        rows.length=0; out.forEach(r=>rows.push(r));
+      }
+    } }
+  if(!instrument){ const ct=v=>String(v??'').trim(), well=v=>/^[A-Pa-p]0?\d{1,2}$/.test(ct(v)), tHead=v=>/^(time|cycle|kinetic|zeit|temps|tiempo)\b/i.test(ct(v));
     const blank=r=>r.every(v=>ct(v)==='');
     let k=rows.findIndex(r=>r.some(tHead)&&r.filter(well).length>=3), across=k>=0;
     if(!across) for(let i=0;i<rows.length&&k<0;i++){
@@ -29882,6 +29950,17 @@ function _parseDelimited(text){
         instrument={lines:k, transposed:!across, at:ct(across?block[0].find(tHead):block[0][0]), below:below.length, belowFirst:below.length?ct(below[0].find(v=>ct(v)!=='')).replace(/:$/,''):''};
         rows.length=0; block.forEach(r=>rows.push(r)); }
     } }
+  // A plate laid out as the plate (an endpoint read, BioTek Gen5's "Results": a row ",1,2 …
+  // 12" over rows A … H): no table to chart. It is found so the reading can say so — it
+  // was drawn as a bar chart of the settings lines above it (charts6-02).
+  let plateGrid=null;
+  if(!instrument){ const ct=v=>String(v??'').trim();
+    for(let g=0;g<rows.length-3&&!plateGrid;g++){ const r=rows[g];
+      if(ct(r[0])!==''||ct(r[1])!=='1') continue;
+      let n=1; while(ct(r[n+1])===String(n+1)) n++;
+      if(n<6) continue;
+      let k=0; while(g+1+k<rows.length&&ct(rows[g+1+k][0]).toUpperCase()===String.fromCharCode(65+k)) k++;
+      if(k>=3) plateGrid={line:g+1, rows:k, cols:n, curve:rows.some(q=>/^standard\s*curve/i.test(ct(q[0]))), gen5:rows.slice(0,g).some(q=>/^(software version|reader type|reader serial number)/i.test(ct(q[0])))}; } }
   const columns=rows.shift().map(h=>String(h).trim());
   const numRe=/^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/;
   // A semicolon or tab file is how Excel writes CSV where the comma is the decimal mark
@@ -29907,7 +29986,16 @@ function _parseDelimited(text){
   // goes into the axis title. Decided per column: every cell must be a duration, and with
   // only two parts (1:10, 1:100 are dilutions and MOIs in phage tables) the header must
   // say time. It used to stay text, and a line against it drew an empty plot.
-  const durations=[];
+  const durations=bmgDur?[bmgDur]:[];
+  // Read times in words in a column of their own ("0 h", "15 min", "1 h 15 min" — a BMG
+  // export turned by hand): read as time like h:mm:ss (phage6-01).
+  columns.forEach((c,ci)=>{
+    const cells=body.map(r=>r[ci]).filter(v=>v!==''&&v!=null);
+    if(cells.length<2||!cells.every(v=>typeof v==='string'&&/[a-z]/i.test(v)&&_hmsLabel(v)!=null)) return;
+    const sec=cells.map(_hmsLabel), unit=Math.max(...sec)>=3*3600?'h':'min';
+    body.forEach(r=>{ const v=r[ci]; if(v===''||v==null) return; const t=_hmsLabel(v); r[ci]=+(unit==='h'?t/3600:t/60).toFixed(6); });
+    durations.push({col:c, unit, form:'labels', was:`${c} (“${cells[0]}” … “${cells[cells.length-1]}”)`});
+  });
   const durRe=/^(\d{1,3}):([0-5]\d)(?::([0-5]\d(?:\.\d+)?))?$/;
   columns.forEach((c,ci)=>{
     const cells=body.map(r=>r[ci]).filter(v=>v!==''&&v!=null);
@@ -29933,7 +30021,16 @@ function _parseDelimited(text){
     body.forEach(r=>{ const v=r[ci]; if(typeof v==='number') r[ci]=+(unit==='h'?v/3600:v/60).toFixed(6); });
     columns[ci]=name; durations.push({col:name, unit, form:'seconds', was:c});
   });
-  return {columns, rows:body, delim, units, decimalComma, comments, cutBlock, durations, instrument};
+  // Summary rows under the samples (FlowJo's table editor ends in "Mean" and "SD" rows):
+  // not samples, so left out and said — FigureLab computes its own from the samples. They
+  // were drawn as two more bars, "Mean" and "SD" (charts6-01).
+  const summary=[];
+  { const sRe=/^(mean|average|avg|sd|s\.d\.|std\.?\s*dev\.?|stdev|median|cv|%\s*cv|cv\s*%|sem|s\.e\.m\.|se|geo\.?\s*mean|robust\s*cv|robust\s*sd)$/i;
+    const isSum=r=>typeof r[0]==='string'&&sRe.test(r[0].trim())&&r.slice(1).every(v=>v===''||typeof v==='number')&&r.slice(1).some(v=>typeof v==='number');
+    let e=body.length; while(e>0&&isSum(body[e-1])) e--;
+    if(e<body.length&&e>=2&&body.slice(0,e).every(r=>!isSum(r))&&body.slice(0,e).some(r=>typeof r[0]==='string'&&r[0].trim()!=='')){
+      body.splice(e).forEach(r=>summary.push(r[0].trim())); } }
+  return {columns, rows:body, delim, units, decimalComma, comments, cutBlock, durations, instrument, plateGrid, summary};
 }
 
 // Min/max via reduce — spreading a big array into Math.min(...) throws RangeError
@@ -30114,6 +30211,10 @@ function _chartErrMap(ch){
 const _CH_ID_RE=/^(rep|reps|replicates?|replikate?|replicat[aeo]|r[ée]plicas?|r[ée]pliques?|wiederholung|wdh|(bio(logical)?|tech(nical)?)[\s_.]*rep(licate)?s?|rep(licate)?[\s_#.]*(no|nr|n|num|number|id)|id|sample[\s_#.]*(no|nr|n|num|number|id)|probe[\s_#.]*(nr|no)|cycle[\s_#.]*(no|nr|n|num|number)\.?|kinetic[\s_]*(cycle|read)s?|well|#|index|row|run|tube)$/i;
 // A header that names a measured or x quantity, not a group: a two-column table of these
 // is x against y (a scatter), of anything else one group per column.
+// Missing values as tables write them: NA, n.d., ND, -, n/a, #N/A … (a blank cell too).
+const _CH_NA_RE=/^(na|n\/a|n\.a\.?|nan|nd|n\.d\.?|n\.\s*d\.?|-|--|—|–|null|none|\?|#n\/a|#na|#div\/0!|#value!|missing|bdl|<\s*lod|below lod|not detected)$/i;
+// A column naming the subject of each row, for paired data: donor, patient, mouse …
+const _CH_SUBJECT_RE=/^(donors?|subjects?|patients?|participants?|individuals?|persons?|volunteers?|mice|mouse|animals?|pairs?|cases?|pt|paciente|spender|patient[\s_]*id|donor[\s_]*id|subject[\s_]*id|mouse[\s_]*id|animal[\s_]*id)$/i;
 const _CH_QTY_RE=new RegExp('(^|[^a-zäöü])(time|zeit|temps|tiempo|hours?|hrs?|h|min|mins|minutes?|stunden?|days?|tage?|d|weeks?|wochen?|months?|passages?|cycles?|generations?|gen|rounds?|visits?|stages?|dilutions?|doses?|dosis|conc|concentration|konz|od|od\\d+|abs|absorbance|a\\d{3}|fluor|fluorescence|signal|intensity|area|fl[äa]che|length|l[äa]nge|width|diam|diameter|mass|weight|gewicht|temp|temperature|ph|x|y|counts?|cfu|pfu|titer|titre|rate|ratio|yield|volume|value|wert|mm|µm|um|nm|ml|µg|ug|mg)(?=$|[^a-zäöü])|\\(.*\\)','i');
 // Which kinds plot a numeric x, and which read categories.
 function _chartNumericX(kind){ return kind==='line'||kind==='scatter'; }
@@ -30164,7 +30265,7 @@ function _chartShape(ch, warn){
   // wells at each time point taken from every other well.
   let blankCols=null;
   if(!wide&&m.wells&&_chartWellCols(cols,yCols).length){
-    if(m.wells.by==='row'||m.wells.by==='col') sdefs=_chartWellGroups(cols,yCols,m.wells.by);
+    if(m.wells.by==='row'||m.wells.by==='col'||m.wells.by==='content') sdefs=_chartWellGroups(cols,yCols,m.wells.by,_chartWellContent(ch));
     if(m.wells.blank!=null&&m.wells.blank!==''){ const b=sdefs.find(sd=>sd.key===String(m.wells.blank));
       if(b){ blankCols=b.cols; sdefs=sdefs.filter(sd=>sd!==b); } }
   }
@@ -30177,12 +30278,12 @@ function _chartShape(ch, warn){
   // the lane table ("5 min", "1 h"), a line or scatter takes those numbers — times in one
   // unit, the commonest (blot5-03). Any lane not shown as a number: none are.
   const lnx=numericX&&ch.link?_chartLaneNumX(ch, rows.map(r=>r[xc]).filter(v=>typeof v==='string'&&v)):null;
-  rows.forEach(r=>{
+  rows.forEach((r,ri)=>{
     // A value ≤ 0 on a log axis is kept: it is averaged with the others, and the mean is
     // drawn at the axis floor if it is ≤ 0 (_chartDraw). Dropping it first made 0, 100, 0
     // a mean of 100 with n = 1 (charts5-05).
     if(wide){ yCols.forEach(yc=>{ const y=num(r[yc]); if(!isFinite(y)) return;
-      obs.push({cat:_chartColName(cols,yc), s:'', x:NaN, y, e:NaN}); }); return; }
+      obs.push({cat:_chartColName(cols,yc), s:'', x:NaN, y, e:NaN, row:ri}); }); return; }
     const cat=String(r[xc]??''); let xv=num(r[xc]);
     if(numericX&&!isFinite(xv)&&lnx&&lnx.has(cat)) xv=lnx.get(cat);
     // A row whose x is not a number is not drawn on a numeric axis: counted, with an
@@ -30194,7 +30295,7 @@ function _chartShape(ch, warn){
     sdefs.forEach(sd=>sd.cols.forEach(yc=>{
       const y=num(r[yc])-blank; if(!isFinite(y)) return;
       any=true;
-      if(xLog&&xv<=0){ warn.dropped++; return; }
+      if(xLog&&xv<=0){ warn.dropped++; (warn.dropX=warn.dropX||[]).includes(xv)||warn.dropX.push(xv); return; }
       const ec=ecMap[yc]; obs.push({cat, s:sLabel(r,sd), x:xv, y, e:ec!=null?num(r[ec]):NaN});
     }));
     if(!numericX&&(any||cat!=='')) addCat(cat);
@@ -30228,8 +30329,37 @@ const _CH_TEMP_RE=/(^|[^a-z])(t\s*°|temp|temperature|temperatur)([^a-z]|$)|°\s
 function _chartTempLeftOut(ch){
   const cols=(ch.data&&ch.data.columns)||[], m=ch.mapping||{};
   const L=cols.map((c,i)=>i).filter(i=>i!==(m.xCol??0)&&_CH_TEMP_RE.test(String(cols[i]))&&!(m.yCols||[]).includes(i));
-  return L.length?`${L.map(i=>_chartColName(cols,i)).join(', ')} (temperature) not plotted — tick it under Y columns to plot it`:'';
+  // a second measurement the first guess left out (age beside thickness, newcomer6-01)
+  const O=(m.leftOut||[]).filter(i=>i<cols.length&&!(m.yCols||[]).includes(i)&&!L.includes(i)&&i!==(m.xCol??0));
+  return [L.length?`${L.map(i=>_chartColName(cols,i)).join(', ')} (temperature) not plotted — tick it under Y columns to plot it`:'',
+    O.length?`also in the file: ${O.map(i=>_chartColName(cols,i)).join(', ')} — not plotted; tick ${O.length>1?'them':'it'} under Y columns to chart ${O.length>1?'them':'it'}`:''].filter(Boolean).join(' · ');
 }
+// Cells of the plotted columns that hold no value — blank, NA, n.d. … — in rows that are
+// drawn: left out of every mean and n, never read as 0. {n, by:{'NA':2,'n.d.':2,blank:2}}
+// or null. They used to be left out with no word, and "n.d." (below detection, often) could
+// be taken for a value (charts6-04).
+function _chartMissing(ch){
+  if(!ch||['heatmap','survival'].includes(ch.kind)) return null;
+  const D=ch.data||{}, cols=D.columns||[], rows=D.rows||[], m=ch.mapping||{};
+  const wide=!_chartNumericX(ch.kind)&&m.layout==='columns', xc=m.xCol??0, ec=new Set(Object.values(m.errCols||{}).map(Number));
+  const yc=(m.yCols||[]).filter(i=>i<cols.length&&!ec.has(i)); if(!yc.length) return null;
+  // only columns that hold values (a text column ticked by mistake is said elsewhere)
+  const vc=yc.filter(i=>rows.some(r=>typeof r[i]==='number')); if(!vc.length) return null;
+  const by={}; let n=0;
+  rows.forEach(r=>{ if(!wide&&String(r[xc]??'').trim()==='') return;
+    vc.forEach(i=>{ const v=r[i]; if(typeof v==='number') return; const t=String(v??'').trim();
+      if(t===''||_CH_NA_RE.test(t)){ const k=t===''?'blank':t; by[k]=(by[k]||0)+1; n++; } }); });
+  return n?{n, by}:null;
+}
+function _chartMissingWords(M){
+  if(!M) return '';
+  const parts=Object.entries(M.by).map(([k,c])=>`${c} ${k==='blank'?'blank':k}`);
+  const nd=Object.keys(M.by).some(k=>/^n\.?\s*d\.?$|^nd$|bdl|lod|not detected/i.test(k));
+  return `${M.n} missing value${M.n>1?'s':''} (${parts.join(', ')}) left out — not counted as 0${nd?'; n.d. (often below detection) is left out, not drawn at 0':''}`;
+}
+// A paired chart: one column per condition (Data layout › Columns), each row one subject,
+// its values joined (Beeswarm › "join each row's values").
+function _chartPaired(ch){ const m=ch&&ch.mapping||{}; return !!(m.paired&&m.layout==='columns'&&ch.kind==='beeswarm'); }
 // Plate-reader wells among the value columns: [{col, row:'B', num:3}].
 const _CH_WELL_RE=/^([A-Pa-p])0?(\d{1,2})$/;
 function _chartWellCols(cols, yCols){
@@ -30238,20 +30368,24 @@ function _chartWellCols(cols, yCols){
 }
 // The value columns as series, the wells grouped by plate row ("Row B": B1, B2, B3) or
 // column ("Column 2": A2, B2, C2); a column that is no well stays a series of its own.
-function _chartWellGroups(cols, yCols, by){
+// by:'content' groups them by the Content a BMG export gives each well (Blank B, Sample X1).
+function _chartWellGroups(cols, yCols, by, content){
   const W=new Map(_chartWellCols(cols,yCols).map(w=>[w.col,w])), out=[], idx=new Map();
-  yCols.forEach(yc=>{ const w=W.get(yc);
-    const key=w?(by==='row'?`Row ${w.row}`:`Column ${w.num}`):_chartColName(cols,yc);
+  yCols.forEach(yc=>{ const w=W.get(yc), cn=_chartColName(cols,yc);
+    const key=w?(by==='content'?(content&&content[cn]?content[cn]:cn):by==='row'?`Row ${w.row}`:`Column ${w.num}`):cn;
     if(!idx.has(key)){ idx.set(key,{key, cols:[]}); out.push(idx.get(key)); } idx.get(key).cols.push(yc); });
   return out;
 }
+// The Content of each well as the reader's file names it ({A01:'Blank B'}), or null.
+function _chartWellContent(ch){ const I=ch&&ch.data&&ch.data.instrument; return I&&I.content&&Object.keys(I.content).length?I.content:null; }
 // What the plate-well settings did, in words (caption, source data), or ''.
 function _chartWellsText(ch){
   const m=ch.mapping||{}, w=m.wells, cols=(ch.data&&ch.data.columns)||[];
   if(!w||!_chartNumericX(ch.kind)||!_chartWellCols(cols,m.yCols||[]).length) return '';
   const bits=[];
   if(w.by==='row'||w.by==='col') bits.push(`replicate wells averaged by plate ${w.by==='row'?'row':'column'}`);
-  if(w.blank!=null&&w.blank!==''){ const g=(w.by==='row'||w.by==='col'?_chartWellGroups(cols,m.yCols||[],w.by):(m.yCols||[]).map(yc=>({key:_chartColName(cols,yc), cols:[yc]}))).find(q=>q.key===String(w.blank));
+  if(w.by==='content'&&_chartWellContent(ch)) bits.push('replicate wells averaged by the Content the reader file gives them');
+  if(w.blank!=null&&w.blank!==''){ const g=(w.by==='row'||w.by==='col'||w.by==='content'?_chartWellGroups(cols,m.yCols||[],w.by,_chartWellContent(ch)):(m.yCols||[]).map(yc=>({key:_chartColName(cols,yc), cols:[yc]}))).find(q=>q.key===String(w.blank));
     if(g) bits.push(`blank-subtracted: the mean of ${g.cols.map(c=>_chartColName(cols,c)).join(', ')} at each time point taken from every other well`); }
   return bits.join('; ');
 }
@@ -30270,7 +30404,8 @@ function _chartGuessWords(im){
   if(m.repCols&&_chartHasRepGroups(cols, m.yCols||[])){ const G=_chartRepGroups(cols, m.yCols||[]);
     ys=G.length===1&&G[0].key==='Mean'?[`the mean of ${G[0].cols.map(i=>_chartColName(cols,i)).join(', ')}`]:[`${G.map(g=>g.key).join(', ')} (each the mean of its replicate columns)`]; }
   const sr=m.seriesCol!=null&&m.seriesCol!==''?_chartColName(cols,+m.seriesCol):'';
-  return `${_rtText(formatLabel(im.label))||'?'}: ${K[ch.kind]||'chart'} of ${ys.length>3?ys.length+' columns':ys.join(', ')}${x?` ${_chartNumericX(ch.kind)?'against':'by'} ${x}`:''}${sr?` and ${sr}`:''}`;
+  const lo=(m.leftOut||[]).filter(i=>i<cols.length&&!(m.yCols||[]).includes(i)).map(i=>_chartColName(cols,i));
+  return `${_rtText(formatLabel(im.label))||'?'}: ${m.paired&&m.layout==='columns'?'paired dot plot':K[ch.kind]||'chart'} of ${ys.length>3?ys.length+' columns':ys.join(', ')}${x?` ${_chartNumericX(ch.kind)?'against':'by'} ${x}`:''}${sr?` and ${sr}`:''}${m.paired&&m.layout==='columns'?`, each ${_chartColName(cols,m.xCol??0)}’s values joined`:''}${lo.length?` (also in the file: ${lo.join(', ')} — tick ${lo.length>1?'them':'it'} under Y columns to chart ${lo.length>1?'them':'it'})`:''}`;
 }
 // Why a chart draws nothing, in words, or ''.
 function _chartEmptyWhy(ch, short){
@@ -30305,6 +30440,8 @@ function _chartUnusedTextCols(ch){
   cols.forEach((c,i)=>{
     if(i===xc||i===sc||(m.yCols||[]).includes(i)||_CH_ID_RE.test(String(c).trim())) return;
     if(!rows.some(r=>typeof r[i]==='string'&&r[i].trim()!=='')||rows.some(r=>typeof r[i]==='number')) return;
+    // a column naming each row once (mouse MWT1 …) is the replicates' ID: averaging over it is the point (charts6-03)
+    if(rows.length>=3&&new Set(rows.map(r=>String(r[i]??''))).size===rows.length) return;
     const by=new Map(); rows.forEach(r=>{ const k=String(r[xc]); if(!by.has(k)) by.set(k,new Set()); by.get(k).add(String(r[i]??'')); });
     if([...by.values()].some(q=>q.size>1)){ const vs=[...new Set(rows.map(r=>String(r[i]??'')))]; out.push({name:_chartColName(cols,i), n:vs.length, values:vs}); }
   });
@@ -30332,15 +30469,18 @@ function _chartAgg(vals, es, mode){
 // the chart type. The dialog shows every one of these as a control to change.
 function _chartGuess(parsed){
   const cols=parsed.columns||[], rows=parsed.rows||[], nc=cols.length, units=parsed.units||null;
-  const isNum=cols.map((_,i)=>{ let n=0,t=0; rows.forEach(r=>{ const v=r[i]; if(v===''||v==null) return; if(typeof v==='number') n++; else t++; }); return n>0&&t===0; });
-  const isText=cols.map((_,i)=>rows.some(r=>typeof r[i]==='string'&&r[i].trim()!==''));
+  // NA, n.d., "-" and blanks are missing values, not text: a value column with a few of
+  // them is still a value column (charts6-04). They are left out, and counted (_chartMissing).
+  const miss=v=>v===''||v==null||(typeof v==='string'&&_CH_NA_RE.test(v.trim()));
+  const isNum=cols.map((_,i)=>{ let n=0,t=0; rows.forEach(r=>{ const v=r[i]; if(miss(v)) return; if(typeof v==='number') n++; else t++; }); return n>0&&t===0; });
+  const isText=cols.map((_,i)=>rows.some(r=>typeof r[i]==='string'&&r[i].trim()!==''&&!_CH_NA_RE.test(r[i].trim())));
   const idLike=cols.map(c=>_CH_ID_RE.test(String(c).trim()));
   const errLike=cols.map(c=>_chartErrBase(c)!=null);
   const distinct=i=>new Set(rows.map(r=>r[i])).size;
   const nondecr=i=>{ for(let k=1;k<rows.length;k++){ if(!(rows[k][i]>=rows[k-1][i])) return false; } return rows.length>1; };
   const textCols=cols.map((_,i)=>i).filter(i=>isText[i]);
   const numCols=cols.map((_,i)=>i).filter(i=>isNum[i]&&!idLike[i]);
-  const g={kind:'bar', mapping:{xCol:0, yCols:[], seriesCol:null, errCol:null, errCols:{}, layout:'xcol', repCols:false, wells:null}, error:'none', showPoints:false, xTitle:'', yTitle:''};
+  const g={kind:'bar', mapping:{xCol:0, yCols:[], seriesCol:null, errCol:null, errCols:{}, layout:'xcol', repCols:false, wells:null, leftOut:null, paired:false}, error:'none', showPoints:false, xTitle:'', yTitle:''};
   const M=g.mapping;
   const tempLike=cols.map(c=>_CH_TEMP_RE.test(String(c)));
   const valueCols=x=>{ const v=numCols.filter(i=>i!==x&&!errLike[i]); const nt=v.filter(i=>!tempLike[i]); return nt.length?nt:v; };
@@ -30371,30 +30511,65 @@ function _chartGuess(parsed){
     M.xCol=plateX; g.kind='line';
     const v=valueCols(plateX), w=wellIdx.filter(i=>!v.includes(i));
     M.yCols=v.concat(w).sort((a,b)=>a-b);
+    // A BMG export names what is in each well (Blank B, Sample X1 …): its replicate wells
+    // are averaged by that, as the reader's own software does; the blank stays one click
+    // away under Plate wells › blank (subtracting it changes every number).
+    if(parsed.instrument&&parsed.instrument.measure){ g.yTitle=parsed.instrument.measure; g.yTitleFile=true; }
+    const CT=parsed.instrument&&parsed.instrument.content;
+    if(CT&&new Set(Object.values(CT)).size<Object.keys(CT).length){ M.wells={by:'content', blank:null}; g.error='sd'; }
   } else if(textCols.length){
-    M.xCol=textCols[0];
+    // The groups are the first text column whose values repeat: a column naming each row
+    // once (sample = WT_unstim_1 …, mouse = MWT1 …, Paciente = P01 …) is the replicate's
+    // ID, no x — one bar per mouse (charts6-03). With no other, it is the x.
+    const uniq=i=>rows.length>=3&&distinct(i)===rows.length;
+    const grp=textCols.filter(i=>!uniq(i)&&!idLike[i]);
+    M.xCol=grp.length?grp[0]:textCols[0];
     let vals=valueCols(M.xCol);
     // A column numbering the replicates 1, 2, 3 … inside every group (whatever its header
-    // says) counts them; it is no x and no value.
-    const repIdx=i=>{ const by=new Map(); for(const r of rows){ const v=r[i]; if(typeof v!=='number'||!Number.isInteger(v)) return false; const k=String(r[M.xCol]); if(!by.has(k)) by.set(k,[]); by.get(k).push(v); }
+    // says) counts them; it is no x and no value — also when it starts again inside each
+    // replicate of a group (condition, replicate, cell = 1 … 52, 1 … 44: a per-cell export),
+    // drawn as a line of length against cell number (fluor6-08).
+    const runs=(i,keyFn)=>{ const by=new Map(); for(const r of rows){ const v=r[i]; if(typeof v!=='number'||!Number.isInteger(v)) return false; const k=keyFn(r); if(!by.has(k)) by.set(k,[]); by.get(k).push(v); }
       const L=[...by.values()]; if(!L.length||L.some(a=>a.length<2)) return false;
       return L.every(a=>a.slice().sort((x,y)=>x-y).every((v,j)=>v===j+1)); };
+    const keyAll=r=>textCols.map(t=>String(r[t]??'')).join('\u0001');
+    const repIdx=i=>runs(i,r=>String(r[M.xCol]))||(textCols.length>1&&runs(i,keyAll));
     if(vals.length>=2&&!_CH_QTY_RE.test(String(cols[vals[0]]))&&repIdx(vals[0])) vals=vals.slice(1);
     // Tidy data: a text column of groups and two numeric columns or more (x and a value)
     // where the first takes several values inside a group — a time course or a dose series.
+    // Only when that x is an x: its values recur across the groups (the same times), or its
+    // header names time or dose. Two measurements per patient (thickness, age) were drawn
+    // as a line of age against thickness (newcomer6-01).
     const xi=vals.length>=2?vals[0]:-1;
-    const byGroup=xi>=0&&(()=>{ const m=new Map(); rows.forEach(r=>{ const k=String(r[M.xCol]); if(!m.has(k)) m.set(k,new Set()); m.get(k).add(r[xi]); }); return [...m.values()].some(s=>s.size>1); })();
+    const byGroup=xi>=0&&(()=>{ const m=new Map(); rows.forEach(r=>{ const k=String(r[M.xCol]); if(!m.has(k)) m.set(k,new Set()); m.get(k).add(r[xi]); }); return [...m.values()].some(s=>s.size>1); })()
+      &&(distinct(xi)<=rows.length/2||/(^|[^a-z])(time|zeit|temps|tiempo|hours?|hrs?|h|min|mins|minutes?|days?|d|weeks?|sec|secs|seconds?|dose|doses|conc|concentration|moi|dilution)([^a-z]|$)/i.test(String(cols[xi])));
     if(byGroup){ M.seriesCol=M.xCol; M.xCol=xi; M.yCols=[vals[vals.length-1]]; g.kind='line'; }
-    else { M.yCols=vals.length?vals:[cols.findIndex((_,i)=>i!==M.xCol)].filter(i=>i>=0); g.kind=M.yCols.length>1?'groupedBar':'bar';
+    else {
+      // Measurements in different units (thickness in µm beside age in years), or a
+      // subject's age, sex, weight beside the measurement: the first is the value, and the
+      // rest are named to tick (newcomer6-01) — not averaged into bars beside it.
+      const unitOf=i=>{ const m=/[\[(]([^()[\]]+)[\])]\s*$/.exec(String(cols[i]??'')); return m?m[1].trim().toLowerCase():''; };
+      const demo=i=>/^(age|edad|alter|âge|idade|età|sex|sexo|geschlecht|bmi|imc|weight|peso|gewicht|height|altura|größe|body\s*weight)\b/i.test(String(cols[i]??'').trim());
+      if(vals.length>=2){ const keep=vals.filter(i=>!demo(i)); let v2=keep.length?keep:vals;
+        if(new Set(v2.map(unitOf).filter(Boolean)).size>1) v2=[v2[0]];
+        if(v2.length<vals.length){ M.leftOut=vals.filter(i=>!v2.includes(i)); vals=v2; } }
+      M.yCols=vals.length?vals:[cols.findIndex((_,i)=>i!==M.xCol)].filter(i=>i>=0); g.kind=M.yCols.length>1?'groupedBar':'bar';
       // Replicate columns (Condition, Rep1, Rep2, Rep3; WT_r1 … KO_r1 …) are averaged into
       // one bar per group, mean ± SD with the points — not one bar per replicate (fluor4-02).
       if(_chartHasRepGroups(cols, M.yCols)){ M.repCols=true; if(_chartRepGroups(cols, M.yCols).length===1) g.kind='bar'; }
       // A second text column of groups (antibiotic × strain): its values are the series of
       // a grouped bar, as a tidy time course's strain column is a line's. It used to be left
       // out, every strain pooled into one mean ± SD per antibiotic with no word.
-      if(M.yCols.length===1){ const s2=textCols.find(i=>i!==M.xCol&&!idLike[i]&&(()=>{ const d=distinct(i); return d>1&&d<rows.length&&d<=12; })()
+      if(M.yCols.length===1){ const s2=textCols.find(i=>i!==M.xCol&&!idLike[i]&&!uniq(i)&&(()=>{ const d=distinct(i); return d>1&&d<rows.length&&d<=12; })()
           &&(()=>{ const by=new Map(); for(const r of rows){ const k=String(r[M.xCol]); if(!by.has(k)) by.set(k,new Set()); by.get(k).add(String(r[i])); } return [...by.values()].some(q=>q.size>1); })());
-        if(s2!=null){ M.seriesCol=s2; g.kind='groupedBar'; } } }
+        if(s2!=null){ M.seriesCol=s2; g.kind='groupedBar'; }
+        // Many values per group (a per-cell or per-patient table): every value as a dot,
+        // with the mean — a bar hides how they spread.
+        else if(!M.repCols&&rows.length/Math.max(1,distinct(M.xCol))>=10) g.kind='beeswarm'; }
+      // Paired values: one row per donor (or patient, mouse …), each named once, and one
+      // column per condition — each donor's values joined by a line (charts6-05).
+      if(!grp.length&&uniq(M.xCol)&&vals.length>=2&&!M.repCols&&_CH_SUBJECT_RE.test(String(cols[M.xCol]).trim())){
+        M.layout='columns'; M.paired=true; g.kind='beeswarm'; } }
   } else if(nc>=2&&(nondecr(0)||(isNum[0]&&(sOrd=lowGroupOrd())!=null))){
     // All numbers, the first column running upward (time, dose): x = that column.
     M.xCol=0; g.kind='line';
@@ -30441,8 +30616,9 @@ function _chartApplyGuess(ch, g, keepKind){
   ch.error=g.error; ch.agg='none';
   ch.style=ch.style||{}; ch.style.showPoints=!!g.showPoints;
   ch.axes=ch.axes||{x:{},y:{}};
-  if(g.xTitle&&!ch.axes.x.title) ch.axes.x.title=g.xTitle;
-  if(!ch.axes.y.title){ ch.axes.y.title=g.yTitle||''; ch.axes.y.autoTitle=g.yTitle||''; }
+  if(g.xTitle&&!ch.axes.x.title){ ch.axes.x.title=g.xTitle; ch.axes.x.autoTitle=g.xTitle; }
+  // (a title the reader's file gives — Absorbance (600 nm) — stays whatever columns are ticked)
+  if(!ch.axes.y.title){ ch.axes.y.title=g.yTitle||''; if(g.yTitleFile) delete ch.axes.y.autoTitle; else ch.axes.y.autoTitle=g.yTitle||''; }
   ch.names={}; ch.order=[];
   // "MOI 0 mean" beside "MOI 0 SD" is shown as MOI 0; the data keep their own name.
   const cols=(ch.data&&ch.data.columns)||[];
@@ -30551,11 +30727,17 @@ function _chartStats(el){
     // the whisker, or added from the menu, keeps its SD.)
     const ek=kind==='beeswarm'?(ch.error==='sem'?'sem':(ch.error==='none'&&ch.whiskerOff)?'none':'sd'):'sd';
     boxes.forEach(b=>{ b.err=ek==='none'?0:ek==='sem'?b.sem:b.sd; b.errKind=ek; });
+    // Paired (before–after): each row's values, one per group column, joined by a line —
+    // a donor before and after stimulation (charts6-05). [[{ci, y}, …] per row]
+    let pairs=null;
+    if(kind==='beeswarm'&&S.wide&&!multi&&_chartPaired(ch)){ const by=new Map(), ciOf=new Map(catKeys.map((c,i)=>[c,i]));
+      obs.forEach(o=>{ if(o.row==null||!ciOf.has(o.cat)) return; if(!by.has(o.row)) by.set(o.row,[]); by.get(o.row).push({ci:ciOf.get(o.cat), y:o.y}); });
+      pairs=[...by.values()].map(L=>L.sort((a,b)=>a.ci-b.ci)).filter(L=>L.length>1); }
     const all=yPos(boxes.flatMap(b=>b.raw));
     if(kind==='beeswarm') boxes.forEach(b=>{ if(b.err>0){ all.push(b.mean+b.err); if(!(S.yLog&&b.mean-b.err<=0)) all.push(b.mean-b.err); } });
     let yd=[_arrMin(yPos(all),0),_arrMax(yPos(all),1)];
     if(kind==='violin'&&!S.yLog){ const pad=((yd[1]-yd[0])*0.14)||1; yd=[yd[0]-pad, yd[1]+pad]; }  // headroom for KDE tails
-    return {kind, boxes, categories:cats, catKeys, series:null, nSeries:multi?S.skeys.length:1,
+    return {kind, boxes, pairs, categories:cats, catKeys, series:null, nSeries:multi?S.skeys.length:1,
       seriesNames:multi?S.skeys.map((k,si)=>({name:sNames[si], key:k, color:scol[si]})):undefined, yDomain:yd, warn};
   }
   // bar / groupedBar / stackedBar: categories on x, one bar per series per category.
@@ -30845,8 +31027,9 @@ function _chartDraw(el, emit){
   // Integrity: a non-zero bar baseline visually exaggerates differences — disclose it.
   if(stat.categories && stat.kind!=='box' && !yLog && axY.min!=null && axY.min!=='' && +axY.min>0)
     notes.push(`⚠ y-axis starts at ${axY.min}, not 0 — bar differences are visually exaggerated`);
-  if(stat.warn && stat.warn.dropped>0) notes.push(`${stat.warn.dropped} value${stat.warn.dropped>1?'s':''} at x ≤0 omitted (log axis)`);
-  if(floorN.means||floorN.values) notes.push(`○ ${_chartLogFloorWords(floorN)} drawn at the axis floor (${_rtText(yA.labels[0]!=null&&yA.ticks[0]===ymin?yA.labels[0]:_fmtTick(ymin))}), open`);
+  if(stat.warn && stat.warn.dropped>0) notes.push(`${stat.warn.dropped} value${stat.warn.dropped>1?'s':''} at x ≤ 0 omitted (log X axis)`);
+  // the floor written as the caption and the source data write it (it read 10¹ here and 10 there)
+  if(floorN.means||floorN.values) notes.push(`○ ${_chartLogFloorWords(floorN)} drawn at the axis floor (${_fmtTick(ymin)}), open`);
   // An empty plot says why (a time column of text, no numeric values), on the figure.
   if((stat.series&&stat.series.every(s=>!s.points.length))||(stat.groups&&stat.groups.every(g=>g.bars.every(b=>b.missing)))||(stat.boxes&&!stat.boxes.some(b=>b.n))){
     const ew=_chartEmptyWhy(ch, true); if(ew) notes.push('⚠ '+ew); }
@@ -31044,17 +31227,26 @@ function _chartDraw(el, emit){
     } else if(stat.kind==='beeswarm'){
       const bw=bW*0.4, pr=Math.max(2,(st.pointSize||4)-1);
       stat.boxes.forEach(b=>{
-        const ci=b.ci, cx=bX(b), e=b.err!=null?b.err:b.sd;
+        const ci=b.ci, e=b.err!=null?b.err:b.sd;
+        // paired: the mean ± error beside the joined dots, on the outer side
+        const cx=bX(b)+(stat.pairs?(ci<(nC-1)/2?-1:1)*bw*1.1:0), mw=stat.pairs?0.35:0.85;
         clipOn(px0,py0,pw,ph);
-        emit.line(cx-bw*0.85,yScale(b.mean),cx+bw*0.85,yScale(b.mean),'#222222',2.2);   // mean bar
+        emit.line(cx-bw*mw,yScale(b.mean),cx+bw*mw,yScale(b.mean),'#222222',2.2);   // mean bar
         if(e>0){ const lo=(yLog&&b.mean-e<=0)?ymin:b.mean-e;
           emit.line(cx,yScale(lo),cx,yScale(b.mean+e),'#222222',1.2);
           emit.line(cx-bw*0.3,yScale(b.mean+e),cx+bw*0.3,yScale(b.mean+e),'#222222',1.2);
           if(!(yLog&&b.mean-e<=0)) emit.line(cx-bw*0.3,yScale(b.mean-e),cx+bw*0.3,yScale(b.mean-e),'#222222',1.2);
           lift(ci, yScale(b.mean+e), cx); }  // ± SD or SEM, as Error bars says
         clipOff();
-        if(b.raw) b.raw.forEach((v,k)=>{ if(!inY(v)) return; if(yLog&&v<=0) emit.circle(cx+_jit(k)*bw, py1, pr, '#ffffff', b.color, 1.2); else emit.circle(cx+_jit(k)*bw, yScale(v), pr, b.color, '#333333', 0.5); lift(ci, yScale(v)-pr, cx); });
+        if(b.raw&&!stat.pairs) b.raw.forEach((v,k)=>{ if(!inY(v)) return; if(yLog&&v<=0) emit.circle(cx+_jit(k)*bw, py1, pr, '#ffffff', b.color, 1.2); else emit.circle(cx+_jit(k)*bw, yScale(v), pr, b.color, '#333333', 0.5); lift(ci, yScale(v)-pr, cx); });
       });
+      // Paired: each row's dots on the group's centre, joined by a grey line, as Prism's
+      // before–after graph draws them.
+      if(stat.pairs){ const yy=v=>(yLog&&v<=0)?py1:yScale(v), cxOf=ci=>bX({ci, si:0});
+        clipOn(px0,py0,pw,ph);
+        stat.pairs.forEach(L=>{ for(let k=1;k<L.length;k++){ const a=L[k-1], b=L[k]; if(inY(a.y)&&inY(b.y)) emit.line(cxOf(a.ci),yy(a.y),cxOf(b.ci),yy(b.y),'#8a8a8a',1); } });
+        clipOff();
+        stat.boxes.forEach(b=>{ const cx=cxOf(b.ci); (b.raw||[]).forEach(v=>{ if(!inY(v)) return; if(yLog&&v<=0) emit.circle(cx, py1, pr, '#ffffff', b.color, 1.2); else emit.circle(cx, yScale(v), pr, b.color, '#333333', 0.5); lift(b.ci, yScale(v)-pr, cx); }); }); }
     } else if(stat.kind==='box'){
       const bw=bW*0.5, pr=Math.max(1.8,(st.pointSize||4)-1.5);
       clipOn(px0,py0,pw,ph);
@@ -31336,6 +31528,13 @@ function _chartLogFloorCount(stat, yLog, st){
   if(stat.boxes) stat.boxes.forEach(b=>{ if(stat.kind==='beeswarm'&&b.mean<=0) o.means++; (b.raw||[]).forEach(v=>{ if(v<=0) o.values++; }); });
   return o;
 }
+// Values a log x axis cannot place (x ≤ 0: a vehicle or 0-dose row), in words, or ''.
+function _chartLogXDropped(el){
+  let st=null; try{ st=_chartStatsCached(el); }catch(e){ return ''; }
+  const w=st&&st.warn; if(!w||!(w.dropped>0)) return '';
+  const xs=(w.dropX||[]).map(v=>_fmtTick(v));
+  return `${w.dropped} value${w.dropped>1?'s':''} at x ≤ 0${xs.length?` (x = ${xs.join(', ')})`:''} ${w.dropped>1?'are':'is'} left out of the plot — a log x axis has no place for them`;
+}
 function _chartLogFloorWords(o){
   return [o.means?`${o.means} mean${o.means>1?'s':''} ≤ 0`:'', o.values?`${o.values} value${o.values>1?'s':''} ≤ 0`:''].filter(Boolean).join(' and ');
 }
@@ -31534,45 +31733,69 @@ function addChartElement(kind){
 // brackets stay; with others the table is guessed afresh, as typing a new table in the box
 // is. The chart cites the new file and is not "edited" — the round-5 tester pasted the new
 // file into the box, and the caption still named the old one, "edited in FigureLab" (charts5-11).
+// A text file's characters: UTF-8, else Windows-1252 — what Excel's plain "CSV" is in
+// western locales (é, µ, ñ). Read as UTF-8, every accent became "�" in the axis titles,
+// the names and the source data, with no word (newcomer6-02). → {text, enc}
+function _readTextFile(f){
+  return f.arrayBuffer().then(buf=>{ const u8=new Uint8Array(buf);
+    try{ return {text:new TextDecoder('utf-8',{fatal:true}).decode(u8), enc:'utf-8'}; }
+    catch(e){ return {text:new TextDecoder('windows-1252').decode(u8), enc:'windows-1252'}; } });
+}
+const _CP1252_NOTE='not UTF-8: read as Windows-1252 (Excel’s plain “CSV”), so é, µ, ñ stay as written';
 function _chartReplaceFromFile(){
   const inp=document.createElement('input'); inp.type='file'; inp.accept='.csv,.tsv,.txt,text/csv,text/tab-separated-values,text/plain';
   inp.onchange=()=>{ const f=inp.files&&inp.files[0]; if(f) _chartReplaceFile(f); }; inp.click();
 }
 function _chartReplaceFile(f){
-  return new Promise(res=>{ const rd=new FileReader();
-    rd.onload=e=>{ const ch=_chartDraft; if(!ch){ res(false); return; }
-      const P=_parseDelimited(e.target.result);
+  return new Promise(res=>{
+    const onText=(text, enc)=>{ const ch=_chartDraft; if(!ch){ res(false); return; }
+      const P=_parseDelimited(text);
+      if(P.plateGrid&&!P.instrument){ toast(_csvPlateGridWhy(P.plateGrid, f.name)+' — the chart\'s data are as they were','err'); res(false); return; }
       if(!P.columns.length||!P.rows.length){ toast(`${f.name} had no readable rows — the chart's data are as they were`,'err'); res(false); return; }
       const sameHead=JSON.stringify(P.columns)===JSON.stringify(ch.data.columns||[]), was=ch.data.sourceName||'';
       ch.data=Object.assign({}, ch.data, {columns:P.columns, rows:P.rows, units:P.units||null, durations:P.durations&&P.durations.length?P.durations:null, sourceName:f.name, source:'file'});
       delete ch.data.edited; if(P.instrument) ch.data.instrument=P.instrument; else delete ch.data.instrument;
+      if(enc==='windows-1252') ch.data.encoding=enc; else delete ch.data.encoding;
+      if(P.summary&&P.summary.length) ch.data.summary=P.summary; else delete ch.data.summary;
       ch._fileRows=JSON.stringify([P.columns,P.rows]);
       document.getElementById('chart-data-ta').value=_chartDataToText(ch.data);
-      ch._parseNote={decimalComma:P.decimalComma||0, units:P.units||null, empty:false, skip:_csvSkipNote(P)};
-      if(!sameHead){ _chartReadControls(); _chartApplyGuess(ch, _chartGuess(P), true); _chartModalPickers(); sv('chart-xtitle', ch.axes.x.title||''); sv('chart-ytitle', ch.axes.y.title||''); }
+      ch._parseNote={decimalComma:P.decimalComma||0, units:P.units||null, empty:false, skip:_csvSkipNote(P)};   // (a plate grid never gets here)
+      // New columns: guessed afresh, as a fresh add guesses them — the chart type, a plate's
+      // wells, the time axis. The type used to stay (a bar chart of a plate reader's wells,
+      // with no Plate wells row, phage6-02), and titles the old file gave stayed.
+      if(!sameHead){ _chartReadControls();
+        const ax=ch.axes; if(ax.x.autoTitle!=null&&ax.x.title===ax.x.autoTitle) ax.x.title='';
+        if(ax.y.autoTitle!=null&&ax.y.title===ax.y.autoTitle) ax.y.title='';
+        _chartApplyGuess(ch, _chartGuess(P), false); sv('chart-kind', ch.kind); _chartModalPickers(); sv('chart-xtitle', ch.axes.x.title||''); sv('chart-ytitle', ch.axes.y.title||''); }
       _chartModalRefresh();
-      toast(`Data read from ${f.name}${was&&was!==f.name?` in place of ${was}`:''}${sameHead?' — same columns: the settings, names and brackets stay':' — new columns: chart guessed afresh'}; Apply to keep it`,'ok');
+      toast(`Data read from ${f.name}${was&&was!==f.name?` in place of ${was}`:''}${sameHead?' — same columns: the settings, names and brackets stay':` — new columns: guessed afresh as a ${_chartGuessWords({label:'', chart:ch}).replace(/^[^:]*:\s*/,'')}`}${enc==='windows-1252'?' — '+_CP1252_NOTE:''}${_csvSkipNote(P)}; Apply to keep it`,'ok');
       res(true); };
-    rd.onerror=()=>{ toast(`Could not read ${f.name}`,'err'); res(false); };
-    rd.readAsText(f); });
+    _readTextFile(f).then(r=>onText(r.text, r.enc), ()=>{ toast(`Could not read ${f.name}`,'err'); res(false); }); });
 }
 // Load a dropped/selected CSV/TSV file into a new chart: a panel in the grid (it used to
 // switch the figure to freeform), an object on the freeform canvas. Resolves true once
 // the chart is added. opts.holdMode (a drop that also held images) adds it without
 // opening the editor over the figure.
 // What reading a table left out: the comment lines over it, a commented block below it.
-function _csvSkipNote(P){ return (P.comments?` — ${P.comments} comment line${P.comments>1?'s':''} (#) over the table skipped`:'')+(P.cutBlock?`; the “${P.cutBlock}” block below it left out`:'')+(P.instrument?' — '+_csvInstrumentNote(P.instrument):''); }
+function _csvSummaryNote(L){ return L&&L.length?`${L.length} summary row${L.length>1?'s':''} below the samples (${L.join(', ')}) left out: the chart computes its own from the samples`:''; }
+function _csvSkipNote(P){ return (P.summary&&P.summary.length?' — '+_csvSummaryNote(P.summary):'')+(P.comments?` — ${P.comments} comment line${P.comments>1?'s':''} (#) over the table skipped`:'')+(P.cutBlock?`; the “${P.cutBlock}” block below it left out`:'')+(P.instrument?' — '+_csvInstrumentNote(P.instrument):''); }
+// A plate laid out as the plate, in words: why no chart is drawn from it, and what to add instead.
+function _csvPlateGridWhy(G, name){
+  return `${name?`“${name}” is`:'This is'} a plate layout${G.gen5?' from BioTek Gen5':''} (an endpoint read: rows A–${String.fromCharCode(64+G.rows)} × columns 1–${G.cols}${G.curve?', with a standard curve':''}), not a table FigureLab can chart — FigureLab does not fit standard curves. Compute the concentrations in your reader software (or Prism, Excel) and add that table: one row per sample, a group column and a value column`;
+}
 // What reading a plate reader's export skipped or turned (_parseDelimited), in words.
 function _csvInstrumentNote(I){
   if(!I) return '';
   const b=[];
+  if(I.reader==='BMG') b.push('a BMG MARS table export');
   if(I.lines) b.push(`${I.lines} instrument line${I.lines>1?'s':''} above the table skipped (it starts at “${I.at}”)`);
   if(I.transposed) b.push('the wells ran down the rows: turned to one column per well');
+  if(I.content){ const g=[...new Set(Object.values(I.content))]; b.push(`its Content column (${g.slice(0,4).join(', ')}${g.length>4?', …':''}) kept to group the wells by`); }
   if(I.below) b.push(`${I.below} line${I.below>1?'s':''} below it${I.belowFirst?` (“${I.belowFirst}”)`:''} left out`);
   return b.join('; ');
 }
 // Time columns read from another form, in words: "Time read as h:mm:ss time, in hours".
-function _csvDurationsNote(D){ return (D||[]).map(d=>d.form==='seconds'?`${d.was} read as seconds, in ${d.unit==='h'?'hours':'minutes'} (${d.col})`:`${d.col} read as ${d.form} time, in ${d.unit==='h'?'hours':'minutes'}`).join(', '); }
+function _csvDurationsNote(D){ return (D||[]).map(d=>d.form==='labels'?`${d.was||d.col} read as time, in ${d.unit==='h'?'hours':'minutes'}${d.was&&!String(d.was).startsWith(d.col)?` (${d.col})`:''}`:d.form==='seconds'?`${d.was} read as seconds, in ${d.unit==='h'?'hours':'minutes'} (${d.col})`:`${d.col} read as ${d.form} time, in ${d.unit==='h'?'hours':'minutes'}`).join(', '); }
 // "swim_diameters_mm.csv" → "swim diameters (mm)": a file name ending in a unit, as a title; else ''.
 function _chartTitleFromFile(name){
   const w=String(name||'').replace(/\.[a-z0-9]{1,5}$/i,'').split(/[\s_\-]+/).filter(Boolean);
@@ -31585,16 +31808,16 @@ function _chartTitleFromFile(name){
 function _loadDataFile(f, fail, opts){
   const hold=!!(opts&&opts.holdMode);
   return new Promise(settle=>{
-  const reader=new FileReader();
-  reader.onload=ev=>{
+  const onText=(text, enc)=>{
     let added=false;
     try{
-    const parsed=_parseDelimited(ev.target.result);
+    const parsed=_parseDelimited(text);
     if(!parsed.columns.length || !parsed.rows.length){ (fail||toast)('That file had no readable rows','err'); return; }
+    if(parsed.plateGrid&&!parsed.instrument){ (fail||toast)(_csvPlateGridWhy(parsed.plateGrid, f.name),'err'); return; }
     const W=canvasLogicalW||parseInt((document.getElementById('fm-canvas-w')||{}).value)||1200;
     const H=canvasLogicalH||parseInt((document.getElementById('fm-canvas-h')||{}).value)||900;
     const w=380,h=280, ch=_defaultChart('bar');
-    ch.data={columns:parsed.columns, rows:parsed.rows, source:'file', sourceName:f.name, units:parsed.units||null, durations:parsed.durations&&parsed.durations.length?parsed.durations:null, ...(parsed.instrument?{instrument:parsed.instrument}:{})};
+    ch.data={columns:parsed.columns, rows:parsed.rows, source:'file', sourceName:f.name, units:parsed.units||null, durations:parsed.durations&&parsed.durations.length?parsed.durations:null, ...(parsed.instrument?{instrument:parsed.instrument}:{}), ...(enc==='windows-1252'?{encoding:enc}:{}), ...(parsed.summary&&parsed.summary.length?{summary:parsed.summary}:{})};
     // A first guess from the table's shape — X, values, error columns, layout, series,
     // chart type — every part of it a control in the dialog that opens next.
     _chartApplyGuess(ch, _chartGuess(parsed), false);
@@ -31605,7 +31828,8 @@ function _loadDataFile(f, fail, opts){
     if(layoutMode!=='freeform'){
       const im=_addDataPanel('chart', ch, w, h, f.name||'chart');
       logAction('chartImport',{rows:parsed.rows.length, cols:parsed.columns.length, source:'file'});
-      toast(`Imported ${parsed.rows.length} rows from ${f.name} — chart panel ${_rtText(formatLabel(im.label))||'?'} in the grid${parsed.units?' (a units row under the header went into the axis titles)':''}${parsed.decimalComma?` — ${parsed.decimalComma} decimal comma${parsed.decimalComma>1?'s':''} read as points`:''}${_csvSkipNote(parsed)}`,'ok');
+      // what it drew, as the toast of a drop with pictures says it (newcomer6-07)
+      toast(`Imported ${parsed.rows.length} rows from ${f.name} — chart panel ${_rtText(formatLabel(im.label))||'?'} in the grid: ${_chartGuessWords(im).replace(/^[^:]*:\s*/,'')}${(()=>{ const w=_chartMissingWords(_chartMissing(ch)); return w?' — '+w:''; })()}${enc==='windows-1252'?' — '+_CP1252_NOTE:''}${parsed.units?' (a units row under the header went into the axis titles)':''}${parsed.decimalComma?` — ${parsed.decimalComma} decimal comma${parsed.decimalComma>1?'s':''} read as points`:''}${_csvSkipNote(parsed)}`,'ok');
       _samplePinSync();
       // Cancel on this first opening takes the import back (as for a chart added from the menu).
       if(!hold){ openDataPanelEditor(images.indexOf(im)); _chartFreshId=im.id; _chartFreshSnap=undoStack[undoStack.length-1]||null; }
@@ -31616,14 +31840,12 @@ function _loadDataFile(f, fail, opts){
     logAction('chartImport',{rows:parsed.rows.length, cols:parsed.columns.length, source:'file'});
     _samplePinSync();
     updateFreeformElemList(); if(!hold) drawFreeformOverlay(); scheduleRender(0);
-    toast(`Imported ${parsed.rows.length} rows from ${f.name}${parsed.units?' (a units row under the header went into the axis titles)':''}${parsed.decimalComma?` — ${parsed.decimalComma} decimal comma${parsed.decimalComma>1?'s':''} read as points`:''}${_csvSkipNote(parsed)}`,'ok');
+    toast(`Imported ${parsed.rows.length} rows from ${f.name}: ${_chartGuessWords({label:'', chart:ch}).replace(/^[^:]*:\s*/,'')}${enc==='windows-1252'?' — '+_CP1252_NOTE:''}${parsed.units?' (a units row under the header went into the axis titles)':''}${parsed.decimalComma?` — ${parsed.decimalComma} decimal comma${parsed.decimalComma>1?'s':''} read as points`:''}${_csvSkipNote(parsed)}`,'ok');
     if(!hold){ openChartModal(); _chartFreshId=freeformElements[ni]&&freeformElements[ni].id; _chartFreshSnap=undoStack[undoStack.length-1]||null; }
     added=true;
     } finally { settle(added); }
   };
-  reader.onerror=()=>{ (fail||toast)('Could not read the data file','err'); settle(false); };
-  reader.onabort=()=>settle(false);
-  reader.readAsText(f);
+  _readTextFile(f).then(r=>onText(r.text, r.enc), ()=>{ (fail||toast)('Could not read the data file','err'); settle(false); });
   });
 }
 
@@ -32184,6 +32406,25 @@ function openChartModal(){
   _chartModalSync();
   document.getElementById('chart-modal').classList.add('open');
   _chartPreview();
+  _chartOpenKey=_chartDraftKey();
+}
+// What the dialog holds, as one string: every control, and the draft's names, colours,
+// order, brackets and lines — to tell whether anything was changed since it opened.
+let _chartOpenKey='';
+function _chartDraftKey(){
+  const d=_chartDraft; if(!d) return '';
+  const ctl=[...document.querySelectorAll('#chart-modal input, #chart-modal select, #chart-modal textarea')].map(e=>e.type==='checkbox'?(e.checked?'1':'0'):e.value);
+  return JSON.stringify([ctl, d.names||{}, d.order||[], d.annos||[], d.refs||[], d.mapping&&d.mapping.wells||null, _chartDraftColours, _chartDraftNames]);
+}
+// Esc and ×: with changes not yet applied, ask — Apply or Discard (Esc again: back to the
+// dialog). They used to close it and drop every change with no word, while the preview had
+// shown the finished chart (newcomer6-03). The Cancel button still discards at once.
+function _chartCloseAsk(){
+  if(!_chartDraft||_chartDraftKey()===_chartOpenKey){ cancelChartModal(); return; }
+  const el=_selectedChartEl(), L=el&&_isDataPanel(el)?_rtText(formatLabel(el.label)):'';
+  showConfirmModal(`Apply your changes to ${L?`chart ${L}`:'this chart'}?`,
+    'You changed this chart in the dialog and have not applied it. Apply keeps the changes; Discard closes the dialog without them. Esc goes back to the dialog.',
+    ()=>applyChartModal(), {ok:'Apply', cancel:'Discard', primary:true, onCancel:()=>cancelChartModal()});
 }
 function closeChartModal(){ clearTimeout(_chartParseT); document.getElementById('chart-modal').classList.remove('open'); _chartDraft=null; _chartFreshId=null; _chartFreshSnap=null; _dataPanelEdit=null; }
 // Cancel (and ×, Esc): nothing changes; a chart just added from the menu, never applied, goes again.
@@ -32211,11 +32452,11 @@ const _CHART_HINTS={
   bar:'One row per replicate: a group column (strain) and a value column. Rows of the same group are averaged; error bars and points show the replicates. Replicate columns (Rep1, Rep2 … or WT_r1 …) average into one bar per group. Or one column per group (Data layout › Columns).',
   groupedBar:'A group column and one value column per series (or a series column for tidy data). Repeated rows are averaged.',
   stackedBar:'A group column and one value column per stacked segment.',
-  line:'An x column (time, dose) and one column per series — or tidy rows with a series column. Rows sharing an x are averaged (mean ± SD/SEM); replicate columns WT_r1, WT_r2 … average into one series; WT and WT_SD pair as value and error.',
+  line:'An x column (time, dose) and one column per series — or tidy rows with a series column. Rows sharing an x are averaged (mean ± SD/SEM); replicate columns WT_r1, WT_r2 … average into one series; WT and WT_SD pair as value and error. Before–after values per donor (no numeric x): Beeswarm, Data layout › Columns, “join each row’s values”.',
   scatter:'An x column and one or more y columns. With error bars on, points sharing an x are averaged.',
   box:'One row per value: a group column and a value column (or one column per group); a series column puts each series beside the others in its group.',
   violin:'One row per value: a group column and a value column (or one column per group); a series column puts each series beside the others in its group.',
-  beeswarm:'One row per value: a group column and a value column (or one column per group); a series column puts each series beside the others in its group. Draws every value with the mean and, as Error bars says, ± SD or SEM (or no whisker).',
+  beeswarm:'One row per value: a group column and a value column (or one column per group); a series column puts each series beside the others in its group. Draws every value with the mean and, as Error bars says, ± SD or SEM (or no whisker). Paired (before–after) data: one row per subject and one column per condition, Data layout › Columns, then tick “join each row’s values”.',
   heatmap:'A row-label column and one column per sample; each cell is one value.',
   survival:'One row per subject: time, event (1 = event, 0 = censored) and an optional group.',
 };
@@ -32260,7 +32501,7 @@ function _chartModalPickers(){
   document.getElementById('chart-xcol').innerHTML=opts(m.xCol??0);
   document.getElementById('chart-seriescol').innerHTML=opts(m.seriesCol==null||m.seriesCol===''?null:+m.seriesCol,true);
   sv('chart-layout', m.layout==='columns'?'columns':'xcol');
-  sc('chart-repcols', !!m.repCols);
+  sc('chart-repcols', !!m.repCols); sc('chart-paired', !!m.paired);
   sc('chart-points', !!(ch.style&&ch.style.showPoints));   // a fresh guess sets it on the draft: the box follows
   document.getElementById('chart-ycols').innerHTML=cols.map((c,i)=>`<label style="display:inline-flex;align-items:center;gap:2px;font-size:11px;margin-right:8px"><input type="checkbox" value="${i}" ${(m.yCols||[]).includes(i)?'checked':''}>${nm(i)}</label>`).join('');
   sv('chart-err', ch.error||'none');
@@ -32287,7 +32528,7 @@ function _chartReadControls(){
   const wasLayout=m.layout;
   m.layout=gv('chart-layout')==='columns'?'columns':'xcol';
   const scv=gv('chart-seriescol'); m.seriesCol=scv===''?null:+scv;
-  m.repCols=gc('chart-repcols');
+  m.repCols=gc('chart-repcols'); m.paired=gc('chart-paired');
   m.yCols=[...document.querySelectorAll('#chart-ycols input[type=checkbox]')].filter(c=>c.checked).map(c=>+c.value).sort((a,b)=>a-b);
   // Columns as groups: every numeric column is a group, the former X column too.
   if(m.layout==='columns'&&wasLayout!=='columns'){
@@ -32315,6 +32556,13 @@ function _chartReadControls(){
   { const y0=ch.axes.y.title; ch.axes.x.title=gv('chart-xtitle'); ch.axes.y.title=gv('chart-ytitle');
     // A Y title typed now is typed for the values as they are now (blot5-13).
     if(ch.link&&ch.axes.y.title!==y0){ const now=_chartLinkMetricNow(ch); if(now){ ch.link.titleFor=now; ch.link.titleKey=_gelNormKey(ch.link.ids, ch.link.metric); } } }
+  // An X title that names the old X column (the guess's, or the column's own name) goes
+  // with it when another X column is picked: "Grosor (µm)" stayed under a Grupo axis
+  // until cleared by hand (newcomer6-01). A title typed by hand stays.
+  { const ax=ch.axes.x, cn=ch.data.columns||[];
+    if(wasX!==m.xCol&&ax.title&&(ax.title===ax.autoTitle||_rtText(ax.title).trim()===String(cn[wasX]??'').trim())){
+      const h=String(cn[m.xCol]??'').trim(), t=_chartNumericX(ch.kind)&&/^[^()[\]]*[A-Za-zµ][^()[\]]*\s[\[(][^()[\]]+[\])]$/.test(h)?h.replace(/\[([^\]]+)\]$/,'($1)'):'';
+      ax.title=t; ax.autoTitle=t; sv('chart-xtitle', t); } }
   // A Y title the guess took from the one value column follows the value columns until
   // it is typed over: "D3" stayed on a plate-reader chart of every well (charts4-07).
   { const ay=ch.axes.y; if(ay.autoTitle!=null&&ay.title!==ay.autoTitle) delete ay.autoTitle;
@@ -32342,12 +32590,14 @@ function _chartReparse(force){
   clearTimeout(_chartParseT);
   const ch=_chartDraft; if(!ch) return;
   const parsed=_parseDelimited(document.getElementById('chart-data-ta').value);
-  ch._parseNote={decimalComma:parsed.decimalComma||0, units:parsed.units||null, empty:!(parsed.columns.length&&parsed.rows.length), skip:_csvSkipNote(parsed)};
+  ch._parseNote={decimalComma:parsed.decimalComma||0, units:parsed.units||null, empty:!(parsed.columns.length&&parsed.rows.length), skip:_csvSkipNote(parsed), grid:parsed.plateGrid&&!parsed.instrument?parsed.plateGrid:null};
   if(!parsed.columns.length||!parsed.rows.length){ _chartModalRefresh(); return; }
   const sameHead=JSON.stringify(parsed.columns)===JSON.stringify(ch.data.columns||[]);
   ch.data=Object.assign({}, ch.data, {columns:parsed.columns, rows:parsed.rows, units:parsed.units||null, durations:parsed.durations&&parsed.durations.length?parsed.durations:(sameHead?ch.data.durations||null:null)});
   // what reading the export skipped stays said while the table is the one it gave
   if(parsed.instrument) ch.data.instrument=parsed.instrument; else if(!sameHead) delete ch.data.instrument;
+  if(parsed.summary&&parsed.summary.length) ch.data.summary=parsed.summary; else if(!sameHead) delete ch.data.summary;
+  if(!sameHead) delete ch.data.encoding;   // a new table typed or pasted is not the file's
   if(!sameHead||force){
     _chartReadControls();
     // A new table keeps the chart type the author chose; the rest is guessed afresh.
@@ -32368,6 +32618,7 @@ function _chartModalRefresh(){
   show('chart-surv-wrap', k==='survival', 'flex');
   show('chart-heat-wrap', k==='heatmap', 'flex');
   show('chart-layout-wrap', cat, 'block');
+  show('chart-paired-wrap', k==='beeswarm'&&wide, '');
   show('chart-xcol-wrap', !wide&&k!=='survival', 'block');
   show('chart-series-wrap', numX||(cat&&!wide), 'block');
   show('chart-xlim-wrap', numX, 'inline-flex');
@@ -32376,10 +32627,13 @@ function _chartModalRefresh(){
   show('chart-rep-wrap', hasRep, 'block');
   { const W=numX?_chartWellCols(cols, ch.mapping.yCols||[]):[]; show('chart-wells-wrap', W.length>0, 'flex');
     const ww=document.getElementById('chart-wells-wrap'); if(ww) ww.style.gap='8px', ww.style.flexWrap='wrap', ww.style.alignItems='center';
-    if(W.length){ const wl=ch.mapping.wells||{}, by=wl.by||'none';
+    if(W.length){ const wl=ch.mapping.wells||{}, CT=_chartWellContent(ch), by=wl.by==='content'&&!CT?'none':(wl.by||'none');
+      { const sel=document.getElementById('chart-wells-by'), o=sel&&sel.querySelector('option[value=content]');
+        if(sel&&CT&&!o) sel.insertAdjacentHTML('beforeend','<option value="content">by Content (as the reader file names them)</option>');
+        else if(sel&&!CT&&o) o.remove(); }
       sv('chart-wells-by', by);
       document.getElementById('chart-wells-lbl').textContent=`Plate wells (${W.length}: ${cols[W[0].col]}–${cols[W[W.length-1].col]})`;
-      const keys=(by==='none'?W.map(w=>({key:_chartColName(cols,w.col)})):_chartWellGroups(cols, ch.mapping.yCols||[], by).filter(g=>W.some(w=>g.cols.includes(w.col)))).map(g=>g.key);
+      const keys=(by==='none'?W.map(w=>({key:_chartColName(cols,w.col)})):_chartWellGroups(cols, ch.mapping.yCols||[], by, _chartWellContent(ch)).filter(g=>W.some(w=>g.cols.includes(w.col)))).map(g=>g.key);
       const bl=wl.blank!=null&&keys.includes(String(wl.blank))?String(wl.blank):'';
       document.getElementById('chart-wells-blank').innerHTML='<option value="">none</option>'+keys.map(k=>`<option value="${esc(k)}"${k===bl?' selected':''}>subtract ${esc(k)}</option>`).join(''); } }
   if(hasRep){ const g=_chartRepGroups(cols, ch.mapping.yCols||[]).filter(q=>q.cols.length>1);
@@ -32393,7 +32647,7 @@ function _chartModalRefresh(){
   const lw=document.getElementById('chart-log-why'); lw.textContent=why.join(' · '); lw.style.display=why.length?'block':'none';
   _chartRenderErrCols();
   // Under Data layout › Columns the help says how that layout is read, not the rows one (charts4-10).
-  document.getElementById('chart-kind-hint').textContent=wide?'One column per group: each column holds that group’s replicate values (Prism’s column table), averaged into one '+(k==='bar'||k==='groupedBar'||k==='stackedBar'?'bar':'group')+' with its error bar and points. A column of group names instead: Data layout › Rows.':(_CHART_HINTS[k]||'');
+  document.getElementById('chart-kind-hint').textContent=wide?'One column per group: each column holds that group’s replicate values (Prism’s column table), averaged into one '+(k==='bar'||k==='groupedBar'||k==='stackedBar'?'bar':'group')+' with its error bar and points. A column of group names instead: Data layout › Rows.'+(k==='beeswarm'?' Paired data (one row per donor or mouse, one column per condition): tick “join each row’s values”.':''):(_CHART_HINTS[k]||'');
   // Status: what was read, and what the reading changed.
   const pn=ch._parseNote||{}, D=ch.data;
   const bits=[`${(D.columns||[]).length} columns · ${(D.rows||[]).length} rows`];
@@ -32402,9 +32656,13 @@ function _chartModalRefresh(){
   if(pn.decimalComma) bits.push(`${pn.decimalComma} decimal comma${pn.decimalComma>1?'s':''} read as points`);
   if(pn.skip) bits.push(pn.skip.replace(/^ — /,''));
   if(pn.empty) bits.push('⚠ no rows read yet — a header row and at least one data row');
+  if(pn.grid) bits.push('⚠ '+_csvPlateGridWhy(pn.grid));
+  if(D.encoding==='windows-1252') bits.push(_CP1252_NOTE);
+  if(D.summary&&D.summary.length&&!String(pn.skip||'').includes('summary row')) bits.push(_csvSummaryNote(D.summary));
   if(D.instrument&&!String(pn.skip||'').includes(_csvInstrumentNote(D.instrument))) bits.push(_csvInstrumentNote(D.instrument));
   if(D.durations&&D.durations.length) bits.push(_csvDurationsNote(D.durations));
   { const un=_chartUnusedNote(ch); if(un) bits.push(un); }
+  { const mw=_chartMissingWords(_chartMissing(ch)); if(mw) bits.push(mw); }
   { const ew=_chartEmptyWhy(ch); if(ew) bits.push('⚠ '+ew); }
   { const tl=_chartTempLeftOut(ch); if(tl) bits.push(tl); }
   const di=document.getElementById('chart-delim-info'); di.textContent=bits.join(' · ');
@@ -32535,9 +32793,37 @@ function _chartOwnKey(ch, key){
   const m=ch.mapping||{};
   return !!(_chartNumericX(ch.kind)&&/^(Row [A-P]|Column \d{1,2}|[A-P]\d{1,2})$/.test(String(key))&&_chartWellCols((ch.data&&ch.data.columns)||[], m.yCols||[]).length);
 }
+// Samples named one by one whose names share a group (Spleen_WT_1.fcs … Spleen_KO_4.fcs, a
+// FlowJo table): the groups their names give, shown as the part that differs —
+// [{name:'WT', members:[…]}] — or [] (charts6-01).
+function _chartNameGroups(ch){
+  if(!ch||!_chartCategorical(ch.kind)) return [];
+  const m=ch.mapping||{}; if(m.layout==='columns'||(m.seriesCol!=null&&m.seriesCol!=='')) return [];
+  const xc=m.xCol??0, xs=((ch.data&&ch.data.rows)||[]).map(r=>r[xc]).filter(v=>typeof v==='string'&&v.trim()!=='');
+  if(xs.length<4||new Set(xs).size!==xs.length) return [];
+  const stem=v=>v.trim().replace(/\.(fcs|csv|tsv|txt|tiff?|png|jpe?g|czi|nd2|lif|lsm|oib)$/i,'').replace(/[\s_.\-]*(rep|r|n|no|#)?\s*\d+$/i,'');
+  const by=new Map(); xs.forEach(v=>{ const k=stem(v); if(!k) return; if(!by.has(k)) by.set(k,[]); by.get(k).push(v); });
+  const G=[...by.entries()]; if(G.length<2||G.length>=xs.length||G.some(([,L])=>L.length<2)) return [];
+  // the tokens every group's name shares at its start and end are not the group's name
+  const T=G.map(([k])=>k.split(/[\s_\-]+/)); let a=0, z=0;
+  while(T.every(t=>t.length>a+z+1&&t[a]===T[0][a])) a++;
+  while(T.every(t=>t.length>a+z+1&&t[t.length-1-z]===T[0][T[0].length-1-z])) z++;
+  return G.map(([k,L],i)=>({name:T[i].slice(a,T[i].length-z).join('_')||k, members:L}));
+}
+function _chartGroupByName(){
+  const ch=_chartDraft; if(!ch) return;
+  const G=_chartNameGroups(ch); if(!G.length) return;
+  G.forEach(g=>g.members.forEach(k=>_chartNameEdit(k, g.name)));
+  const w=document.getElementById('chart-names'); if(w){ w._html=''; }
+  _chartModalRefresh();
+  toast(`Grouped by name: ${G.map(g=>`${g.name} (${g.members.length})`).join(', ')} — each drawn as one group, mean ± SD with the points; clear a “shown as” box to take a sample out`,'ok');
+}
 // Under Names & colours: which samples one shown-as name pools, and how they are drawn.
 function _chartMergeNote(){
   const ch=_chartDraft, w=document.getElementById('chart-merge-note'); if(!ch||!w) return;
+  { const gw=document.getElementById('chart-namegroup'), G=_chartMerged(ch).length?[]:_chartNameGroups(ch);
+    if(gw){ gw.style.display=G.length?'block':'none';
+      gw.innerHTML=G.length?`<button class="btn" style="padding:1px 8px;font-size:10px" onclick="_chartGroupByName()" title="Give each sample the group its name holds, as its “shown as” name: the samples of one group are then drawn as one, mean ± SD with the points">Group samples by name: ${esc(G.map(g=>`${g.name} (${g.members.length})`).join(', '))}</button> <span style="color:var(--muted)">— one bar per sample now</span>`:''; } }
   const M=_chartMerged(ch);
   if(!M.length){ w.style.display='none'; w.textContent=''; return; }
   const ek=ch.error==='sd'?'mean ± SD':ch.error==='sem'?'mean ± SEM':ch.error==='column'?'mean, error from a column':'mean (no error bars)';
@@ -32627,6 +32913,11 @@ function applyChartModal(){
   }
   delete ch._fileRows;
   el.chart=ch;
+  // Data read from another file (⇄ Replace from file…): a panel named after the old file
+  // takes the new one's name — its Images row, figure-metadata.csv and PANEL_HISTORY's
+  // heading kept the old file's (charts6-15).
+  { const was=old.data&&old.data.sourceName, now=ch.data&&ch.data.sourceName;
+    if(now&&was&&now!==was){ if(_isDataPanel(el)){ if(!el.name||el.name===was) el.name=now; } else if(!el.label||el.label===was) el.label=now; } }
   // Colours set here are the figure's sample colours: every chart and the key follow.
   if(Object.keys(_chartDraftColours).length){
     sv('sample-colours', JSON.stringify(Object.assign({}, _sampleColours(), _chartDraftColours)));
@@ -33330,7 +33621,9 @@ function _parseFeatureTable(text){
   String(text||'').split(/\r?\n/).forEach((line,i)=>{
     const s=line.trim();
     if(!s || /^#/.test(s)) return;
-    const cells=s.split(/\t|,|\s{2,}/).map(c=>c.trim()).filter(c=>c!=='');
+    // a tab-separated row (as the table is written) splits on tabs only: a GenBank product
+    // "DNA-binding protein, XRE family" holds a comma
+    const cells=(line.includes('\t')?s.split(/\t/):s.split(/\t|,|\s{2,}/)).map(c=>c.trim()).filter(c=>c!=='');
     if(cells.length<4){ bad.push(i+1); return; }
     // header row (start/end aren't numbers) — skip it
     if(!/^-?\d/.test(cells[2])||!/^-?\d/.test(cells[3])){
@@ -33376,7 +33669,7 @@ function _parseGenBank(text){
   let length=locus?parseInt(locus[2],10):0;
   const name=locus?locus[1]:'';
   const topology=/^LOCUS\s.*\b(circular)\b/im.test(src)?'circular':'linear';
-  const features=[];
+  const features=[], quals=[];
   let wrapped=0, joined=0, merged=0;    // disclosed to the user after import
   const fm=/^FEATURES\s+Location\/Qualifiers\s*$/im.exec(src);
   if(fm){
@@ -33394,16 +33687,18 @@ function _parseGenBank(text){
       cur=null; };
     for(const raw of lines){
       const mKey=/^ {1,10}(\S+)\s+(\S.*)$/.exec(raw);          // a new feature key
-      if(mKey && !/^\s*\//.test(raw)){ push(); cur={key:mKey[1], loc:mKey[2].trim(), name:'', locus:'', gene:''}; continue; }
+      if(mKey && !/^\s*\//.test(raw)){ push(); cur={key:mKey[1], loc:mKey[2].trim(), name:'', locus:'', gene:'', q:{}, open:null}; continue; }
       if(!cur) continue;
       const mQual=/^\s+\/(\w+)=?"?([^"]*)"?/.exec(raw);
       if(mQual){
         const q=mQual[1].toLowerCase(), v=mQual[2].trim();
-        if(!cur.name && (q==='label'||q==='gene'||q==='product'||q==='note'||q==='standardname'))
-          cur.name=v;
+        if(!(q in cur.q)) cur.q[q]=v;
+        // a quoted value that runs on to the next line ("phage tail tape measure\n protein")
+        cur.open=/=\s*"[^"]*$/.test(raw)&&!(q in cur.q&&cur.q[q]!==v)?q:null;
         if(q==='locus_tag'&&!cur.locus) cur.locus=v;
         if(q==='gene'&&!cur.gene) cur.gene=v;
-      } else if(/^\s+[\d<>(]/.test(raw)) cur.loc+=raw.trim();   // location continued
+      } else if(cur.open){ const t=raw.trim(); cur.q[cur.open]=(cur.q[cur.open]+' '+t.replace(/"\s*$/,'')).trim(); if(/"\s*$/.test(t)) cur.open=null; }
+      else if(/^\s+[\d<>(]/.test(raw)) cur.loc+=raw.trim();   // location continued
     }
     push();
     // NCBI records give every gene twice: a `gene` feature and the CDS (or tRNA, rRNA…)
@@ -33425,26 +33720,45 @@ function _parseGenBank(text){
       });
       if(!kids.length) continue;
       drop.add(g); merged++;
-      kids.forEach(c=>{ if(!c.name) c.name=g.name; });
+      kids.forEach(c=>{ ['gene','label','locus_tag','standard_name'].forEach(k=>{ if(!(k in c.q)&&g.q[k]) c.q[k]=g.q[k]; }); if(!c.locus) c.locus=g.locus; });
       // Eukaryotic records add an mRNA beside the CDS: the CDS is the gene's arrow.
       if(kids.some(c=>/^cds$/i.test(c.key))) kids.filter(c=>/^mrna$/i.test(c.key)).forEach(c=>drop.add(c));
     }
     for(const r of recs){
       if(drop.has(r)) continue;
-      const loc=r.L, nm=r.name||r.key, ty=_gmTypeAlias(r.key);
+      const loc=r.L, nm=_gbFeatureName(r.q, r.key), ty=_gmTypeAlias(r.key);
       const wrap=topology==='circular'?_gbWrapParts(loc,length):null;
       if(wrap){
         // origin-spanning: draw the two real arcs, not the whole molecule
         wrap.forEach(w=>features.push({name:nm, type:ty, start:w.start, end:w.end, strand:loc.strand}));
+        wrap.forEach(w=>quals.push({start:w.start, end:w.end, strand:loc.strand, key:r.key, q:_gbQualPick(r.q)}));
         wrapped++;
       } else {
         if(loc.segs && loc.segs.length>1) joined++;   // exon structure collapsed to its span
         features.push({name:nm, type:ty, start:loc.start, end:loc.end, strand:loc.strand});
+        quals.push({start:loc.start, end:loc.end, strand:loc.strand, key:r.key, q:_gbQualPick(r.q)});
       }
     }
   }
   if(!length && features.length) length=features.reduce((m,f)=>Math.max(m,f.end),0);
-  return {length, topology, features, name, wrapped, joined, merged};
+  return {length, topology, features, name, wrapped, joined, merged, quals:quals.some(x=>Object.keys(x.q).length)?quals:null};
+}
+function _gbQualPick(q){ const o={}; ['label','gene','product','locus_tag','standard_name','mobile_element_type','note'].forEach(k=>{ if(q&&q[k]) o[k]=q[k]; }); return o; }
+// A feature's name from its qualifiers: /label, else /gene, else a /product that says what
+// it is, else /standard_name, the element a mobile_element is ("phage:prophage PKO1" →
+// prophage PKO1), else the /locus_tag (unique), else whatever /product or /note says.
+// Genes with only a locus tag were all labelled "hypothetical protein" — on the map, in
+// the feature table and in the caption — and a prophage "mobile_element" (freeform6-12,
+// phage6-05). by: 'auto' (that order), 'locus', 'product' or 'gene'.
+const _GB_HYPO_RE=/^(conserved\s+)?(hypothetical|uncharacteri[sz]ed|putative|predicted|unknown)(\s+(uncharacteri[sz]ed|conserved|membrane|phage))?\s+protein$|^protein of unknown function|^(domain of unknown function|DUF\d+)( domain-containing protein)?$/i;
+function _gbFeatureName(q, key, by){
+  q=q||{}; const prod=q.product||'', info=prod&&!_GB_HYPO_RE.test(prod)?prod:'';
+  const mob=q.mobile_element_type?String(q.mobile_element_type).replace(/^[^:]*:\s*/,'').trim()||q.mobile_element_type:'';
+  const auto=q.label||q.gene||info||q.standard_name||mob||q.locus_tag||prod||q.note||key||'';
+  if(by==='locus') return q.locus_tag||auto;
+  if(by==='product') return prod||auto;
+  if(by==='gene') return q.label||q.gene||q.locus_tag||auto;
+  return auto;
 }
 // GenBank location → {start,end,strand,segs}. `segs` keeps the ordered a..b pairs so a
 // caller can tell an origin-spanning feature (join(2600..2686,1..100) on a circular
@@ -33530,6 +33844,7 @@ function _loadGeneFile(f, fail, opts){
     map.length=parsed.length; map.topology=parsed.topology; map.features=parsed.features;
     map.style.title=parsed.name||f.name; map.style.titleAuto=true;
     _gmNoteSource(map, f.name, parsed, isFasta);
+    if(parsed.quals) map.gbQuals=parsed.quals;
     if(layoutMode!=='freeform'){
       const im=_addDataPanel('genemap', map, w, h, parsed.name||f.name);
       logAction('genemapImport',{features:parsed.features.length, bp:parsed.length, format:isFasta?'fasta':'genbank'});
@@ -33601,6 +33916,7 @@ function _genemapModalSync(){
   // unticked, and its Apply turned sharing off for the other two.
   chk('gm-samescale', ((layoutMode==='freeform'?freeformElements:images)||[]).some(e=>e&&e.type==='genemap'&&e.map&&e.map.topology!=='circular'&&e.map.style&&e.map.style.sameScale));
   sv('gm-from', m.region&&m.region.from?m.region.from:''); sv('gm-to', m.region&&m.region.to?m.region.to:'');
+  { const w=document.getElementById('gm-labelby-wrap'); if(w) w.style.display=m.gbQuals&&m.gbQuals.length?'':'none'; sv('gm-labelby', st.labelBy||'auto'); }
   document.getElementById('gm-table').value=_featureTableToText(m);
   _genemapModalStat();
 }
@@ -33632,6 +33948,7 @@ function applyGenemapModal(){
     palette:gv('gm-palette')||'sbol',
     fontPt:(parseFloat(gv('gm-fontsize'))>0?Math.max(3,parseFloat(gv('gm-fontsize'))):undefined), fontSize:undefined,
     showRuler:gc('gm-ruler'), showLabels:gc('gm-labels'), strandRows:gc('gm-strandrows'),
+    labelBy:(el.map.gbQuals&&gv('gm-labelby')!=='auto')?gv('gm-labelby'):undefined,
     titleAuto:!!((el.map.style||{}).titleAuto&&_t1===_t0)};
   // Region: positions From–To of the sequence; empty or the whole length shows it all.
   let _regNote='';
@@ -33657,6 +33974,18 @@ function applyGenemapModal(){
   else if(_regNote) toast(_regNote,'warn');
   else if(!parsed.bad.length){ const R=el.map.region, nm=_maps.filter(e=>e.map.topology!=='circular').length;
     toast(`Gene map updated — ${parsed.features.length} features over ${_bpLabel(len, el.map.unit)}${R?`, showing positions ${R.from.toLocaleString('en-US')}–${R.to.toLocaleString('en-US')}`:''}${_ss&&nm>1?`; the ${nm} linear gene maps are drawn to one scale`:''}`,'ok'); }
+}
+// Label by: rename each feature of the table read from a GenBank file by the qualifier
+// chosen (matched by its place and strand); a feature typed by hand keeps its name.
+function _gmLabelBy(by){
+  const el=_selectedGenemapEl(), ta=document.getElementById('gm-table'); if(!el||!ta||!el.map.gbQuals) return;
+  const P=_parseFeatureTable(ta.value);
+  if(P.bad.length){ toast(`Labels not changed: ${P.bad.length} row(s) of the feature table cannot be read (${P.bad.slice(0,5).join(', ')})`,'warn'); return; }
+  const Q=el.map.gbQuals; let n=0;
+  P.features.forEach(f=>{ const q=Q.find(x=>x.start===f.start&&x.end===f.end&&(x.strand<0?-1:1)===(f.strand<0?-1:1)); if(!q) return;
+    const nm=String(_gbFeatureName(q.q, q.key, by)).replace(/[\t\n]+/g,' ').trim(); if(nm&&nm!==f.name){ f.name=nm; n++; } });
+  ta.value=_featureTableToText({length:Math.max(1,parseInt(gv('gm-length'),10)||el.map.length), features:P.features});
+  toast(`${n} feature${n===1?'':'s'} renamed by ${by==='locus'?'locus tag':by==='product'?'product':by==='gene'?'gene (else locus tag)':'gene, product, then locus tag'} — Apply to draw them`,'ok');
 }
 // Append a blank row to the feature table so a map can be built from scratch.
 function _gmAddRow(){
@@ -33706,6 +34035,8 @@ function _gmImportFile(input){
       if(keepTitle){ el.map.style.title=typed; el.map.style.titleAuto=false; }
       else { el.map.style.title=parsed.name||f.name; el.map.style.titleAuto=true; }
       _gmNoteSource(el.map, f.name, parsed, isFasta);
+      if(parsed.quals) el.map.gbQuals=parsed.quals; else delete el.map.gbQuals;
+      if(el.map.style) delete el.map.style.labelBy;
       el._genemapCache=null; _gmFreshId=null;    // an imported file is kept even if the dialog is cancelled
       _genemapModalSync(); updateFreeformElemList(); scheduleRender(0);
       _gbImportNotes(parsed, `Loaded ${parsed.features.length} features from ${f.name} (${_bpLabel(parsed.length)})`
