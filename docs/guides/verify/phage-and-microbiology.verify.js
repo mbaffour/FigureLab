@@ -819,7 +819,7 @@ const { step, expect, btn } = L;
 
   // ISSUES.md (fixed in ux3, freeform3-16): the margin grown for the key's old place is
   // given back when Where moves it; the key sits below the panels.
-  await step(T, 'Export › Legend key: key moved Free space → Below gives the right margin back (16) and sits below the panels', async () => {
+  await step(T, 'Export › Legend key: at a fixed width Free space and Below both keep the right margin at 16 and the key below the panels', async () => {
     await L.openSection(T, 'Export');
     const mr = () => p.evaluate(() => document.getElementById('m-right').value);
     // start again as a reader who ticks the switch first: no key, margins back to 16
@@ -835,8 +835,10 @@ const { step, expect, btn } = L;
     const b = await mr();
     const k = await p.evaluate(() => { const k = annotations.find(a => a && a.type === 'legend'), cv = document.getElementById('fig-canvas');
       return { where: k.where, y: Math.round(k.yf * cv.height), bottom: Math.round(panelBounds.reduce((m, q) => Math.max(m, q.y + q.h), 0)), right: document.getElementById('m-right').value }; });
-    expect(+a > 16 && b === '16' && k.where === 'bottom' && k.y >= k.bottom && k.right === '16', JSON.stringify({ a, b, k }));
-    return `right margin 16 → ${a} (Free space) → ${b} after Where › Below; key below the panels`;
+    // ux6 (fluor6-12): at the ASM fixed width Free space already puts the key under the panels,
+    // so the right margin never grows; Below keeps it there
+    expect(a === '16' && b === '16' && k.where === 'bottom' && k.y >= k.bottom && k.right === '16', JSON.stringify({ a, b, k }));
+    return `right margin ${a} (Free space, key under the panels at the fixed width) → ${b} after Where › Below; key below the panels`;
   });
 
   // ---- ISSUES.md re-checks on this build ------------------------------------------------

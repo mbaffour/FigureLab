@@ -415,19 +415,21 @@ const { step, expect, btn } = L;
   // ux2: the placed key goes into free space (a margin, an empty cell or a free corner) and
   // never over a panel or letter; with no room a margin grows and a toast says so. The old
   // way (widen Margins › Right by hand, untick and tick again) is not needed.
-  await step(T, '14. Export › Place the key on the figure: the right margin grows and the key sits there; Where › Right edge; back to Free space', async () => {
+  // ux6 (fluor6-12): at the journal's fixed printed width the key goes under the panels — a
+  // grown right margin printed every panel smaller.
+  await step(T, '14. Export › Place the key on the figure: at eLife’s fixed width the bottom margin grows and the key sits under the panels; Where › Right edge; back to Free space', async () => {
     await L.openSection(T, 'Export');
     await L.toasts(T);
     await p.getByLabel('Place the key on the figure').check(); await p.waitForTimeout(800);
     const geo = () => p.evaluate(() => {
       const k = annotations.filter(a => a && a.type === 'legend'), W = document.getElementById('fig-canvas').width;
-      const right = panelBounds.reduce((m, b) => Math.max(m, b.x + b.w), 0);
-      return { n: k.length, x: k[0] && Math.round(k[0].xf * W), where: k[0] && k[0].where, right: Math.round(right), mr: document.getElementById('m-right').value };
+      const right = panelBounds.reduce((m, b) => Math.max(m, b.x + b.w), 0), bottom = panelBounds.reduce((m, b) => Math.max(m, b.y + b.h), 0), H = document.getElementById('fig-canvas').height;
+      return { n: k.length, x: k[0] && Math.round(k[0].xf * W), y: k[0] && Math.round(k[0].yf * H), where: k[0] && k[0].where, right: Math.round(right), bottom: Math.round(bottom), mr: document.getElementById('m-right').value, mb: document.getElementById('m-btm').value };
     });
     const g1 = await geo();
     const t1 = await L.toasts(T);
-    expect(g1.n === 1 && g1.x >= g1.right && g1.where === 'auto', JSON.stringify(g1));
-    expect(/The legend key needed free space, so the right margin grew from 16 to \d+ px/.test(t1), 'toast: ' + t1);
+    expect(g1.n === 1 && g1.y >= g1.bottom && g1.mr === '16' && g1.where === 'auto', JSON.stringify(g1));
+    expect(/The legend key needed free space, so the bottom margin grew from \d+ to \d+ px/.test(t1), 'toast: ' + t1);
     const opts = await p.locator('#key-where option').allInnerTexts();
     expect(opts.join('|') === 'Free space|Top right|Top left|Bottom right|Bottom left|Right edge|Below', opts.join('|'));
     // round 5: the place menu has a visible "Where" label
@@ -444,7 +446,7 @@ const { step, expect, btn } = L;
     const g2 = await geo();
     expect(g2.where === 'right' && g2.x >= g2.right, JSON.stringify(g2));
     await p.locator('#key-where').selectOption({ label: 'Free space' }); await p.waitForTimeout(600);
-    return `key at x ${g1.x} (panels end at ${g1.right}); toast "${t1.slice(0, 110)}…"; compliance: ${kr}; Where: ${opts.join(', ')}`;
+    return `key at y ${g1.y} (panels end at ${g1.bottom}), right margin ${g1.mr}; toast "${t1.slice(0, 110)}…"; compliance: ${kr}; Where: ${opts.join(', ')}`;
   });
 
   await step(T, '15. Export › ⬇ Download key writes the key file; ✎ Write Methods paragraph and ✦ Generate Caption state GFP 400–12000, no 0–255 range', async () => {
