@@ -174,7 +174,7 @@ test('newcomer6-04: Auto-detect measures the black bar, not the white label box 
   // bar on a black box, and a 6144 px scan (detected on a 4096 px copy)
   const cases = [];
   for (const side of [0, 10, 40]) for (const below of [6, 20, 34]) cases.push({ side, below });
-  cases.push({ side: -1, below: 0 }, { side: 40, below: 34, inverse: true }, { W: 6144, H: 1400, side: 40, below: 34 }, { W: 6144, H: 1400, side: 10, below: 20, bar: 453, label: '100 µm' });
+  cases.push({ side: -1, below: 0 }, { side: 40, below: 34, inverse: true }, { W: 6144, H: 1400, side: 40, below: 34 }, { W: 6144, H: 1400, side: 10, below: 20, bar: 453, label: '100 µm' }, { W: 6144, H: 1400, bar: 113, side: 40, below: 34, label: '50 µm' });
   for (const o of cases) {
     const { b64, labelH } = await scannerJpeg(page, o);
     const r = await page.evaluate(async (b64) => { const img = new Image(); await new Promise(r => { img.onload = r; img.src = 'data:image/jpeg;base64,' + b64; });
@@ -184,6 +184,8 @@ test('newcomer6-04: Auto-detect measures the black bar, not the white label box 
   for (const { o, r, labelH } of out) {
     const want = o.bar || 566;
     // was: 585.9 px (10 px sides, box ≥ 20 px under the bar) and 666.9 px (40 px sides): the box
+    // a bar under 2 % of the width is not detected — but its box is never taken for it
+    if (want < 0.02 * (o.W || 3072)) { expect([JSON.stringify(o), r === null || Math.abs(r.px - want) <= 1.5]).toEqual([JSON.stringify(o), true]); continue; }
     expect([JSON.stringify(o), r && Math.abs(r.px - want) <= 1.5]).toEqual([JSON.stringify(o), true]);
     expect([JSON.stringify(o), r.bright]).toEqual([JSON.stringify(o), !!o.inverse]);
     // newcomer6-09: the label inside the box is found (it was missed beside the box)
@@ -408,7 +410,8 @@ test('fluor6-05: merges of time-lapse pages keep their page, the caption gives e
       document.querySelectorAll('#img-list .panel-pick').forEach(c => { c.checked = ids.includes(+c.dataset.pick); }); mergeTickedPanels(); }
     render(); tagPanelsFromAcquisition(); render(); });
   const r = await page.evaluate(() => { const M = _figurePanels().filter(im => (im.channels || []).length);
-    return { names: M.map(im => _sourceName(im)), tags: M.map(im => im.tag), cap: _captionText(), methods: generateMethodsParagraph(), letters: M.map(im => _rtText(formatLabel(im.label))) }; });
+    const hist = _panelHistoryText();
+    return { names: M.map(im => { const L = _rtText(formatLabel(im.label)); const m = hist.match(new RegExp(`── ${L} ── \\(source: ([^\\n]*)\\)`)); return m && m[1]; }), tags: M.map(im => im.tag), cap: _captionText(), methods: generateMethodsParagraph(), letters: M.map(im => _rtText(formatLabel(im.label))) }; });
   // was: "(source: …pos03.ome.tif)" with no page
   expect(r.names).toEqual(['MG1655_ftsZ-mNG_timelapse_100x_ORCA_pos03.ome.tif (page 1 of 4)', 'MG1655_ftsZ-mNG_timelapse_100x_ORCA_pos03.ome.tif (page 3 of 4)']);
   expect(r.tags).toEqual(['0 min', '20 min']);
@@ -457,5 +460,42 @@ test('freeform6-17 / freeform6-11: a freeform picture’s default bar fits its f
   await page.locator('#sb-auto-color').check();
   const ink = await page.evaluate(() => { const e = freeformElements.find(e => e.type === 'image'); const f = _ffFurniture(e); return [f.sb.color, f.sbText && f.sbText.fill]; });
   expect(ink).toEqual(['#ffffff', '#ffffff']);
+  expect(errors).toEqual([]);
+});
+
+test('phage6-14 guard: “Draw FigureLab’s bar instead” never crops a bar drawn straight on the picture, nor a panel with a linked inset', async ({ page }) => {
+  const errors = await loadApp(page);
+  // a bar on busy tissue (no box behind it), and the scanner bar of a panel with an inset
+  const busy = await page.evaluate(() => { const W = 3072, H = 2048, c = document.createElement('canvas'); c.width = W; c.height = H; const x = c.getContext('2d');
+    x.fillStyle = 'rgb(226,150,190)'; x.fillRect(0, 0, W, H); let s = 3; const rnd = () => { s = (s * 16807) % 2147483647; return s / 2147483647; };
+    x.fillStyle = 'rgb(110,60,140)'; for (let k = 0; k < 4000; k++) { x.beginPath(); x.arc(rnd() * W, rnd() * H, 5, 0, 7); x.fill(); }
+    x.fillStyle = '#000'; x.fillRect(100, H - 110, 566, 17); x.font = '52px Arial'; x.textAlign = 'center'; x.fillText('250 µm', 383, H - 128);
+    return c.toDataURL('image/jpeg', 0.9).split(',')[1]; });
+  const { b64 } = await scannerJpeg(page, { W: 6144, H: 1400, side: 40, below: 34 });
+  await dropFiles(page, [jpg(busy, 'HE_busy.jpg'), jpg(b64, 'HE_box.jpg')]);
+  await page.evaluate(() => { for (const i of [0, 1]) { const b = _findBurnedBar(images[i].img); applyScaleDetect(i, b.px, 250, { bar: b, keep: true }); }
+    selectedPanel = 1; addLinkedInset(0.1, 0.1, 0.3, 0.3); render();
+    _ckDrawOwnBars([0, 1].map(i => ({ im: images[i], idx: i, label: _rtText(formatLabel(images[i].label)) }))); });
+  expect(await page.evaluate(() => [images[0].cropB || 0, images[1].cropB || 0])).toEqual([0, 0]);
+  expect(await shownToast(page)).toMatch(/the image’s own bar is still in the picture of A and B/);
+  // both are then named on Scale bar drawn
+  expect(await complianceRow(page, /^\W*Scale bar drawn/)).toMatch(/two scale bars on A and B/);
+  expect(errors).toEqual([]);
+});
+
+test('fluor6-03 guard: an untouched range never reads as saturating; a merge and its inset are checked through the base’s samples', async ({ page }) => {
+  const errors = await loadApp(page);
+  // 40 % of the pixels at the file's own maximum, levels untouched
+  const W = 128, H = 128, px = rods(W, H, 5); for (let i = 0; i < px.length * 0.4; i++) px[i] = 9000;
+  await dropFiles(page, [tif(tiff16(px, W, H, ij(Buffer.from('micron')), 1 / 0.065), 'C1-sat_Phase.tif')]);
+  expect(await complianceRow(page, /^\W*Adjustment sanity/)).toMatch(/Within normal range/);
+  await page.evaluate(() => { images.length = 0; render(); });
+  // a merge whose base range is then set far below the file: the merge and its inset are named
+  const mi = await mergedField(page, 128, 128, 1, 0.065);
+  await page.evaluate((m) => { _setLevelNative(images[m], 'white', 350); _setLevelNative(images[m], 'black', 100); selectedPanel = m; addLinkedInset(0.1, 0.1, 0.4, 0.4); render(); }, mi);
+  const row = await complianceRow(page, /^\W*Adjustment sanity/);
+  const L = await page.evaluate((m) => [_rtText(formatLabel(images[m].label)), _rtText(formatLabel(images.find(im => im.insetOf != null).label))], mi);
+  expect(row).toMatch(new RegExp(`display range saturates the picture — ${L[0]}: \\d+ % of pixels at or above White`));
+  expect(row).toMatch(new RegExp(`; ${L[1]}: \\d+ % of pixels at or above White`));
   expect(errors).toEqual([]);
 });

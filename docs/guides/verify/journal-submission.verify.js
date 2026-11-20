@@ -848,7 +848,7 @@ async function card(T, i, { open = false } = {}) {
 
   // ux3 (charts2-14 / newcomer3-07): a picture that looks like a micrograph, with no calibration
   // and no bar, is asked about; a picture with no lookup table is listed under Channel names.
-  await step(T, '9.1 An uncalibrated phase-contrast file: Scale-bar calibration ⚠ with Calibrate… and No scale needed; it is listed under Channel names (as BF) and renamed there', async () => {
+  await step(T, '9.1 An uncalibrated phase-contrast file: Scale-bar calibration ⚠ with Calibrate… and No scale needed; it is listed under Channel names (as Phase, not BF) and renamed there', async () => {
     const q = T.page;
     const phase = I.fluorTiff(path.join(inp, 'HeLa_DMSO_phase.tif'), 'CellMask', { umPerPx: 0, seed: 21 });
     await L.openSection(T, 'Images');
@@ -858,6 +858,7 @@ async function card(T, i, { open = false } = {}) {
     await L.openSection(T, 'Export');
     const names = await q.locator('.key-name-in').evaluateAll(a => a.map(i => i.getAttribute('aria-label') + '=' + i.value));
     const kt = await q.locator('#key-text').inputValue();
+    expect(/Phase \(greyscale\)/.test(kt) && !/\bBF\b/.test(kt), kt);
     let R = await report(T);
     const sc = row(R, 'Scale-bar calibration');
     expect(sc.icon === '⚠' && R.buttons.includes('Calibrate…') && R.buttons.includes('No scale needed'), sc.icon + ' ' + sc.note + ' | ' + R.buttons.join('|'));

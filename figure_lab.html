@@ -4649,6 +4649,7 @@ function _replaceInto(im, d){
       const t2=`${Math.round((cl.hi>=0.3?cl.hi:cl.lo)*100)} % of the new file’s pixels are ${cl.hi>=0.3?`above White (${f(cl.w)})`:`below Black (${f(cl.b)})`} — it reads ${f(cl.min)}–${f(cl.max)}, so the kept range ${cl.hi>=0.3?'saturates':'blanks'} it: set Black/White for this file in ⚙`;
       plan.notes.push(t2); plan.items.push({t:t2, kind:'warn'}); plan.warn=true; } }
   if(c.page>0){ im.srcPage=c.page; im.srcPages=c.pages||undefined; } else { delete im.srcPage; delete im.srcPages; }
+  delete im._basePage;
   im._metaUmPerPx=c.umPerPx>0?c.umPerPx:0; im._metaCalibSource=c.source||'';
   if(c.unread) im._metaCalibUnread=c.unread; else delete im._metaCalibUnread;
   im._metaDeltaT=c.deltaT!=null?c.deltaT:null; im._metaAcqTime=c.acqTime!=null?c.acqTime:null; im._metaTimeSource=c.timeSource||'';
@@ -6526,7 +6527,9 @@ function _clipShare(o){
   const hit=_clipShareMemo.get(r); if(hit&&hit.key===key) return hit.val;
   const D=r.data, n=D.length, st=Math.max(1,Math.floor(n/60000)); let hi=0, lo=0, k=0, mn=Infinity, mx=-Infinity;
   for(let i=0;i<n;i+=st){ const v=D[i]; if(v>=nl.w) hi++; if(v<=nl.b) lo++; if(v<mn) mn=v; if(v>mx) mx=v; k++; }
-  const out={hi:hi/k, lo:lo/k, min:mn, max:mx, b:nl.b, w:nl.w};
+  // Pixels at the file's own maximum (or minimum) are not clipped by the display: a White
+  // left at the maximum saturates nothing the file did not already saturate.
+  const out={hi:nl.w<mx?hi/k:0, lo:nl.b>mn?lo/k:0, min:mn, max:mx, b:nl.b, w:nl.w};
   _clipShareMemo.set(r,{key, val:out}); return out;
 }
 // Shown pictures (and merge channels) most of whose pixels sit at White or Black: [text].
@@ -23248,7 +23251,8 @@ function _panelHistory(im, letter){
       note:`the parent's ${r.channel?r.channel+' channel':'image'} was replaced (${r.from} → ${r.to}); this inset shows the new one`}));
   }
   { const ic=_insetCapClause(im); if(ic) ops.push({op:'magnifiedInsetMark', note:ic.replace(/^Insets?: /,'')}); }
-  return {panel:L||'(unlettered)', source:_sourceName(im)||'(unnamed)', operations:ops};
+  const bp=!im.srcPage&&im._basePage&&im._basePage.page?` (page ${im._basePage.page}${im._basePage.pages?` of ${im._basePage.pages}`:''})`:'';
+  return {panel:L||'(unlettered)', source:(_sourceName(im)||'(unnamed)')+bp, operations:ops};
 }
 // Every panel the records describe, from the figure as it is at export: the grid's panels
 // (hidden ones marked), or the pictures, charts and gene maps on the freeform canvas —
@@ -28619,8 +28623,11 @@ function mergeTickedPanels(){
   pushUndo();
   const p=_freshPanel(base.img, base.src, base.name, 'tmp');
   for(const k of ['umPerPx','sbUm','sbUnit','sbOn','group',...FRAME,
-    '_metaUmPerPx','_metaCalibSource','_metaDeltaT','_metaAcqTime','_metaTimeSource','_calibKept','srcPage','srcPages'])
+    '_metaUmPerPx','_metaCalibSource','_metaDeltaT','_metaAcqTime','_metaTimeSource','_calibKept'])
     if(base[k]!==undefined) p[k]=base[k];
+  // Which page of a multi-page file the merge's base is, for its history: not as srcPage,
+  // which would make the merge claim its hidden source's page when files are re-dropped.
+  if(base.srcPage) p._basePage={page:base.srcPage, pages:base.srcPages||null};
   p.lut=luts[0]; p.blackPt=base.blackPt||0; p.whitePt=base.whitePt??255;
   // Every channel keeps its file's native samples and channel name, so its levels stay
   // in camera counts, Sync by channel matches it to the single-channel panels, and a
@@ -40995,7 +41002,9 @@ function _findBurnedBar(img){
       while(x1<W){ const w=G[o+x1]; if((w-med)*sg<T) break; if(Math.abs(w-v)>Math.max(40,Math.abs(dv)*0.45)) break; lo=Math.min(lo,w); hi=Math.max(hi,w); sum+=w; x1++; }
       if(x1===x) x1=x+1;
       const len=x1-x;
-      if(len>=minLen&&len<maxLen) out.push({x0:x, x1, v:sum/len, sign:sg});
+      // Runs shorter than a bar are kept too (from 8 px): a short bar is not a candidate,
+      // but it still marks the strip of its backing box as backing (newcomer6-04).
+      if(len>=Math.min(minLen,8)&&len<maxLen) out.push({x0:x, x1, v:sum/len, sign:sg});
       x=x1; }
     return out; };
   // runs that line up row after row become boxes
@@ -41030,7 +41039,7 @@ function _findBurnedBar(img){
   const near=(y,xa,xb,v)=>[y-1,y,y+1].some(yy=>{ if(yy<0||yy>=RH) return false; let n=0,m=0; for(let x=xa;x<xb;x++){ m++; if(Math.abs(G[yy*W+x]-v)<T*0.6) n++; } return m>0&&n/m>=0.75; });
   const enclosed=(d,v)=>near(d.y0-2,d.xa,d.xb,v)&&near(d.y1+1,d.xa,d.xb,v);
   const backing=b=>cands.some(d=>d!==b&&d.sign!==b.sign&&d.xa>=b.xa-3&&d.xb<=b.xb+3&&
-    (Math.abs(d.y0-b.y1)<=3||Math.abs(b.y0-d.y1)<=3)&&(d.len<b.len-3||(d.len<=b.len+3&&enclosed(d,b.v))));
+    (Math.abs(d.y0-b.y1)<=3||Math.abs(b.y0-d.y1)<=3)&&((d.len<b.len-3&&(d.xb-d.xa>=minLen||enclosed(d,b.v)))||(d.len<=b.len+3&&enclosed(d,b.v))));
   // The longest wins; of equal lengths, the thickest — a thick bar's anti-aliased top and
   // bottom rows make one-row boxes of their own, and the lowest of those was measured.
   let best=null;
@@ -41159,9 +41168,13 @@ function _sbBurnedVisible(im){
 // FigureLab's bar drawn on a picture whose own burned-in bar is still shown: two bars.
 function _ckTwoBars(im){ return !!(im&&_scaleBarDrawn(im)&&!im.sbBurnedIn&&_sbBurnedVisible(im)); }
 // The bottom crop (%) that takes a burned-in bar, its label and the box or strip behind it
-// off the picture, or null when the bar is not near the bottom edge (over 25 % to cut).
+// off the picture, or null when the bar is not near the bottom edge (over 25 % to cut), when
+// nothing even lies behind it (a bar drawn straight on the picture: cutting there would take
+// picture away), or when linked insets or marks are placed on the panel's current crop.
 function _sbCropOffPct(im){
   const b=_sbBurnedGeom(im), img=im&&(im.img||im._imgEl); if(!b||!img) return null;
+  if(images.some(p=>p&&p.insetOf===im.id)||(im.panelAnns||[]).length) return null;
+  let backed=false;
   const W=img.naturalWidth||img.width, H=img.naturalHeight||img.height;
   let y=Math.floor(b.top-(b.labelPx>0?b.labelPx*1.6:b.h*3)-2);
   try{
@@ -41171,11 +41184,11 @@ function _sbCropOffPct(im){
       x.drawImage(img,x0,y0,w,hh,0,0,w,hh); const d=x.getImageData(0,0,w,hh).data;
       const row=r=>{ let s=0,s2=0; for(let i=0;i<w;i++){ const k=(r*w+i)*4, v=(d[k]+d[k+1]+d[k+2])/3; s+=v; s2+=v*v; } const m=s/w; return {m, sd:Math.sqrt(Math.max(0,s2/w-m*m))}; };
       const ref=row(hh-1);
-      if(ref.sd<12){ let r=hh-1; while(r>0){ const q=row(r-1); if(q.sd>=12||Math.abs(q.m-ref.m)>20) break; r--; } y=y0+r; } }
+      if(ref.sd<12){ backed=true; let r=hh-1; while(r>0){ const q=row(r-1); if(q.sd>=12||Math.abs(q.m-ref.m)>20) break; r--; } y=y0+r; } }
   }catch(e){}
   y-=Math.max(2,Math.round(H*0.004));
   const pct=(H-y)/H*100;
-  if(!(pct>0)||pct>25) return null;
+  if(!backed||!(pct>0)||pct>25) return null;
   return Math.max(+im.cropB||0, Math.ceil(pct*10)/10);
 }
 function autoDetectScaleBar(imgIdx){
