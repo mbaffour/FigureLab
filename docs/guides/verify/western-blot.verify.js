@@ -317,7 +317,7 @@ const LANE_X = [348.75, 798.75];          // two sample lanes along the band row
   // Pressing 📊 Chart these values in the left-out strip B's own dialog adds a second chart
   // (the first is linked to A only; see ISSUES.md). The guide says: Ctrl/⌘+Z, then press it
   // again in strip A's dialog, which updates the chart A is in.
-  await step(T, '6.1b Strip B: reference lane 3, loading control panel D Total protein, Band to chart picked; 📊 Chart these values there adds a second chart (Ctrl/⌘+Z), in strip A\'s dialog it updates the same chart (two series)', async () => {
+  await step(T, '6.1b Strip B: reference lane 3, loading control panel D Total protein, Band to chart picked; 📊 Chart these values there updates the chart strip A made (two series; ISSUES "adds a second chart", fixed in round 6), and so does strip A\'s dialog', async () => {
     const title = await openGel(1);
     expect(/panel B/.test(title), title);
     await g.locator('#gel-ref').selectOption({ label: 'lane 3' }); await p.waitForTimeout(300);
@@ -331,18 +331,17 @@ const LANE_X = [348.75, 798.75];          // two sample lanes along the band row
     await g.locator('button', { hasText: '📊 Chart these values' }).click(); await p.waitForTimeout(1200);
     const tB = await L.toasts(T);
     const n1 = await p.evaluate(() => images.filter(i => i && i.type === 'chart').length);
-    await p.mouse.click(5, 880); await p.keyboard.press('ControlOrMeta+z'); await p.waitForTimeout(800);
-    const n2 = await p.evaluate(() => images.filter(i => i && i.type === 'chart').length);
-    expect(n2 === 1, `charts after undo: ${n2} (before ${n1})`);
+    expect(n1 === 1 && /^Updated the linked chart \(panel E\)/.test(tB), `charts from B's dialog: ${n1}; ${tB}`);
     const tA = await openGel(0);
     expect(/panel A/.test(tA), tA);
     await L.toasts(T);
     await g.locator('button', { hasText: '📊 Chart these values' }).click(); await p.waitForTimeout(1200);
-    const t = await L.toasts(T);
-    expect(/^Updated the linked chart \(panel E\)/.test(t), t);
+    // The same update as from strip B's dialog, so the same words (a repeated toast is not seen again).
+    const t = (await L.toasts(T)) || tB;
+    expect(/^Updated the linked chart \(panel E\)/.test(t), 'toast: ' + t);
     const st = await p.evaluate(() => { const c = images.filter(i => i && i.type === 'chart'); return { charts: c.length, series: c[0].chart.data.columns.slice(1), n: images.length }; });
     expect(st.charts === 1 && st.series.join('|') === 'Panel A|Panel B', JSON.stringify(st));
-    return `options: ${opts.join(' | ')}; picked "${picked}"; from B's dialog: ${n1} charts ("${tB.slice(-30)}"), after undo ${n2}; from A's dialog → ${t}`;
+    return `options: ${opts.join(' | ')}; picked "${picked}"; from B's dialog: ${n1} chart ("${tB.slice(0, 60)}"); from A's dialog → ${t}`;
   });
   const chartDlg = p.locator('#chart-modal');
   await step(T, '6.2 Double-click the chart panel: the Chart dialog shows the normalised values', async () => {

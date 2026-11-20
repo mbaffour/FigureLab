@@ -348,3 +348,57 @@ test('phage6-11 / ISSUES: a journal preset sets lane tables to the headings and 
   expect(Math.abs(after.mw - before.mw)).toBeLessThan(0.15);
   expect(errors).toEqual([]);
 });
+
+test('blot6-10 / blot4-06: ⌘K finds the gene map as a protein domain map, and the dialog speaks aa as soon as the unit is switched', async ({ page }) => {
+  const errors = await loadApp(page);
+  for (const q of ['domain', 'protein', 'domain map', 'lollipop']) {
+    const top = await page.evaluate(q => { _cmdpRender(q); return (_cmdpFiltered[0] || {}).label || ''; }, q);
+    expect(top, q).toMatch(/gene map/i);
+  }
+  await page.evaluate(() => { _cmdpRender('domain map'); _cmdpFiltered[0].run(); });
+  await page.waitForFunction(() => document.getElementById('gm-unit') && document.getElementById('gm-stat'));
+  await page.selectOption('#gm-unit', 'aa');
+  await page.fill('#gm-length', '620'); await page.locator('#gm-length').dispatchEvent('change');
+  await page.evaluate(() => _genemapModalStat());
+  const stat = await page.locator('#gm-stat').innerText();
+  expect(stat).toMatch(/^620 aa/);
+  expect(stat).not.toMatch(/bp/);
+  expect(await page.locator('#gm-to-unit').innerText()).toBe('to (aa)');
+  expect(errors).toEqual([]);
+});
+
+test('blot6-03: row labels longer than their strips overprint when turned — ✓ Check names it, and its button writes them across, beside the strips, clear of each other', async ({ page }) => {
+  const errors = await loadApp(page);
+  await addStrips(page, [tif('a.tif', ipHA(1)), tif('b.tif', ipFLAG(1)), tif('c.tif', ipHA(2))]);
+  await page.evaluate(() => { sv('cols', '1'); sv('rows', '3'); sv('panel-h', '60'); sv('show-row-labels', true); onLayoutChange();
+    const ins = [...document.querySelectorAll('#row-label-inputs input')]; ['IP FLAG: HA', 'IP FLAG: FLAG', 'Input: GAPDH'].forEach((v, i) => { ins[i].value = v; ins[i].dispatchEvent(new Event('input')); }); render(); });
+  const row = await complianceRow(page, /Text over text/);
+  expect(row).toMatch(/row heading “IP FLAG: HA” and row heading “IP FLAG: FLAG”/);
+  await page.evaluate(() => { checkCompliance(); });
+  await page.locator('#info-modal-bg .compliance-row', { hasText: 'Text over text' }).locator('button', { hasText: 'Row labels horizontal' }).click();
+  await page.evaluate(() => { const m = document.getElementById('info-modal-bg'); if (m) m.remove(); render(); });
+  const r = await page.evaluate(() => { const R = figTextItems.filter(t => t.kind === 'row'), P = panelBounds.map(p => p.x);
+    return { rot: R.map(t => t.rot), boxes: R.map(t => t.bbox), left: Math.min(...P), horiz: gc('row-labels-horiz') }; });
+  expect(r.horiz).toBe(true);
+  expect(r.rot.every(x => !x)).toBe(true);
+  r.boxes.forEach((b, i) => { expect(b.x + b.w).toBeLessThanOrEqual(r.left); expect(b.x).toBeGreaterThanOrEqual(0);
+    if (i) expect(b.y).toBeGreaterThanOrEqual(r.boxes[i - 1].y + r.boxes[i - 1].h - 0.5); });
+  expect(await complianceRow(page, /Text over text/)).toBe('');
+  // Kept in the saved session and taken back by undo
+  expect(await page.evaluate(() => { undo(); render(); return gc('row-labels-horiz'); })).toBe(false);
+  expect(errors).toEqual([]);
+});
+
+test('ISSUES "charting from a blot not yet in the linked chart adds a second chart": 📊 Chart these values in the new blot\'s dialog updates the one chart', async ({ page }) => {
+  const errors = await loadApp(page);
+  await addStrips(page, [tif('rep1_IP-antiFLAG_blot-HA.tif', ipHA(1)), tif('rep2_IP-antiFLAG_blot-HA.tif', ipHA(2))]);
+  await page.evaluate(() => { runGelAnalysis(0); gelSetLadder(0, 0, '55, 35, 25'); gelSetRefLane(0, 2); chartFromDensitometry(0); });
+  await toasts(page);
+  await page.evaluate(() => { runGelAnalysis(1); gelSetLadder(1, 0, '55, 35, 25'); gelSetRefLane(1, 2); chartFromDensitometry(1); });
+  const t = await toasts(page);
+  const r = await page.evaluate(() => { const c = images.filter(p => p && p.type === 'chart'); return { n: c.length, cols: c[0].chart.data.columns }; });
+  expect(r.n).toBe(1);
+  expect(r.cols).toEqual(['Lane', 'Panel A', 'Panel B']);
+  expect(t).toMatch(/Updated the linked chart/);
+  expect(errors).toEqual([]);
+});

@@ -705,6 +705,8 @@ code{background:var(--bg);padding:1px 5px;border-radius:3px;font-size:10px;color
     <div id="col-label-inputs"></div>
     <div class="field"><label>Row labels</label>
       <input type="checkbox" id="show-row-labels" onchange="onLayoutChange()"></div>
+    <div class="field"><label for="row-labels-horiz" title="Row labels written across, beside their strips, as western blot figures label strips — the column they need is as wide as the longest label. Off: turned 90°, centred on their row (a label longer than its row runs into the next one, which ✓ Check names).">Row labels horizontal</label>
+      <input type="checkbox" id="row-labels-horiz" onchange="onLayoutChange()"></div>
     <div id="row-label-inputs"></div>
     <div class="field" style="margin-top:2px"><label title="Distance between a row/column header and the panel it labels. Lower it to bring the headers in tight against the figure.">Gap to figure (px)</label>
       <input type="number" id="axis-gap" value="6" min="0" max="80" oninput="onLayoutChange()"></div>
@@ -1929,7 +1931,7 @@ code{background:var(--bg);padding:1px 5px;border-radius:3px;font-size:10px;color
         <label style="font-size:11px;flex:1">Backbone length (bp)
           <input type="number" id="gm-length" min="1" step="1" style="width:100%"></label>
         <label style="font-size:11px" title="A protein's domain map is measured in amino acids: the ruler, the length and the caption then say aa">Unit
-          <select id="gm-unit" onchange="const l=this.closest('div').querySelector('label');if(l)l.firstChild.textContent=this.value==='aa'?'Length (aa) ':'Backbone length (bp) '"><option value="bp">bp (DNA)</option><option value="aa">aa (protein)</option></select></label>
+          <select id="gm-unit" onchange="const l=this.closest('div').querySelector('label');if(l)l.firstChild.textContent=this.value==='aa'?'Length (aa) ':'Backbone length (bp) ';const t=document.getElementById('gm-to-unit');if(t)t.textContent=this.value==='aa'?'to (aa)':'to (bp)';if(typeof _genemapModalStat==='function')_genemapModalStat()"><option value="bp">bp (DNA)</option><option value="aa">aa (protein)</option></select></label>
         </div>
         <label style="font-size:11px">Topology
           <select id="gm-topology" style="width:100%">
@@ -1956,7 +1958,7 @@ code{background:var(--bg);padding:1px 5px;border-radius:3px;font-size:10px;color
         <div style="display:flex;gap:6px;align-items:flex-end" title="Show part of the sequence: positions From–To of the file (1-based, inclusive). The ruler counts in these positions and the caption says which part is shown. Empty: the whole map. Linear maps only.">
           <label style="font-size:11px;flex:1">Region from
             <input type="number" id="gm-from" min="1" step="1" placeholder="1" style="width:100%"></label>
-          <label style="font-size:11px;flex:1">to (bp)
+          <label style="font-size:11px;flex:1"><span id="gm-to-unit">to (bp)</span>
             <input type="number" id="gm-to" min="1" step="1" placeholder="end" style="width:100%"></label>
         </div>
         <label style="font-size:11px" title="Every linear gene map in the figure is drawn at one bp per mm, so the same gene is the same length in each; the shorter map is drawn shorter. Off: each map fills its own panel."><input type="checkbox" id="gm-samescale"> same scale as the other gene maps</label>
@@ -3120,6 +3122,16 @@ function _rtBaseOff(ctx, font, baseline){
   return b-a;      // ascents are measured up from the chosen baseline
 }
 // Width of a label as drawn, with the context's font. The plain path is measureText.
+// The band row labels take beside the grid, without the gap: one line of text turned 90°,
+// or, written across (Row labels horizontal, blot6-03), the longest label's width.
+function _rowLabelBand(axisFs){
+  if(!gc('row-labels-horiz')) return axisFs;
+  const c=_rowLabelBand._c||(_rowLabelBand._c=document.createElement('canvas').getContext('2d'));
+  c.font=`${gc('axis-italic')?'italic':'normal'} ${gc('axis-bold')?'bold':'400'} ${axisFs}px ${gv('axis-font')||gv('label-font')||'system-ui,sans-serif'}`;
+  const ins=axisLabelValues('row'), rf=document.querySelectorAll('#row-label-inputs input'), n=Math.max(ins.length, rf.length, 1);
+  let w=0; for(let i=0;i<n;i++){ const t=rf[i]?rf[i].value:(ins[i]||''); if(t) w=Math.max(w,_rtMeasure(c,t)); }
+  return Math.ceil(w||axisFs);
+}
 function _rtMeasure(ctx, str){
   const R=_rtDrawRuns(str);
   return R ? _rtLayout(ctx, R, ctx.font).w : ctx.measureText(str).width;
@@ -5337,7 +5349,7 @@ const CMD_REGISTRY=[
   {label:'Add beeswarm / dot plot',  keys:'chart beeswarm dot strip superplot points', run:()=>addChartElement('beeswarm')},
   {label:'Add heatmap',              keys:'chart heatmap matrix omics expression', run:()=>addChartElement('heatmap')},
   {label:'Add survival curve',       keys:'chart survival kaplan meier km curve clinical', run:()=>addChartElement('survival')},
-  {label:'Add gene map (linear)',    keys:'gene map dna construct sbol plasmid cassette genetic circuit feature', run:()=>addGenemapElement('linear')},
+  {label:'Add gene map (linear)',    keys:'gene map dna construct sbol plasmid cassette genetic circuit feature protein domain map domains lollipop residue site mutation aa', run:()=>addGenemapElement('linear')},
   {label:'Add plasmid map (circular)', keys:'plasmid circular gene map dna vector sbol ori', run:()=>addGenemapElement('circular')},
   {label:'Edit chart data…',         keys:'chart edit data csv axis axes limit limits range min max log error bars sd sem series group column rename names significance bracket',           run:()=>openChartModal()},
   {label:'Sample colours (one colour per strain in every chart)…', keys:'sample colour color colours colors strain series group legend palette rename lab style paper_style', run:()=>{ _openLookFor('sample-colours-list'); }},
@@ -12885,7 +12897,7 @@ function gridGeom(){
   const axisFs=gf('axis-fs');
   const titleH=gv('fig-title').trim()?axisFs+20:0;
   const axisGap=_axisGap();
-  const colLblH=(showCols?axisFs+axisGap:0)+_grpBand("col"), rowLblW=(showRows?axisFs+axisGap:0)+_grpBand("row");
+  const colLblH=(showCols?axisFs+axisGap:0)+_grpBand("col"), rowLblW=(showRows?_rowLabelBand(axisFs)+axisGap:0)+_grpBand("row");
   const x0=rowLblW+gi('m-left'), y0=titleH+gi('m-top')+colLblH;
   const PH=rowHeights(rows, cols, pw, ph, gH, gV);
   const gridW=cols*pw+totalGapsW(cols,gH), gridH=_rhSum(PH,rows)+totalGapsH(rows,gV);
@@ -13020,7 +13032,7 @@ function render(targetCanvas, exportScale, opts){
   // asked for, so the header sits exactly that far from the panel edge.
   const axisGap = _axisGap();
   const colLblH = (showCols ? axisFs+axisGap : 0) + _grpBand("col");
-  const rowLblW = (showRows ? axisFs+axisGap : 0) + _grpBand("row");
+  const rowLblW = (showRows ? _rowLabelBand(axisFs)+axisGap : 0) + _grpBand("row");
 
   // Size arrays to current grid so stale overrides don't linger
   syncGapArrays(cols, rows);
@@ -13057,7 +13069,7 @@ function render(targetCanvas, exportScale, opts){
     const m=/(\d+(?:\.\d+)?)px/.exec(fontStr); const fs=m?parseFloat(m[1]):12;
     let bbx,bby,bbw,bbh;
     if(rot){ bbw=fs; bbh=w; bbx=x-fs/2; bby=y-w/2; }
-    else { bbw=w; bbh=fs; bbx=align==='center'?x-w/2:x; bby=baseline==='top'?y:baseline==='middle'?y-fs/2:y-fs; }
+    else { bbw=w; bbh=fs; bbx=align==='center'?x-w/2:(align==='right'||align==='end')?x-w:x; bby=baseline==='top'?y:baseline==='middle'?y-fs/2:y-fs; }
     const _item={kind,idx,str,x,y,fs,font:fontStr,fill:fillStyle,align,baseline,rot:rot||0,bbox:{x:bbx,y:bby,w:bbw,h:bbh}};
     if(_runs) _item.runs=_runs;
     // A backing chip (Auto contrast, where neither black nor white reads on the picture):
@@ -13098,7 +13110,9 @@ function render(targetCanvas, exportScale, opts){
       // Was mLeft/2 — centred in the left MARGIN, so the distance to the panel was
       // whatever the margin happened to be and you could only close it by moving the
       // whole figure. Now anchored to the panel edge, axisGap away from it.
-      emitText('row',r, _rf[rr]?_rf[rr].value:(ins[rr]||`Row ${rr+1}`), mLeft+_grpBand('row')+axisFs/2, cy,
+      if(gc('row-labels-horiz')) emitText('row',r, _rf[rr]?_rf[rr].value:(ins[rr]||`Row ${rr+1}`), mLeft+_grpBand('row')+_rowLabelBand(axisFs), cy,
+        `${aSt} ${aWt} ${axisFs}px ${aFam}`, axisClr, 'right','middle',0);
+      else emitText('row',r, _rf[rr]?_rf[rr].value:(ins[rr]||`Row ${rr+1}`), mLeft+_grpBand('row')+axisFs/2, cy,
         `${aSt} ${aWt} ${axisFs}px ${aFam}`, axisClr, 'center','middle',1);
     }
   }
@@ -16373,7 +16387,7 @@ function _ckSettle(quiet){
 // taken back — no undo step, no redo lost — and the toast says what it would have done.
 const _CK_LAYOUT_FIX={ckchartroom:{fn:()=>_ckChartRoom(), name:'chart room'}, ckchartleg:{fn:()=>_ckChartLegendOff(), name:'hide chart legend'}, cktextover:{fn:()=>_ckTextOverFix(), name:'move tags'},
   ckbalance:{fn:()=>_ckBalanceMargins(), name:'balance margins'}, ckkeyfree:{fn:()=>_ckKeyToFree(), name:'legend key to free space'},
-  cktextedge:{fn:()=>_ckTextEdgeFix(), name:'move text inside'},
+  cktextedge:{fn:()=>_ckTextEdgeFix(), name:'move text inside'}, ckrowhoriz:{fn:()=>_ckRowLabelsHoriz(), name:'row labels horizontal'},
   // freeform group (round 6): the inset off a covered bar, a gene map as tall as its labels, the canvas to fit
   insetclear:{fn:()=>_insetsClearBars(), name:'move the inset clear'}, ckgmtall:{fn:()=>_ckGmTaller(), name:'make the gene map taller'},
   ffgrowcanvas:{fn:()=>_ffGrowCanvas(), name:'enlarge the canvas'}};
@@ -21806,7 +21820,8 @@ function _ckTextOver(){
   const out=[];
   for(let i=0;i<T.length;i++) for(let j=i+1;j<T.length;j++){
     const a=T[i], b=T[j];
-    if(!(a.kind==='panel'||b.kind==='panel'||a.kind==='tag'||b.kind==='tag')) continue;
+    // …and row labels turned 90° that are longer than their rows run into each other (blot6-03).
+    if(!(a.kind==='panel'||b.kind==='panel'||a.kind==='tag'||b.kind==='tag'||(a.kind==='row'&&b.kind==='row'))) continue;
     if(a.kind===b.kind&&a.kind==='tag'&&a.idx===b.idx) continue;          // one tag's channel names
     const ox=Math.min(a.bbox.x+a.bbox.w,b.bbox.x+b.bbox.w)-Math.max(a.bbox.x,b.bbox.x);
     const oy=Math.min(a.bbox.y+a.bbox.h,b.bbox.y+b.bbox.h)-Math.max(a.bbox.y,b.bbox.y);
@@ -21861,7 +21876,7 @@ function _ckTextOverRow(){
     note:`${esc(gmc.join('; '))} — the map has no room for another row of labels: make its panel taller (or Rows hug off), or set its Text size smaller in 🧬 Edit gene map`,
     ...(layoutMode==='freeform'&&/needs H \d+/.test(gmc.join(' '))?{fix:{a:'ckgmtall', t:'Make the map taller', fn:'_ckGmTaller'}}:{})};
   if(!pairs.length&&!fitted.length) return null;
-  const word=t=>t.kind==='insetFrame'?`the outline of inset ${_rtText(String(t.str))||'(unlettered)'}${t.letterHidden?' and its letter':''}`:t.kind==='panel'?`letter ${_rtText(String(t.str))}`:`${(_TEXT_KIND[t.kind]||t.kind).replace(/s$/,'')} “${_rtText(String(t.str)).trim().slice(0,30).trim()}”${t.idx!=null&&t.kind!=='panel'&&name(t)?` (${name(t)})`:''}`;
+  const word=t=>t.kind==='insetFrame'?`the outline of inset ${_rtText(String(t.str))||'(unlettered)'}${t.letterHidden?' and its letter':''}`:t.kind==='panel'?`letter ${_rtText(String(t.str))}`:`${(_TEXT_KIND[t.kind]||t.kind).replace(/s$/,'')} “${_rtText(String(t.str)).trim().slice(0,30).trim()}”${t.idx!=null&&t.kind!=='panel'&&t.kind!=='row'&&t.kind!=='col'&&name(t)?` (${name(t)})`:''}`;
   const seen=new Set(), list=[];
   pairs.forEach(({a,b})=>{ const s=`${word(a)} and ${word(b)}`; if(!seen.has(s)){ seen.add(s); list.push(s); } });
   const fitNote=fitted.length?`Tags fitted to clear their letters: ${fitted.map(im=>`${_rtText(formatLabel(im.label))||_sourceName(im)||'?'} ${im._tagFit==='merge'?'shown as “Merge” (its channels did not fit beside the letter; they are in the key and caption)':'wrapped to more lines'}`).join('; ')} — type a tag in ⚙ › Tag for your own wording.`:'';
@@ -21869,8 +21884,12 @@ function _ckTextOverRow(){
   if(!pairs.length) return {label:'Text over text', ok:true, info:true, uncounted:true, note:esc(fitNote)};
   return {label:'Text over text', ok:false, warn:true,
     note:`${list.length} overlap${list.length>1?'s':''}: ${esc(list.slice(0,6).join('; '))}${list.length>6?` and ${list.length-6} more`:''} — one hides the other in the export${fitNote?'. '+esc(fitNote):''}${gmc.length?'. '+esc(gmc.join('; ')):''}`,
-    fix:tagOver?{a:'cktextover', t:'Move tags to a clear corner', fn:'_ckTextOverFix'}:null};
+    fix:tagOver?{a:'cktextover', t:'Move tags to a clear corner', fn:'_ckTextOverFix'}
+      :pairs.some(({a,b})=>a.kind==='row'&&b.kind==='row')&&!gc('row-labels-horiz')?{a:'ckrowhoriz', t:'Row labels horizontal', fn:'_ckRowLabelsHoriz'}:null};
 }
+// Row labels written across, beside their strips, one undo step.
+function _ckRowLabelsHoriz(){ if(gc('row-labels-horiz')) return false; pushUndo(); sc('row-labels-horiz',true); onLayoutChange(); render();
+  toast('Row labels are written across now, beside their rows (Arrange › Row labels horizontal) — Ctrl+Z undoes it','ok'); return true; }
 // Tags over letters: the tags go to the corner where they cover the least — each corner is
 // tried on the figure as drawn, counting words over words and the scale bars a tag would
 // hide (a bar under a tag is not drawn). Moved only when that is fewer than now: the other
@@ -26416,7 +26435,7 @@ const _FIG_CONTROLS=[
   ['layout.gapH','gap-h'],['layout.gapV','gap-v'],
   ['layout.mTop','m-top'],['layout.mLeft','m-left'],['layout.mBtm','m-btm'],['layout.mRight','m-right'],
   ['layout.figTitle','fig-title'],
-  ['layout.showColLabels','show-col-labels','c'],['layout.showRowLabels','show-row-labels','c'],
+  ['layout.showColLabels','show-col-labels','c'],['layout.showRowLabels','show-row-labels','c'],['layout.rowLabelsHoriz','row-labels-horiz','c'],
   // Rows hug their panels changes every row's height, so a figure saved without it
   // reopened taller than the one exported from it.
   ['layout.autoRowH','auto-row-h','c'],
@@ -33301,7 +33320,11 @@ function chartFromDensitometry(idx){
   const lcLeft=lcLeftI.filter(i=>!tgtOf.has(i)).map(i=>_gelPanelName(images[i])), tgLeft=lcLeftI.filter(i=>tgtOf.has(i)).map(i=>_gelPanelName(images[i]));
   const P=ids.map(id=>images.find(p=>p.id===id));
   // A chart already linked to this panel is updated, not added again.
-  const old=_allCharts().find(el=>el.chart.link&&el.chart.link.kind==='gel'&&(el.chart.link.ids||[]).includes(me.id));
+  // So is the one chart linked to the other panels charted with it, when this panel was not
+  // in it yet: charting from strip B's dialog added a second chart beside the first (ISSUES).
+  const _gc=_allCharts().filter(el=>el.chart.link&&el.chart.link.kind==='gel');
+  const _ov=_gc.filter(el=>(el.chart.link.ids||[]).some(id=>ids.includes(id)));
+  const old=_gc.find(el=>(el.chart.link.ids||[]).includes(me.id))||(_ov.length===1?_ov[0]:null);
   const oldNames=old?(_chartLinkNames(old.chart.link, old.chart)||{}):{};
   const names={}; ids.forEach(id=>{ if(oldNames[id]) names[id]=oldNames[id]; });
   const T=_gelChartTable(ids, metric, Object.keys(names).length?names:null);
@@ -34951,13 +34974,15 @@ function _genemapModalSync(){
 // Live read-out: how many features, and the bp-per-pixel scale the map is drawn at.
 function _genemapModalStat(){
   const el=_selectedGenemapEl(); const box=document.getElementById('gm-stat'); if(!el||!box) return;
-  const n=(el.map.features||[]).length, L=Math.max(1,el.map.length|0);
+  // The unit and length as the dialog has them now: switching to aa read "5 kb · … bp per
+  // pixel" until Apply (blot6-10).
+  const n=(el.map.features||[]).length, L=Math.max(1,parseInt(gv('gm-length'),10)||el.map.length|0), U=gv('gm-unit')==='aa'?'aa':(gv('gm-unit')==='bp'?'bp':el.map.unit);
   const scale=(el.map.topology==='circular')
     ? (L/(Math.PI*Math.max(1,Math.min(el.w,el.h)-40))).toFixed(1)+' bp per pixel of circumference'
     : (L/Math.max(1,el.w-36)).toFixed(1)+' bp per pixel';
   const V=_gmView(el.map), k=_gmSharedPxPerBp(el.map);
   const sc2=k>0?`${(1/k).toFixed(1)} bp per pixel, shared by ${_gmScaleGroup().length} gene maps`:scale;
-  box.textContent=`${_bpLabel(L, el.map.unit)}${V.region?` · showing ${V.region.from.toLocaleString('en-US')}–${V.region.to.toLocaleString('en-US')}`:''} · ${n} feature${n===1?'':'s'} · ${el.map.unit==='aa'?sc2.replace(/bp per/,'aa per'):sc2}`;
+  box.textContent=`${_bpLabel(L, U)}${V.region?` · showing ${V.region.from.toLocaleString('en-US')}–${V.region.to.toLocaleString('en-US')}`:''} · ${n} feature${n===1?'':'s'} · ${U==='aa'?sc2.replace(/bp per/g,'aa per'):sc2}`;
 }
 function applyGenemapModal(){
   const el=_selectedGenemapEl(); if(!el) return;
