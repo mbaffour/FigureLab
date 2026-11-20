@@ -9771,7 +9771,13 @@ function _gelLoadingFrom(lcIdx,nLanes,mode,pick){
       oneSided:T.lanes[i].oneSided}));
   } else {
     const P=_gelLoadPickFor(lc,pick), sites=_gelBandSites(la);
-    if(P===pick) out.pick=Object.assign({},pick);
+    if(P===pick){ out.pick=Object.assign({},pick);
+      // Where the pick was made. On another image or crop a position in Rf may now be
+      // another band (or none): it is carried by kDa when the blot has a ladder fit, else
+      // flagged until it is picked again — never silently re-read as the lane sum.
+      const at={crop:out.cropKey, fp:out.fp};
+      if(!pick.at) out.pick.at=at;
+      else if((pick.at.crop!==at.crop||(pick.at.fp!=null&&at.fp!=null&&pick.at.fp!==at.fp))&&!(pick.kda>0&&la.ladder&&la.ladder.fit)) out.pickLost=true; }
     else if(P.kind==='band') out.pick=P;            // the other blot's Band to chart
     out.sites=sites.map(s=>({rf:s.rf, kda:s.kda, lanes:s.lanes}));
     out.lanes=la.lanes.map((L,li)=>{
@@ -9786,7 +9792,8 @@ function _gelLoadingFrom(lcIdx,nLanes,mode,pick){
       L.bands.forEach(b=>{ const k=sites.of.get(b); w.set(k,(w.get(k)||0)+Math.max(0,b.volume)); });
       // Each place by the site of its heaviest band there (a doublet's two halves are one place).
       const at=[...w.entries()].filter(([k,v])=>tot>0&&v>=0.05*tot).map(([k])=>sites.site.get(L.bands.filter(b=>sites.of.get(b)===k).sort((x,y)=>y.volume-x.volume)[0]));
-      return {x0:L.x0,x1:L.x1,nBands:L.bands.length,
+      const hit=!isLad&&P.kind!=='sum'&&(P.kind==='band'?use.length>0:use.length<L.bands.length);
+      return {x0:L.x0,x1:L.x1,nBands:L.bands.length, ...(hit?{hit:true}:{}),
       // Any band used that cannot be quantified (clipped, cut by the image or the crop, or
       // under-measured on overlapping tails) makes the lane's value an underestimate, and the
       // flag names which.
@@ -9795,6 +9802,9 @@ function _gelLoadingFrom(lcIdx,nLanes,mode,pick){
       ...(!isLad&&at.length>1?{sites:at}:{}),
       partial:(!use.some(b=>b.saturated)&&use.some(b=>b.partial||b.edge))||undefined,
       overlap:(!use.some(b=>b.saturated||b.partial||b.edge)&&use.some(b=>b.overlap))||undefined}; });
+    // A pick no lane has a band at: nothing was picked out (an "every band except" then
+    // divides by the whole lane again).
+    if(P.kind!=='sum'&&!out.lanes.some(l=>l.hit)) out.pickNone=true;
   }
   return out;
 }
@@ -9811,8 +9821,11 @@ function _gelLoadMulti(a){
   // a lane with no band where this panel is charted (an unset ladder lane, an empty lane).
   const R=_gelRows(a), T=_gelChartTarget(a);
   const sk=i=>(a.ladder&&a.ladder.lane===i)||(T&&!_gelRowAt(a,R,i,T));
-  a.loading.lanes.forEach((l,i)=>{ if(!sk(i)&&l.sites&&l.sites.length>1){ ls.push(i+1); l.sites.forEach(k=>at.add(k)); } });
+  // A pairing saved before this was measured has no sites: its band counts say it.
+  const old=!a.loading.sites;
+  a.loading.lanes.forEach((l,i)=>{ if(sk(i)) return; if(old?(l.nBands>1):(l.sites&&l.sites.length>1)){ ls.push(i+1); (l.sites||[]).forEach(k=>at.add(k)); } });
   if(!ls.length) return null;
+  if(old) return {lanes:ls, n:Math.max(...ls.map(li=>a.loading.lanes[li-1].nBands)), at:[]};
   return {lanes:ls, n:Math.max(...a.loading.lanes.map((l,i)=>sk(i)?0:(l.sites||[]).length)), at:[...at].sort((x,y)=>x-y).map(k=>S[k]?_gelPosText(S[k]):'?')};
 }
 // "lane 4 of the IP FLAG strip holds no band at Rf 0.34 (it holds bands at Rf 0.47 and 0.76)"
@@ -9831,10 +9844,19 @@ function _gelDenomText(a,inLane){
   if(p.kind==='except') return `the summed volume of every band${w} except the one at ${_gelPosText(p)}`;
   return `the summed band volume${w}`;
 }
+// A Divide by pick that may no longer pick the band meant: made on another image or crop
+// of a blot with no ladder fit, or matching no band in any lane. '' when it is sound.
+function _gelLoadPickWarn(a){
+  const L=a&&a.loading; if(!L||_gelLoadMode(a)==='total') return '';
+  const p=_gelLoadPick(a); if(p.kind==='sum') return '';
+  const w=_gelLoadingWho(a).who, what=p.kind==='band'?`the band at ${_gelPosText(p)}`:`every band except the one at ${_gelPosText(p)}`;
+  if(L.pickNone) return `Divide by is ${what} of ${w}, but no lane has a band there now${p.kind==='except'?', so every band is summed':''} — pick it again under Divide by in ⫼ Lanes & bands`;
+  if(L.pickLost) return `Divide by (${what} of ${w}) was picked by position on its earlier ${'image or crop'} and it has no ladder fit to find that size again — check it, and pick it again under Divide by in ⫼ Lanes & bands (or fit the ladder on ${w})`;
+  return ''; }
 // "lanes 3–5 of the IP FLAG strip hold 2 bands (at Rf 0.34, 0.47 and 0.76) and all are summed"
 function _gelLoadMultiText(a){ const m=_gelLoadMulti(a); if(!m) return '';
   const w=_gelLoadingWho(a).who;
-  return `lane${m.lanes.length>1?'s':''} ${_gelLaneList(m.lanes)} of ${w} hold${m.lanes.length>1?'':'s'} ${m.n} bands (at ${_listAnd(m.at)}) and every band is summed as the denominator — in a co-IP the IgG heavy or light chain is one of them; pick the band to divide by under Divide by in ⫼ Lanes & bands (or “every band (summed)” if that is right)`; }
+  return `lane${m.lanes.length>1?'s':''} ${_gelLaneList(m.lanes)} of ${w} hold${m.lanes.length>1?'':'s'} ${m.n} bands${m.at.length?` (at ${_listAnd(m.at)})`:''} and every band is summed as the denominator — in a co-IP the IgG heavy or light chain is one of them; pick the band to divide by under Divide by in ⫼ Lanes & bands (or “every band (summed)” if that is right)`; }
 // Normalised to another target (a phospho/total ratio: pAKT ÷ total AKT) — measured as a
 // loading band is, but no loading control, and never called one (blot4-05).
 function _gelLoadTarget(a){ return !!(a&&a.loading&&a.loading.target); }
@@ -11095,6 +11117,7 @@ function _gelRenderModal(){
         :(_gelLoadTarget(a)?`<div style="margin-top:3px">Normalised to <b>another target, ${esc(_gelTargetName(a))}</b> (a phospho/total ratio: each band ÷ ${_gelLoadPick(a).kind==='sum'?'that blot\'s band volume in the paired lane':esc(_gelDenomText(a,true))}), lanes paired by order (${esc(a.loading.from)}, ${a.loading.lanes.length} lanes each). It is no loading control: show one as well where the journal asks.</div>`
         :`<div style="margin-top:3px">Normalised to the loading control in <b>${esc(_gelLcPhrase(a))}</b> ${_gelLoadPick(a).kind==='sum'?'':` (each band ÷ ${esc(_gelDenomText(a,true))})`}, lanes paired by order (${esc(a.loading.from)}, ${a.loading.lanes.length} lanes each).</div>`)
         +(_gelLoadMulti(a)?`<div style="color:var(--warn);margin-top:3px">⚠ ${esc(_ucFirst(_gelLoadMultiText(a)))}.</div>`:'')
+        +(_gelLoadPickWarn(a)?`<div style="color:var(--warn);margin-top:3px">⚠ ${esc(_gelLoadPickWarn(a))}.</div>`:'')
         +(_gelLoadMissing(a).length?`<div style="color:var(--warn);margin-top:3px">⚠ ${esc(_gelLoadMissText(a))} — n.d. there.</div>`:'')):''}
     ${a.loading&&!lcWhy&&_gelLoadSatLanes(a).length?`<div style="color:var(--warn);margin-top:3px">⚠ Lane${_gelLoadSatLanes(a).length>1?'s':''} ${esc(_listAnd(_gelLoadSatLanes(a).map(String)))} of the ${_gelLoadMode(a)==='total'?'total-protein image':'loading control'} ${_gelLoadSatLanes(a).length>1?'have':'has'} clipped samples (or reach past the image) — ${_gelLoadSatLanes(a).length>1?'their':'its'} bands are not normalised.</div>`:''}
     ${a.refLane!=null?`<div>Reference lane: <b>${a.refLane+1}</b>.</div>`:''}
@@ -22389,10 +22412,10 @@ function _journalFix(action){
     const sel=document.getElementById('export-width-mm');
     if(sel&&![...sel.options].some(o=>o.value===String(w))){ const o=document.createElement('option'); o.value=String(w); o.textContent=`${w} mm`; sel.appendChild(o); }
     // the narrower width can take the letters past the minimum: fit them in the same step
-    sv('export-width-mm',String(w)); _syncWidthOptions(); _journalClampText(J); _syncPhysReadout(); return true;
+    { const w0=getTargetWidthMm(); sv('export-width-mm',String(w)); _ckBlotTextKeepPt(w0, w); } _syncWidthOptions(); _journalClampText(J); _syncPhysReadout(); return true;
   }
   if(action==='jheight'){ const w=_ckHeightFitWidth(J); if(!w) return true;
-    pushUndo(); _ckSetWidthOption(J, w); sv('export-width-mm',String(w)); _syncWidthOptions(); _journalClampText(J); _syncPhysReadout(); return true; }
+    pushUndo(); const w0=getTargetWidthMm(); _ckSetWidthOption(J, w); sv('export-width-mm',String(w)); _ckBlotTextKeepPt(w0, w); _syncWidthOptions(); _journalClampText(J); _syncPhysReadout(); return true; }
   if(action==='jlzw'){ _setTiffLzw(true); return true; }
   if(action==='jname'){ const T=_journalNameTarget(J); if(!T.ok&&T.name){ pushUndo(); sv('export-name',T.name); } return true; }
   if(action==='jsbtext'){ pushUndo(); sc('sb-text',false); render(); return true; }
@@ -25450,10 +25473,6 @@ function applyPreset(name){
   // A lane table is made at the heading size and keeps its own px size: a table made before
   // the preset stayed at 13 px (5 pt at ASM's width) while letters, headings and charts were
   // rescaled. It now moves with the headings, by the same factor.
-  // With a printed width, set in points: the lane table at the headings' size and the MW
-  // labels at the text size — scaled by the headings' factor, a dilution row printed 9.6 pt
-  // under PLOS's 8.8 pt headings (phage6-11), and MW labels kept 9.3 pt beside 7 pt text.
-  const _ltN=_physFacts().wMm>0&&getTargetWidthMm()>0?_ckBlotTextToPt(parseFloat(gv('axis-pt')), parseFloat(gv('text-pt'))).lt:_ckLaneFollowHeadings(_ltAx0, gf('axis-fs'));
   // A placed key that needs room makes it now, in this step, and the height is fitted again
   // after it: a bottom margin grown for the key must not take the figure past the journal's
   // height. Its message joins the preset's (a toast of its own replaced the preset's).
@@ -25463,6 +25482,11 @@ function applyPreset(name){
     if(fw){ _ckSetWidthOption(J,fw); sv('export-width-mm',String(fw)); _journalClampText(J); render();
       if(_ckKeyNeed) _keyMsg=_ckKeyMakeRoom(true,true)||_keyMsg;
       did.push(`${fw} mm wide — the widest that keeps it within ${J.maxH} mm tall with the key`); _syncWidthOptions(); _syncPhysReadout(); } }
+  // After the key's room and the height fit, which can narrow the width again.
+  // With a printed width, set in points: the lane table at the headings' size and the MW
+  // labels at the text size — scaled by the headings' factor, a dilution row printed 9.6 pt
+  // under PLOS's 8.8 pt headings (phage6-11), and MW labels kept 9.3 pt beside 7 pt text.
+  const _ltN=_physFacts().wMm>0&&getTargetWidthMm()>0?_ckBlotTextToPt(parseFloat(gv('axis-pt')), parseFloat(gv('text-pt'))).lt:_ckLaneFollowHeadings(_ltAx0, gf('axis-fs'));
   const _f1=v=>(+v).toFixed(1).replace(/\.0$/,'');
   const sizes=p?` — letters ${_f1(gv('label-pt'))} pt, headings ${_f1(gv('axis-pt'))} pt, text ${_f1(gv('text-pt'))} pt${_ltN?`, lane table${_ltN>1?'s':''} with the headings`:''}${J&&J.ptMin==null&&J.verified?` (${J.short||J.label} states no type size)`:''}`:'';
   if(!_gapsCleared) toast(`${nice} ${p?'preset':'figure guide'} applied${did.length?' — '+did.join(', '):''}${sizes}${_shapeNote}${J&&!J.verified?' (its rules are unverified — check the journal’s page)':''}${labNote}${_keyMsg?' · '+_keyMsg:''}`, labNote?'warn':'ok');
@@ -32936,6 +32960,7 @@ function _chartLinkCaveats(ch){
         if(why) out.push(`${P}: ${why} — ↻ Update from densitometry measures ${w.who} again and pairs it again; if it cannot, pick ${w.who} again as ${w.what} in ${P}'s ⫼ Lanes & bands › Loading control`);
         else {
           if(_gelLoadMulti(a)) out.push(`${P}: ${_gelLoadMultiText(a)}`);
+          if(_gelLoadPickWarn(a)) out.push(`${P}: ${_gelLoadPickWarn(a)}`);
           // Hand edits on the normalising blot that a re-detection could not carry over change
           // the denominator as surely as the charted blot's own (blot6-02).
           const lc=images[_gelLoadingIdx(a)], la=lc&&lc.gelAnalysis;
@@ -32979,13 +33004,15 @@ function _gelPoolMismatch(P, metric){
     const byK=split(kind);
     if(byK.size>1) why.push([...byK.entries()].map(([k,v])=>`${_listAnd(v.map(W))} ${v.length>1?'are':'is'} normalised to ${k}`).join(', ')); 
     else {
-      const sig=im=>{ const a=im.gelAnalysis, lc=images[_gelLoadingIdx(a)]; if(!lc) return null;
-        const row=layoutMode!=='freeform'?((_captionHeadings().get(lc)||{}).row||''):'';
-        const t=_rtText(String(lc.tag||lc.captionNote||row||'').trim());
-        if(t) return t.toLowerCase();
+      // Like with like: tags when every normalising blot has one, else files — a hidden
+      // replicate has no row heading, and heading against file always differed.
+      const LC=im=>images[_gelLoadingIdx(im.gelAnalysis)], tg=lc=>_rtText(String(lc&&(lc.tag||lc.captionNote)||'').trim());
+      const byTag=P.every(im=>tg(LC(im)));
+      const sig=im=>{ const lc=LC(im); if(!lc) return null;
+        if(byTag) return tg(lc).toLowerCase();
         return String(_sourceName(lc)||'').toLowerCase().replace(/\.[a-z0-9]{2,4}$/,'').replace(/\d{4}-\d{2}-\d{2}|\d{6,8}|rep(licate)?[ _-]?\d+|[_ -]?re-?exposure|[_ -]?reprobe|\b(?:n|bio)?rep\d+\b/g,'').replace(/[^a-z]+/g,' ').trim(); };
       const byS=split(sig);
-      if(byS.size>1) why.push(`they are divided by different things: ${P.map(im=>`${W(im)} ÷ ${_gelLoadingWho(im.gelAnalysis).who}`).join(', ')}`);
+      if(byS.size>1) why.push(`they are divided by different things: ${P.map(im=>`${W(im)} ÷ ${_gelLoadingWho(im.gelAnalysis).who}`).join(', ')}${byTag?' (by their tags)':' (by their file names — if they show the same target, give those blots one tag)'}`);
       const pk=im=>{ const a=im.gelAnalysis; if(!a.loading||_gelLoadMode(a)==='total') return null; const p=_gelLoadPick(a);
         return p.kind==='sum'?'every band (summed)':`${p.kind==='band'?'the band':'every band except the one'} at ${p.kda>0?_gelFmt(p.kda,0)+' kDa':'a picked place'}`; };
       const byP=split(pk);

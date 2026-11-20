@@ -402,3 +402,40 @@ test('ISSUES "charting from a blot not yet in the linked chart adds a second cha
   expect(t).toMatch(/Updated the linked chart/);
   expect(errors).toEqual([]);
 });
+
+test('blot6-01: a Divide by pick made by position on a ladderless bait strip is flagged after ⇄ Replace and a new crop — never silently read as the lane sum again; a pick by kDa is carried', async ({ page }) => {
+  const errors = await loadApp(page);
+  await addStrips(page, [tif('rep1_IP_HA.tif', ipHA(1)), tif('rep1_IP_FLAG.tif', ipFLAG(1))]);
+  await analysePair(page, 0, 1);
+  await page.evaluate(() => { gelSetLoading(0, 1, 'target'); const S = images[0].gelAnalysis.loading.sites; gelSetLoadingBand(0, 'x:' + S.find(q => q.rf > 0.7).rf); chartFromDensitometry(0); });
+  const ci = await chartIdx(page);
+  expect(await page.evaluate(i => _chartSourceState(images[i]).state, ci)).toBe('linked');
+  const file = tif('rep1_IP_FLAG_reexposure.tif', ipFLAG(1, { gain: 1.4, seed: 671 }));
+  const [fc] = await Promise.all([page.waitForEvent('filechooser'), page.evaluate(() => openReplaceImage(1))]);
+  await fc.setFiles(file);
+  await page.waitForFunction(n => images[1] && images[1].name === n && images[1].img && images[1].img.complete, file.name);
+  await page.evaluate(i => { images[1].cropT = 8; render(); openDataPanelEditor(i); }, ci);
+  await page.click('#chart-link-note button:has-text("Update from densitometry")');
+  await page.locator('#chart-modal').getByRole('button', { name: 'Apply' }).click();
+  const st = await page.evaluate(i => _chartSourceState(images[i]), ci);
+  expect(st.state).toBe('check');
+  expect(st.why).toMatch(/Divide by \(every band except the one at Rf 0\.7\d of panel B\) was picked by position on its earlier image or crop|no lane has a band there now, so every band is summed/);
+  // Picked again: sound
+  await page.evaluate(() => { const S = images[0].gelAnalysis.loading.sites; gelSetLoadingBand(0, 'x:' + S.reduce((m, q) => q.rf > m.rf ? q : m).rf); chartFromDensitometry(0); });
+  const st2 = await page.evaluate(i => _chartSourceState(images[i]).state, ci);
+  expect(st2).toBe('linked');
+  expect(errors).toEqual([]);
+});
+
+test('blot6-06: replicates in the tester\'s layout — rep 1 visible under row labels, reps 2–3 hidden — are compared by file and not flagged', async ({ page }) => {
+  const errors = await loadApp(page);
+  await threeReps(page);
+  await page.evaluate(() => { sv('cols', '1'); sv('rows', '3'); sv('show-row-labels', true); onLayoutChange(); render();
+    const ins = [...document.querySelectorAll('#row-label-inputs input')]; ['IP FLAG: HA', 'IP FLAG: FLAG'].forEach((v, i) => { ins[i].value = v; ins[i].dispatchEvent(new Event('input')); }); render(); });
+  for (const k of [2, 3, 4, 5]) await page.locator(`[data-eye="${k}"]`).click();
+  const ci = await chartIdx(page);
+  const st = await page.evaluate(i => { render(); const s = _chartSourceState(images[i]); return { state: s.state, why: s.why || '' }; }, ci);
+  expect(st.why).toBe('');
+  expect(st.state).toBe('linked');
+  expect(errors).toEqual([]);
+});
