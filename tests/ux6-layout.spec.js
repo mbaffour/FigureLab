@@ -119,12 +119,12 @@ test('blot6-08: Give … a bigger cell is refused when it would take the figure 
   await settle(page);
   const h0 = await page.evaluate(() => _physFacts().hMm);
   const row = await page.evaluate(() => __row('Chart room'));
-  expect(row && row.fixes.some(f => /^Give L a (taller|wider|bigger) cell$/.test(f))).toBe(true);
+  expect(row && row.fixes.some(f => /^Give [Ll] a (taller|wider|bigger) cell$/.test(f))).toBe(true);
   // (what the old button did: one more row for F, past Nature's 170 mm)
   const would = await page.evaluate(() => { const s = snapshotState(); _ckChartRoom(); render(); const h = _physFacts().hMm; restoreState(s); undoStack.pop(); render(); return h; });
   expect(would).toBeGreaterThan(170);
   expect(h0).toBeLessThanOrEqual(170);
-  await page.evaluate(() => { checkCompliance(); [...document.querySelectorAll('#info-modal-bg .compliance-row button')].find(b => /^Give L a/.test(b.textContent)).click(); __close(); });
+  await page.evaluate(() => { checkCompliance(); [...document.querySelectorAll('#info-modal-bg .compliance-row button')].find(b => /^Give [Ll] a/.test(b.textContent)).click(); __close(); });
   expect(await page.evaluate(() => [gi('rows'), Math.round(_physFacts().hMm)])).toEqual([4, Math.round(h0)]);
   expect(await toast(page)).toMatch(/the figure \d+ mm tall, over Nature’s 170 mm/);
   // without a journal height to keep, the row it adds has no "Row 5" heading beside the chart
