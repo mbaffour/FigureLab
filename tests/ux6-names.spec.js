@@ -303,7 +303,7 @@ test('fluor6-14: "(B) mNeonGreen (green)" and "(D) MAP2 (greyscale)"; fluor6-16:
   });
   const cap = await page.evaluate(() => _captionText());
   expect(cap).toMatch(/\(B\) mNeonGreen \(green\)/);
-  expect(cap).toMatch(/\(C\) Membrane \(magenta\)/);
+  expect(cap).toMatch(/\(C\) FM4-64 \(magenta\)/);   // a named dye keeps its name (fluor6-09)
   expect(cap).toMatch(/\(D\) MAP2 \(greyscale\)/);
   const alt = await page.evaluate(() => _altCaptionSummary('(E) Merge of DAPI (blue) and GFP (green). (F) Phase contrast, 0.065 µm per pixel. Scale bars, 10 µm.'));
   expect(alt).toContain('(F) Phase contrast.');
