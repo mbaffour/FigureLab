@@ -1877,6 +1877,18 @@ code{background:var(--bg);padding:1px 5px;border-radius:3px;font-size:10px;color
           <label><input type="checkbox" id="chart-fit"> OLS linear fit</label>
           <label><input type="checkbox" id="chart-fit-r2"> show eq + R²</label>
         </div>
+        <div id="chart-crv-wrap" style="display:none;font-size:11px">
+          <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+            <label title="Fit a four-parameter logistic curve to each series — y = bottom + (top − bottom) / (1 + (x / EC50)^(−Hill slope)) — and give its EC50 (IC50 when the curve falls) with a 95 % confidence interval. Every replicate value is a point of the fit, not the means. A fit the data cannot place says so here, in the caption and in the compliance check, and gives no number."><input type="checkbox" id="chart-crv"> Dose–response fit (4PL)</label>
+            <span id="chart-crv-opts" style="display:none;gap:10px;flex-wrap:wrap">
+              <label title="Normalised data (% of control): the lower plateau is 0 by definition, so it is fixed instead of fitted"><input type="checkbox" id="chart-crv-b0"> bottom = 0</label>
+              <label title="Normalised data (% of control): the upper plateau is 100 by definition, so it is fixed instead of fitted"><input type="checkbox" id="chart-crv-t100"> top = 100</label>
+              <label title="Fix the Hill slope at 1 (−1 for a falling curve): a three-parameter fit, for few doses or a standard slope"><input type="checkbox" id="chart-crv-s1"> slope = 1 (3PL)</label>
+              <label title="Drop a dashed line from the curve to the x axis at each EC50 (or IC50); the caption says what it marks"><input type="checkbox" id="chart-crv-mark"> mark EC50</label>
+            </span>
+          </div>
+          <div id="chart-crv-out" style="font-size:10px;margin-top:3px"></div>
+        </div>
       </div>
     </div>
     <div id="chart-names-sec" style="margin-top:8px">
@@ -5413,6 +5425,7 @@ const CMD_REGISTRY=[
   {label:'Add survival curve',       keys:'chart survival kaplan meier km curve clinical', run:()=>addChartElement('survival')},
   {label:'Add gene map (linear)',    keys:'gene map dna construct sbol plasmid cassette genetic circuit feature protein domain map domains lollipop residue site mutation aa', run:()=>addGenemapElement('linear')},
   {label:'Add plasmid map (circular)', keys:'plasmid circular gene map dna vector sbol ori', run:()=>addGenemapElement('circular')},
+  {label:'Fit a dose–response curve (EC50 / IC50, 4PL)…', keys:'dose response curve fit ec50 ic50 4pl four parameter logistic hill slope sigmoid sigmoidal potency agonist inhibitor titration prism nonlinear regression', run:()=>_crvCommand()},
   {label:'Edit chart data…',         keys:'chart edit data csv axis axes limit limits range min max log error bars sd sem series group column rename names significance bracket',           run:()=>openChartModal()},
   {label:'Sample colours (one colour per strain in every chart)…', keys:'sample colour color colours colors strain series group legend palette rename lab style paper_style', run:()=>{ _openLookFor('sample-colours-list'); }},
   {label:'Load lab style (paper_style.json)…', keys:'lab style paper style paper_style json cfu plot studio font strain sample colours colors palette consistent', run:()=>document.getElementById('lab-style-input').click()},
@@ -16359,6 +16372,7 @@ function _checkCompliance(asJ){
   // Only figures with a densitometry analysis get the row; nothing to say otherwise.
   { const gr=_gelComplianceRow(_shownPanels); if(gr) checks.push(gr); }
   { const cr=_chartDataComplianceRow(); if(cr) checks.push(cr); }
+  { const cv=_crvComplianceRow(); if(cv) checks.push(cv); }
   { const mr=_measComplianceRow(); if(mr) checks.push(mr); }
   { const mm=_mergeMatchRow(_P); if(mm) checks.push(mm); }
   { const cf=_chartFitRow(); if(cf) checks.push(cf); }
@@ -17430,8 +17444,14 @@ function _keyChartRows(el, add){
     return;
   }
   if(stat.series){                               // line / scatter
-    const fit=!!(ch.fit&&ch.fit.on);
+    const fit=!!(ch.fit&&ch.fit.on), crvR=_crvFits(el);
     stat.series.forEach(s=>{
+      // A dose–response fit: the points and their fitted curve are one row — the curve where
+      // one is drawn, the points alone where the series was not fitted (as the chart draws it).
+      if(crvR){ const r=crvR.find(q=>q.key===s.key), dr=!!(r&&_crvDrawn(r.fit)), ln=stat.kind==='line';
+        add({name:String(s.name), kind:'series', color:s.color, line:dr?'solid':null, lineW:1.5, marker:'circle', fill:'filled',
+          stroke:ln?null:'#ffffff', strokeW:ln?0:0.5, markerR:ln?(st.pointSize||3):(st.pointSize||4), desc:dr?'filled circles, solid fitted curve':'filled circles'});
+        return; }
       // markerR: the radius the chart draws its points at, so the key's marker is that size
       // (it was drawn from the text size, about twice the chart's: phage3-09)
       if(stat.kind==='line') add({name:String(s.name), kind:'series', color:s.color, line:'solid', lineW:st.lineWidth||2,
@@ -23475,6 +23495,8 @@ async function exportSubmissionPackage(opts){
           csv+=P.rows.map(r=>(P.boxes?[...(ms?[r.skey]:[]),r.xkey,r.n,r.mean,r.err,r.med,r.q1,r.q3,r.min,r.max,...(ms?[shown(r.series,r.skey)]:[]),shown(r.x,r.xkey)]
             :[r.skey,r.xkey,r.n,r.mean==null?'':r.mean,r.kind?(r.err||0):'',r.kind,shown(r.series,r.skey),...(P.numericX?[]:[shown(r.x,r.xkey)])]).map(q).join(',')).join('\n')+'\n';
         } }catch(e){}
+      // the dose–response fit's parameter table
+      try{ csv+=_crvCSV(el); }catch(e){}
       const safe=(el.label||('chart_'+(ci+1))).replace(/\.(csv|tsv|txt)$/i,'').replace(/[^\w.-]+/g,'_');
       files.push({name:`source-data/${safe}.csv`, data:csv});
     });
@@ -25803,7 +25825,7 @@ function _genBox(kind){ return kind==='alt' ? (_figAltText||'') : gv(kind==='cap
 // caption is brought up to date first (the sync runs them in this order).
 function _genFresh(kind){
   if(kind==='caption') return _captionText();
-  if(kind==='methods') return _methodsPanels().length?generateMethodsParagraph():'';
+  if(kind==='methods') return _methodsPanels().length||_crvMethodsSentences().length?generateMethodsParagraph():'';
   return _buildStructuralAltText();
 }
 // What the box's text is compared against to tell whether the figure has changed under
@@ -26066,6 +26088,7 @@ function _dataCaption(el){
     { const M=_chartMissing(ch); if(M&&pl&&pl.rows.length) bits.push(`${_ucFirst(_chartMissingWords(M))}; n counts only the values given.`); }
     if(_chartPaired(ch)&&pl&&pl.rows.length) bits.push(`Lines join the values of each ${_rtText(_chartColName(cols, m.xCol??0))} (paired).`);
     { const dx=_chartLogXDropped(el); if(dx) bits.push(`${_ucFirst(dx)}.`); }
+    try{ _crvCaption(el).forEach(t=>bits.push(t)); }catch(e){}
     if(lf) bits.push(`On the log axis, ${_chartLogFloorWords(lf)} ${lf.means+lf.values>1?'are':'is'} drawn at the axis floor (${_fmtTick(lf.floor)}) as open marks; means and n include them.`);
     // Significance brackets are the author's own: said so, by the groups they join.
     // By the groups they join now (charts5-01); one that cannot be drawn is flagged, not captioned.
@@ -26417,6 +26440,8 @@ function generateMethodsParagraph(){
   _gelMethodsSentences(P.concat(_chartFeedHidden().filter(im=>!P.includes(im)))).forEach(x=>S.push(x));
   // Counts made on the pictures the figure shows (never on one since replaced).
   _measMethodsSentences(P, nm).forEach(x=>S.push(x));
+  // Dose–response fits: the model, the weighting, what was fitted.
+  try{ _crvMethodsSentences().forEach(x=>S.push(x)); }catch(e){}
   // Only what the app knows: it records AI-generated objects, and nothing else.
   S.push(_aiDisclosureSentence()||'FigureLab records no generative-AI content in this figure.');
   _reuseSentences().forEach(t=>S.push(t));
@@ -26437,7 +26462,7 @@ function _methodsBitDepth(P, nm){
 }
 function writeMethodsParagraph(opts){
   const n=_methodsPanels().length;
-  if(!n){ toast('No image panels to describe','warn'); return; }
+  if(!n&&!_crvMethodsSentences().length){ toast('No image panels to describe','warn'); return; }   // a figure of charts alone has Methods when a curve was fitted
   if(opts&&opts.ask){ _genAskReplace('methods','Methods paragraph',()=>writeMethodsParagraph()); return; }
   render();                     // the resolution sentence reads this frame's panel cells
   _setGeneratedText('methods', generateMethodsParagraph());
@@ -26562,6 +26587,7 @@ function _buildStructuralAltText(){
   if(ai) parts.push(`${ai} element${ai!==1?'s are':' is'} an AI-generated schematic.`);
   const cap=(gv('caption-out')||'').trim();
   if(cap) parts.push('Caption, shortened: '+_altCaptionSummary(cap));
+  else { let ca=''; try{ ca=_crvAlt(); }catch(e){} if(ca) parts.push(ca); }   // the caption, when there is one, gives each EC50
   return _capWords(parts.join(' '), 250) || 'A scientific figure.';
 }
 // The caption, cut down to what a screen-reader user needs to follow the figure: what each
@@ -27307,7 +27333,7 @@ palette_${idx} = ${pal}
 ${_chartPyPlotted(el, idx)}
 cats_${idx} = [str(r[xcol_${idx}]) for r in data_${idx}]
 fig${idx}, ax${idx} = plt.subplots(figsize=(${(el.w/96).toFixed(2)}, ${(el.h/96).toFixed(2)}))
-${_chartPyBody(ch, idx)}
+${_chartPyBody(ch, idx)}${_crvPy(el, idx)}
 ax${idx}.set_xlabel(${JSON.stringify(ch.axes.x.title||'')}); ax${idx}.set_ylabel(${JSON.stringify(ch.axes.y.title||'')})
 ${ch.axes.y.log?`ax${idx}.set_yscale("log")\n`:''}${ch.axes.x.log?`ax${idx}.set_xscale("log")\n`:''}${ch.style.showLegend?`ax${idx}.legend()\n`:''}fig${idx}.tight_layout(); fig${idx}.savefig("chart_${idx+1}.svg")
 `;
@@ -27364,8 +27390,8 @@ ax${i}.set_ylim(0, 1)`;
     pts = [r for r in plotted_${i} if r[0] == s and r[3] is not None]
     xs = [r[1] for r in pts]; ys = [r[3] for r in pts]; es = [r[4] for r in pts]
     col = palette_${i}[j % len(palette_${i})]
-${k==='line'?`    ax${i}.errorbar(xs, ys, yerr=es if any(es) else None, color=col, marker="o" if ${ch.style.showPoints?'True':'False'} else None, capsize=3, label=s)`
- :k==='scatter'?`    ax${i}.errorbar(xs, ys, yerr=es if any(es) else None, fmt="o", color=col, capsize=3, label=s)`
+${k==='line'&&!_crvOn(ch)?`    ax${i}.errorbar(xs, ys, yerr=es if any(es) else None, color=col, marker="o" if ${ch.style.showPoints?'True':'False'} else None, capsize=3, label=s)`
+ :k==='scatter'||k==='line'?`    ax${i}.errorbar(xs, ys, yerr=es if any(es) else None, fmt="o", color=col, capsize=3, label=s)`
  :`    labels = list(dict.fromkeys(r[1] for r in plotted_${i}))
     n_s = len(dict.fromkeys(r[0] for r in plotted_${i})); width = 0.8 / max(1, n_s)
     x = np.array([labels.index(v) for v in xs], dtype=float)
@@ -27440,7 +27466,7 @@ dev.off()
     const P=_chartPlotted(el), rv2=v=>v==null||(typeof v==='number'&&!isFinite(v))?'NA':typeof v==='number'?String(v):_scriptStr(String(v),'R');
     const pdf=`plotted_${idx} <- data.frame(\n  series = c(${P.rows.map(r=>rv2(r.series)).join(', ')}),\n  x = c(${P.rows.map(r=>rv2(r.x)).join(', ')}),\n  n = c(${P.rows.map(r=>r.n).join(', ')}),\n  mean = c(${P.rows.map(r=>rv2(r.mean)).join(', ')}),\n  err = c(${P.rows.map(r=>rv2(r.err||0)).join(', ')}),\n  check.names = FALSE\n)`;
     const eb=ch.error!=='none'?' +\n  geom_errorbar(aes(ymin = mean - err, ymax = mean + err), width = 0.2'+(ch.kind==='groupedBar'||ch.kind==='bar'?', position = position_dodge(0.9)':'')+')':'';
-    const g=ch.kind==='line'?`geom_line()${ch.style.showPoints?' + geom_point()':''}`:ch.kind==='scatter'?'geom_point()':`geom_col(position = ${ch.kind==='stackedBar'?'"stack"':'position_dodge(0.9)'})`;
+    const g=ch.kind==='line'&&!_crvOn(ch)?`geom_line()${ch.style.showPoints?' + geom_point()':''}`:ch.kind==='scatter'||ch.kind==='line'?'geom_point()':`geom_col(position = ${ch.kind==='stackedBar'?'"stack"':'position_dodge(0.9)'})`;
     const aesx=P.numericX?'x':'factor(x, levels = unique(x))';
     return `# ── Chart ${idx+1}: ${ch.kind} ${ch.data.sourceName?`(${ch.data.sourceName})`:''} ──
 # ${_errNote(ch.error)}
@@ -27454,7 +27480,7 @@ p_${idx} <- ggplot(plotted_${idx}, aes(x = ${aesx}, y = mean, ${ch.kind==='line'
   ${g}${eb} +
   labs(x = ${JSON.stringify(ch.axes.x.title||xname)}, y = ${JSON.stringify(ch.axes.y.title||yname)}) +
   theme_classic()${P.ylog?' +\n  scale_y_log10()':''}${P.xlog?' +\n  scale_x_log10()':''}
-ggsave("chart_${idx+1}.svg", p_${idx}, width = ${(el.w/96).toFixed(2)}, height = ${(el.h/96).toFixed(2)})
+${_crvR(el, idx)}ggsave("chart_${idx+1}.svg", p_${idx}, width = ${(el.w/96).toFixed(2)}, height = ${(el.h/96).toFixed(2)})
 `;
   }
   let geom;
@@ -31229,6 +31255,367 @@ function _chartLinFit(pts){
   return {m,b,r2:sst>0?Math.max(0,Math.min(1,ssr/sst)):0,n};
 }
 
+// ── Dose–response curve fit: the four-parameter logistic (4PL) ─────────────────
+// y = bottom + (top − bottom) / (1 + (x / EC50)^(−hill)), fitted by unweighted least squares
+// (Levenberg–Marquardt) to every value given — replicates are points of their own, never
+// their mean — with log10(EC50) as the fitted parameter, so its interval is symmetric in the
+// logarithm and asymmetric in the dose, as dose–response intervals are. A dose of 0 is in the
+// fit: the model has a value there (bottom for a rising curve, top for a falling one), which
+// is what a vehicle control measures; only a log axis has no place for it. The curve is
+// reported with top > bottom, so hill > 0 rises (an EC50) and hill < 0 falls (an IC50).
+// Checked against scipy.optimize.curve_fit (tests/fixtures/feat-fits/truth.json).
+// (_crv…: "fit" already names the layout checks — _chartFitRow, _chartFitOverlaps.)
+function _crvLnGamma(z){
+  const g=[76.18009172947146,-86.50532032941677,24.01409824083091,-1.231739572450155,0.1208650973866179e-2,-0.5395239384953e-5];
+  let x=z, y=z, t=z+5.5; t-=(x+0.5)*Math.log(t); let s=1.000000000190015;
+  for(let j=0;j<6;j++) s+=g[j]/++y;
+  return -t+Math.log(2.5066282746310005*s/x);
+}
+// The regularised incomplete beta function I_x(a,b) (continued fraction, Lentz).
+function _crvBetaI(a,b,x){
+  if(!(x>0)) return 0; if(x>=1) return 1;
+  const bt=Math.exp(_crvLnGamma(a+b)-_crvLnGamma(a)-_crvLnGamma(b)+a*Math.log(x)+b*Math.log(1-x));
+  const cf=(a,b,x)=>{ const T=1e-300; let qab=a+b, qap=a+1, qam=a-1, c=1, d=1-qab*x/qap; if(Math.abs(d)<T) d=T; d=1/d; let h=d;
+    for(let m=1;m<=400;m++){ const m2=2*m; let aa=m*(b-m)*x/((qam+m2)*(a+m2));
+      d=1+aa*d; if(Math.abs(d)<T) d=T; c=1+aa/c; if(Math.abs(c)<T) c=T; d=1/d; h*=d*c;
+      aa=-(a+m)*(qab+m)*x/((a+m2)*(qap+m2));
+      d=1+aa*d; if(Math.abs(d)<T) d=T; c=1+aa/c; if(Math.abs(c)<T) c=T; d=1/d; const del=d*c; h*=del;
+      if(Math.abs(del-1)<1e-15) break; }
+    return h; };
+  return x<(a+1)/(a+b+2)?bt*cf(a,b,x)/a:1-bt*cf(b,a,1-x)/b;
+}
+// Student's t: the two-sided 95 % quantile t(0.975, df), by bisection on its distribution.
+function _crvT975(df){
+  if(!(df>=1)) return NaN;
+  const cdf=t=>1-0.5*_crvBetaI(df/2,0.5,df/(df+t*t));
+  let lo=0, hi=1e4; for(let i=0;i<200;i++){ const m=(lo+hi)/2; if(cdf(m)<0.975) lo=m; else hi=m; }
+  return (lo+hi)/2;
+}
+// The upper tail of F(d1,d2): the P of the extra-sum-of-squares test against a flat line.
+function _crvFsf(F,d1,d2){ return !(F>0)?1:_crvBetaI(d2/2,d1/2,d2/(d2+d1*F)); }
+// The curve's value at a dose. P: {bottom, top, le (log10 EC50), hill}.
+function _crvY(P,x){
+  let s; if(!(x>0)) s=P.hill>0?0:P.hill<0?1:0.5;
+  else { const z=P.hill*(Math.log(x)-P.le*Math.LN10); s=z>=0?1/(1+Math.exp(-z)):Math.exp(z)/(1+Math.exp(z)); }
+  return P.bottom+(P.top-P.bottom)*s;
+}
+// The dose at which the curve takes the value y, or null when y is not strictly between its
+// two plateaus (no dose gives it: nothing is extrapolated past an asymptote).
+function _crvX(P,y){
+  const lo=Math.min(P.bottom,P.top), hi=Math.max(P.bottom,P.top);
+  if(!(y>lo&&y<hi)||!P.hill) return null;
+  const q=(P.top-P.bottom)/(y-P.bottom)-1; if(!(q>0)) return null;
+  return Math.pow(10,P.le)*Math.pow(q,-1/P.hill);
+}
+// One Levenberg–Marquardt run from th=[bottom, top, log10 EC50, hill] over the free indices.
+function _crvLM(xs, ys, th0, free, box){
+  const n=xs.length, p=free.length, lnx=xs.map(x=>x>0?Math.log(x):null), L10=Math.LN10;
+  const th=th0.slice();
+  const resid=(t,J)=>{ let ssr=0; const r=new Array(n);
+    for(let i=0;i<n;i++){ let s, w=0, dz=0;
+      if(lnx[i]==null) s=t[3]>0?0:t[3]<0?1:0.5;
+      else { dz=lnx[i]-t[2]*L10; const z=t[3]*dz; s=z>=0?1/(1+Math.exp(-z)):Math.exp(z)/(1+Math.exp(z)); w=s*(1-s); }
+      const f=t[0]+(t[1]-t[0])*s; r[i]=ys[i]-f; ssr+=r[i]*r[i];
+      // at x = 0 the slope terms are 0 (s(1−s)·ln x → 0), not 0 × −∞
+      if(J){ const d=[1-s, s, -(t[1]-t[0])*w*t[3]*L10, (t[1]-t[0])*w*dz]; J[i]=free.map(k=>d[k]); } }
+    return {r, ssr}; };
+  const solve=(A,b)=>{ const m=b.length, M=A.map((row,i)=>row.concat([b[i]]));
+    for(let c=0;c<m;c++){ let pv=c; for(let r=c+1;r<m;r++) if(Math.abs(M[r][c])>Math.abs(M[pv][c])) pv=r;
+      if(!(Math.abs(M[pv][c])>1e-300)) return null; [M[c],M[pv]]=[M[pv],M[c]];
+      for(let r=0;r<m;r++){ if(r===c) continue; const f=M[r][c]/M[c][c]; for(let k=c;k<=m;k++) M[r][k]-=f*M[c][k]; } }
+    return M.map((row,i)=>row[m]/row[i]); };
+  let J=new Array(n), cur=resid(th,J), lam=1e-3, ok=false, it=0;
+  if(!isFinite(cur.ssr)) return null;
+  for(;it<400;it++){
+    const A=Array.from({length:p},()=>new Array(p).fill(0)), g=new Array(p).fill(0);
+    for(let i=0;i<n;i++) for(let a=0;a<p;a++){ g[a]+=J[i][a]*cur.r[i]; for(let b=a;b<p;b++) A[a][b]+=J[i][a]*J[i][b]; }
+    for(let a=0;a<p;a++) for(let b=0;b<a;b++) A[a][b]=A[b][a];
+    let stepped=false;
+    for(let tries=0;tries<40;tries++){
+      const M=A.map((row,a)=>row.map((v,b)=>a===b?v+lam*(v>0?v:1e-12):v)), d=solve(M,g);
+      if(!d||d.some(v=>!isFinite(v))){ lam*=8; continue; }
+      const t2=th.slice(); free.forEach((k,a)=>{ t2[k]+=d[a]; });
+      if(t2[2]<box.leLo||t2[2]>box.leHi||Math.abs(t2[3])>box.hMax){ lam*=8; continue; }
+      const J2=new Array(n), nx=resid(t2,J2);
+      if(isFinite(nx.ssr)&&nx.ssr<=cur.ssr){
+        const drop=cur.ssr-nx.ssr, rel=Math.max(...free.map((k,a)=>Math.abs(d[a])/(Math.abs(t2[k])+1e-9)));
+        for(let k=0;k<4;k++) th[k]=t2[k]; J=J2; const was=cur.ssr; cur=nx; lam=Math.max(lam/5,1e-14); stepped=true;
+        if(drop<=1e-15*(was+1e-300)&&rel<1e-9) ok=true;
+        break; }
+      lam*=5;
+    }
+    if(!stepped){ ok=lam<1e12?false:true; break; }   // no step lowers the residual any more: at a minimum (or stuck: the caller checks the gradient)
+    if(ok) break;
+  }
+  // at a minimum the gradient is 0 against the scale of each parameter's column
+  const g=new Array(p).fill(0), nJ=new Array(p).fill(0); for(let i=0;i<n;i++) for(let a=0;a<p;a++){ g[a]+=J[i][a]*cur.r[i]; nJ[a]+=J[i][a]*J[i][a]; }
+  const gmax=Math.max(...g.map((v,a)=>Math.abs(v)/(Math.sqrt(nJ[a]*cur.ssr)+1e-300)));
+  return {th, ssr:cur.ssr, J, conv:(ok||it<400)&&gmax<1e-6, gmax};
+}
+// Fit one series. xs, ys: every value (replicates as their own points). opt: {bottom0, top100,
+// slope1} — bottom fixed at 0, top fixed at 100, the slope fixed at ±1 (three parameters).
+// → {status:'ok'|'flag'|'none', why, bottom, top, ec50, ciLo, ciHi, hill, r2, n, … }:
+//   ok   — fitted, the midpoint placed by the data;
+//   flag — a curve was fitted but its midpoint is not placed by the data (outside the doses
+//          tested, or with an interval reaching past them): drawn, never given as a number;
+//   none — nothing fitted (too few doses, no dose–response, no convergence).
+function _crvFit4(xs0, ys0, opt){
+  opt=opt||{};
+  const xs=[], ys=[]; let nNeg=0;
+  for(let i=0;i<xs0.length;i++){ const x=+xs0[i], y=+ys0[i]; if(!isFinite(x)||!isFinite(y)) continue; if(x<0){ nNeg++; continue; } xs.push(x); ys.push(y); }
+  const n=xs.length, doses=[...new Set(xs)].sort((a,b)=>a-b), pos=doses.filter(d=>d>0), n0=xs.filter(x=>x===0).length;
+  const fixed={bottom:opt.bottom0?0:null, top:opt.top100?100:null, hill:opt.slope1?1:null};
+  const free=[0,1,2,3].filter(k=>!(k===0&&fixed.bottom!=null)&&!(k===1&&fixed.top!=null)&&!(k===3&&fixed.hill!=null)), p=free.length;
+  const base={n, nDoses:doses.length, n0, nNeg, p, dof:n-p, fixed, xmin:pos.length?pos[0]:NaN, xmax:pos.length?pos[pos.length-1]:NaN, model:fixed.hill!=null?'3PL':'4PL'};
+  const none=(code,why)=>Object.assign(base,{status:'none', code, why});
+  if(pos.length<2||doses.length<p+1||n<p+1)
+    return none('few', `${doses.length} dose${doses.length===1?'':'s'} cannot place ${p} fitted parameter${p===1?'':'s'} (at least ${p+1} are needed${p>2?' — or fix bottom at 0, top at 100 or the slope':''})`);
+  const mean=ys.reduce((s,v)=>s+v,0)/n, sst=ys.reduce((s,v)=>s+(v-mean)*(v-mean),0);
+  if(!(sst>0)) return none('flat','every value is the same: there is no dose–response to fit');
+  // Starting values from the data: the plateaus from the lowest and highest dose means, the
+  // midpoint where the dose means cross half-way, and a few slopes in both directions.
+  const dm=doses.map(d=>{ const v=ys.filter((_,i)=>xs[i]===d); return v.reduce((s,q)=>s+q,0)/v.length; });
+  const yLo=Math.min(...dm), yHi=Math.max(...dm), k3=Math.max(1,Math.floor(doses.length/3));
+  const dir=dm.slice(-k3).reduce((s,v)=>s+v,0)>=dm.slice(0,k3).reduce((s,v)=>s+v,0)?1:-1;
+  const lp=pos.map(Math.log10), half=(yLo+yHi)/2, le0=[];
+  for(let i=1;i<doses.length;i++){ if(!(doses[i-1]>0)) continue; const a=dm[i-1]-half, b=dm[i]-half;
+    if(a===0||a*b<0){ const f=a===b?0:a/(a-b); le0.push(Math.log10(doses[i-1])+f*(Math.log10(doses[i])-Math.log10(doses[i-1]))); break; } }
+  [0.5,0.2,0.8].forEach(q=>le0.push(lp[0]+q*(lp[lp.length-1]-lp[0])));
+  const span=lp[lp.length-1]-lp[0], box={leLo:lp[0]-Math.max(3,span), leHi:lp[lp.length-1]+Math.max(3,span), hMax:60};
+  let best=null;
+  const hs=fixed.hill!=null?[1,-1]:[dir,2.5*dir,0.5*dir,-dir,6*dir];
+  for(const h0 of hs) for(const l0 of le0) for(const flip of (fixed.bottom==null&&fixed.top==null?[false]:[false,true])){
+    const lo=flip?yHi:yLo, hi=flip?yLo:yHi;
+    const r=_crvLM(xs, ys, [fixed.bottom!=null?fixed.bottom:lo, fixed.top!=null?fixed.top:hi, l0, h0], free, box);
+    if(!r||!isFinite(r.ssr)) continue;
+    if(!best||(r.conv&&!best.conv)||(r.conv===best.conv&&r.ssr<best.ssr*(1-1e-12))) best=r;
+  }
+  if(!best||!best.conv) return none('noconv','the fit did not converge on these values');
+  let [bottom, top, le, hill]=best.th;
+  // the covariance s²(JᵀJ)⁻¹ over the free parameters, inverted on columns scaled to unit length
+  const J=best.J, sc=free.map((_,a)=>Math.sqrt(J.reduce((s,r)=>s+r[a]*r[a],0)));
+  let se={}, singular=sc.some(v=>!(v>0));
+  if(!singular){
+    const A=Array.from({length:p},(_,a)=>Array.from({length:p},(_,b)=>J.reduce((s,r)=>s+r[a]*r[b],0)/(sc[a]*sc[b])));
+    const M=A.map((row,i)=>row.concat(Array.from({length:p},(_,j)=>i===j?1:0)));
+    for(let c=0;c<p&&!singular;c++){ let pv=c; for(let r=c+1;r<p;r++) if(Math.abs(M[r][c])>Math.abs(M[pv][c])) pv=r;
+      if(!(Math.abs(M[pv][c])>1e-11)){ singular=true; break; } [M[c],M[pv]]=[M[pv],M[c]];
+      const d=M[c][c]; for(let k=0;k<2*p;k++) M[c][k]/=d;
+      for(let r=0;r<p;r++){ if(r===c) continue; const f=M[r][c]; for(let k=0;k<2*p;k++) M[r][k]-=f*M[c][k]; } }
+    if(!singular){ const s2=best.ssr/(n-p); free.forEach((k,a)=>{ se[['bottom','top','le','hill'][k]]=Math.sqrt(s2*M[a][p+a])/sc[a]; }); }
+  }
+  if(fixed.bottom==null&&fixed.top==null&&top<bottom){ [bottom,top]=[top,bottom]; hill=-hill; [se.bottom,se.top]=[se.top,se.bottom]; }
+  const rising=(top-bottom)*hill>0, r2=1-best.ssr/sst, t975=_crvT975(n-p);
+  const F=p>1?((sst-best.ssr)/(p-1))/(best.ssr/(n-p)):NaN, pFlat=p>1?(best.ssr>0?_crvFsf(F,p-1,n-p):0):null;
+  const ec50=Math.pow(10,le), hw=t975*se.le, ciLo=singular||!isFinite(hw)?NaN:Math.pow(10,le-hw), ciHi=singular||!isFinite(hw)?NaN:Math.pow(10,le+hw);
+  const out=Object.assign(base,{bottom, top, le, ec50, hill, se, ciLo, ciHi, t975, r2, ssr:best.ssr, sst, rising, what:rising?'EC50':'IC50', pFlat, F});
+  // No dose–response: the curve explains the values no better than their mean does.
+  if(!(best.ssr<sst)||(pFlat!=null&&pFlat>0.05))
+    return Object.assign(out,{status:'none', code:'flat', why:`no dose–response in these values: the curve fits them no better than a flat line${pFlat!=null&&best.ssr<sst?` (F test against the mean, P = ${pFlat.toFixed(2)})`:''}`});
+  // The midpoint must be placed by the data: inside the doses tested, with its interval.
+  const f=v=>_crvNum(v);
+  if(!(ec50>=base.xmin&&ec50<=base.xmax))
+    return Object.assign(out,{status:'flag', code:'range', why:`the fitted midpoint lies ${ec50>base.xmax?`above the highest dose tested (${f(base.xmax)})`:`below the lowest dose tested (${f(base.xmin)})`}: the values do not span the transition`});
+  if(!(isFinite(ciLo)&&isFinite(ciHi)&&ciHi<1e300&&ciLo>0))
+    return Object.assign(out,{status:'flag', code:'ci', why:`the 95 % confidence interval of the midpoint is unbounded: the values do not place it`});
+  if(ciLo<base.xmin||ciHi>base.xmax)
+    return Object.assign(out,{status:'flag', code:'ci', why:`the 95 % confidence interval of the midpoint (${f(ciLo)}–${f(ciHi)}) reaches ${ciHi>base.xmax?`past the highest dose tested (${f(base.xmax)})`:`below the lowest dose tested (${f(base.xmin)})`}: the values do not span the transition`});
+  return Object.assign(out,{status:'ok', code:'ok', why:''});
+}
+// A fitted number at three significant figures (1.28, 0.0212, 183, 2.12 × 10⁻⁸ as 2.12e-8).
+function _crvNum(v){
+  if(v==null||!isFinite(v)) return '—'; if(v===0) return '0';
+  const a=Math.abs(v); if(a>=1e5||a<1e-3) return v.toExponential(2).replace(/e\+?/,'e');
+  return a>=1000?String(+v.toPrecision(3)):v.toPrecision(3);
+}
+// ── The curve fit on a chart ──
+// On when the chart's dialog has "Dose–response fit (4PL)" ticked (ch.fit.curve) and the
+// chart has a numeric x. ch.fit.bottom0 / top100 / slope1 fix a parameter; ch.fit.mark
+// drops a dashed line at each EC50.
+function _crvOn(ch){ return !!(ch&&ch.fit&&ch.fit.curve&&_chartNumericX(ch.kind)); }
+function _crvDrawn(f){ return !!f&&(f.status==='ok'||f.status==='flag'); }
+// Every series' fit as the chart is now: [{key, name, color, fit}], or null without a fit.
+// From every value of the series — replicate columns as their own points, and x = 0 whatever
+// the axis (a log X leaves those out of the plot, never out of the fit: ticking log X does
+// not change an EC50). Kept on the chart's statistics, so it is worked out once per change.
+function _crvFits(el){
+  const ch=el&&el.chart; if(!_crvOn(ch)) return null;
+  let stat=null; try{ stat=_chartStatsCached(el); }catch(e){ return null; }
+  if(!stat||!stat.series) return null;
+  const k=JSON.stringify([!!ch.fit.bottom0, !!ch.fit.top100, !!ch.fit.slope1]);
+  if(stat._crv&&stat._crvKey===k) return stat._crv;
+  const ax=ch.axes||{}, S=_chartShape(Object.assign({}, ch, {axes:Object.assign({}, ax, {x:Object.assign({}, ax.x, {log:false})})}), {dropped:0});
+  const by=new Map(); S.obs.forEach(o=>{ let q=by.get(o.s); if(!q){ q={x:[], y:[]}; by.set(o.s,q); } q.x.push(o.x); q.y.push(o.y); });
+  const out=stat.series.map(s=>{ const q=by.get(s.key)||{x:[], y:[]}; return {key:s.key, name:String(s.name), color:s.color, fit:_crvFit4(q.x, q.y, ch.fit)}; });
+  Object.defineProperty(stat,'_crv',{value:out, writable:true, enumerable:false}); Object.defineProperty(stat,'_crvKey',{value:k, writable:true, enumerable:false});
+  return out;
+}
+// The fitted curve of one series as points across the x axis, in runs (a log Y axis has no
+// place for a value ≤ 0, so the curve is broken there). XA: {log, min, max}.
+function _crvPath(f, XA, yLog){
+  const xs=[], N=180;
+  if(XA.log){ const a=Math.log(XA.min), b=Math.log(XA.max); for(let i=0;i<=N;i++) xs.push(Math.exp(a+(b-a)*i/N)); }
+  else { for(let i=0;i<=N;i++) xs.push(XA.min+(XA.max-XA.min)*i/N);
+    // a transition near 0 on a linear axis takes a few pixels: sampled finely there too
+    const lo=Math.max(XA.min, XA.max*1e-6), hi=XA.max; if(lo>0&&hi>lo) for(let i=0;i<=60;i++) xs.push(Math.exp(Math.log(lo)+(Math.log(hi)-Math.log(lo))*i/60));
+    xs.sort((p,q)=>p-q); }
+  const runs=[]; let run=[];
+  xs.forEach(x=>{ if(x<0){ return; } const y=_crvY(f,x); if(!isFinite(y)||(yLog&&y<=0)){ if(run.length>1) runs.push(run); run=[]; return; } run.push([x,y]); });
+  if(run.length>1) runs.push(run);
+  return runs;
+}
+// The dose unit, for "EC50 = 1.28 nM": the X title's "(nM)" or "[nM]", the units row, or a
+// unit the X column's name ends in (antiPD1_nM, drug_uM, IL6_pg_ml). '' when none is given.
+function _crvUnit(ch){
+  const cols=(ch.data&&ch.data.columns)||[], xc=(ch.mapping&&ch.mapping.xCol)??0, un=ch.data&&ch.data.units&&ch.data.units[xc];
+  const fix=u=>{ let s=String(u).trim().replace(/^[uμ](?=[MgLl])/,'µ').replace(/_/g,'/'); return s.replace(/^([fpnµm]?g)\/?ml$/i,(m,g)=>g+'/mL').replace(/\/ml$/i,'/mL').replace(/\/l$/,'/L'); };
+  if(un&&String(un).trim()) return fix(un);
+  for(const t of [_rtText(String((ch.axes&&ch.axes.x&&ch.axes.x.title)||'')), String(cols[xc]??'')]){
+    let m=/[\[(]\s*([^()\[\]\s]{1,10})\s*[\])]\s*$/.exec(t.trim()); if(m) return fix(m[1]);
+    m=/(?:^|[\s_.\-])((?:[fpnuµμm]?M)|(?:[fpnuµμm]?g[\/_ ]?m[lL])|(?:[fpnuµμm]?g\/L)|(?:I?U\/m[lL])|(?:[PC]FU\/m[lL]))$/.exec(t.trim()); if(m) return fix(m[1]);
+  }
+  return '';
+}
+const _crvMinus=t=>String(t).replace(/-/g,'−');
+// "EC50 = 1.28 nM (95 % CI 1.04–1.57)"
+function _crvMid(f, u){ return `${f.what} = ${_crvNum(f.ec50)}${u?' '+u:''} (95 % CI ${_crvNum(f.ciLo)}–${_crvNum(f.ciHi)})`; }
+// "four-parameter logistic", and what was fixed.
+function _crvModelWords(F){
+  const fx=[F.bottom0?'bottom fixed at 0':'', F.top100?'top fixed at 100':'', F.slope1?'slope fixed at 1':''].filter(Boolean);
+  return 'four-parameter logistic'+(fx.length?` (${_listAnd(fx)})`:'');
+}
+function _crvChartName(el){ return _isDataPanel(el)?(_rtText(formatLabel(el.label))||'?'):(el.letter?_rtText(formatLabel(el.letter)):`“${el.label||'chart'}”`); }
+// The caption's sentences: short — the model, what was fitted, each series' EC50 (or IC50)
+// with its interval, slope, R² and n; a fit that gives no number says so in brackets.
+function _crvCaption(el){
+  const R=_crvFits(el); if(!R||!R.length) return [];
+  const ch=el.chart, u=_crvUnit(ch), many=R.length>1, bits=[];
+  const ok=R.filter(r=>r.fit.status==='ok'), drawn=R.filter(r=>_crvDrawn(r.fit));
+  const reps=R.some(r=>r.fit.n>r.fit.nDoses), n0=R.reduce((s,r)=>s+(r.fit.n0||0),0), xlog=!!(ch.axes&&ch.axes.x&&ch.axes.x.log);
+  const one=r=>{ const f=r.fit; return `${_crvMid(f,u)}, Hill slope ${_crvMinus(_crvNum(f.hill))}, R² = ${f.r2.toFixed(3)}, n = ${f.n}`; };
+  const nm=r=>_rtText(r.name);
+  if(drawn.length){
+    let s=`${drawn.length>1?'Curves':'Curve'}: ${_crvModelWords(ch.fit)} fit${drawn.length>1?'s':''} to ${reps?'the individual values (replicates are not averaged)':'the values'}`;
+    if(ok.length) s+=(many?': ':'; ')+(many?ok.map(r=>`${nm(r)}, ${one(r)}`).join('; '):one(ok[0]));
+    bits.push(s+'.');
+  }
+  if(n0&&xlog&&drawn.length) bits.push(`The ${n0===1?'value':n0+' values'} at dose 0 ${n0===1?'is':'are'} in the fit, though the log axis cannot show ${n0===1?'it':'them'}.`);
+  if(ch.fit.mark&&ok.length){ const w=[...new Set(ok.map(r=>r.fit.what))].join(' or '); bits.push(`${ok.length>1?'Dashed drop lines mark each':'The dashed drop line marks the'} ${w}.`); }
+  R.filter(r=>r.fit.status==='flag').forEach(r=>bits.push(`[⚠ ${many?nm(r)+': ':''}no ${r.fit.what} is given — ${r.fit.why}; the curve is drawn as fitted.]`));
+  R.filter(r=>r.fit.status==='none').forEach(r=>bits.push(`[⚠ ${many?nm(r)+': ':''}not fitted — ${r.fit.why}; no curve is drawn.]`));
+  return bits;
+}
+// For the alt text of a figure with no caption to quote: "Chart B has a fitted dose–response
+// curve (EC50 = 1.28 nM)".
+function _crvAlt(){
+  const out=[];
+  _figureCharts().forEach(el=>{ const R=_crvFits(el); if(!R) return; const u=_crvUnit(el.chart), ok=R.filter(r=>r.fit.status==='ok'), drawn=R.filter(r=>_crvDrawn(r.fit));
+    if(!drawn.length) return;
+    out.push(`Chart ${_crvChartName(el)} has ${drawn.length>1?`${drawn.length} fitted dose–response curves`:'a fitted dose–response curve'}${ok.length?` (${ok.map(r=>`${R.length>1?_rtText(r.name)+' ':''}${r.fit.what} = ${_crvNum(r.fit.ec50)}${u?' '+u:''}`).join('; ')})`:''}.`); });
+  return out.join(' ');
+}
+// Methods: the model in full, the weighting, what was fitted, the software and its version.
+function _crvMethodsSentences(){
+  const L=_figureCharts().map(el=>({el, R:_crvFits(el)})).filter(q=>q.R&&q.R.some(r=>_crvDrawn(r.fit)));
+  if(!L.length) return [];
+  const S=[], names=L.map(q=>_crvChartName(q.el));
+  const reps=L.some(q=>q.R.some(r=>r.fit.n>r.fit.nDoses)), n0=L.some(q=>q.R.some(r=>r.fit.n0>0));
+  const whats=[...new Set(L.flatMap(q=>q.R.filter(r=>_crvDrawn(r.fit)).map(r=>r.fit.what)))].join(' or ');
+  S.push(`Dose–response curves (${names.length>1?'charts':'chart'} ${_listAnd(names)}) were fitted in FigureLab v${APP_VERSION} with the four-parameter logistic model y = bottom + (top − bottom)/(1 + (x/${whats.includes('IC50')&&!whats.includes('EC50')?'IC50':'EC50'})^(−Hill slope)), by unweighted least squares (Levenberg–Marquardt) with log10 of the midpoint as the fitted parameter, to ${reps?'every individual value (replicates were not averaged before fitting)':'the values as given (one per dose)'}${n0?'; values at dose 0 were kept in the fit, where the model equals its bottom (rising curves) or top (falling curves)':''}.`);
+  const fx=new Map(); L.forEach(q=>{ const F=q.el.chart.fit, w=[F.bottom0?'the bottom fixed at 0':'', F.top100?'the top fixed at 100':'', F.slope1?'the Hill slope fixed at ±1 (a three-parameter fit)':''].filter(Boolean); if(w.length){ const k=_listAnd(w); if(!fx.has(k)) fx.set(k,[]); fx.get(k).push(_crvChartName(q.el)); } });
+  fx.forEach((who,k)=>S.push(`${L.length>1?`In chart ${_listAnd(who)} the fit had `:'The fit had '}${k}.`));
+  S.push(`The 95 % confidence interval of each ${whats} is the asymptotic interval of its log10 (standard error from the covariance s²(JᵀJ)⁻¹, t distribution with n − p degrees of freedom), back-transformed; curves were reported with top > bottom, so a positive Hill slope rises (EC50) and a negative one falls (IC50).`);
+  const bad=L.flatMap(q=>q.R.filter(r=>r.fit.status!=='ok').map(r=>`${_rtText(r.name)} (chart ${_crvChartName(q.el)}): ${r.fit.status==='flag'?`no ${r.fit.what} reported — ${r.fit.why}`:`not fitted — ${r.fit.why}`}`));
+  if(bad.length) S.push(`${bad.join('; ')}.`);
+  return S;
+}
+// The source data's parameter table for one chart, or ''.
+function _crvCSV(el){
+  const R=_crvFits(el); if(!R||!R.length) return '';
+  const ch=el.chart, u=_crvUnit(ch), q=v=>_csvCell(v==null||(typeof v==='number'&&!isFinite(v))?'':v);
+  const g=v=>v==null||!isFinite(v)?'':+(+v).toPrecision(7);
+  let t=`\n# Curve fit (FigureLab v${APP_VERSION}): ${_crvModelWords(ch.fit)}, y = bottom + (top - bottom) / (1 + (x / EC50)^(-hill)); unweighted least squares on log10(EC50); every value in the table above is a point of its own (replicates are not averaged); x = 0 is kept in the fit; 95 % CI = 10^(log10 EC50 ± t(0.975, dof) × SE); top > bottom, so hill > 0 rises (EC50) and hill < 0 falls (IC50)${u?`; doses in ${u}`:''}\n`;
+  t+='# status: ok = fitted; no_midpoint = a curve is drawn but its midpoint is not placed by the data, so none is given (the curve columns are the curve as drawn); not_fitted = no curve\n';
+  t+='series,model,status,midpoint,value,ci95_low,ci95_high,hill_slope,hill_se,bottom,bottom_se,top,top_se,log10_midpoint,log10_midpoint_se,r2,n_values,n_doses,n_at_dose_0,dof,note,series_shown_as\n';
+  t+=R.map(r=>{ const f=r.fit, ok=f.status==='ok', dr=_crvDrawn(f), se=f.se||{}, nm=_rtText(r.name);
+    return [r.key, f.model, ok?'ok':dr?'no_midpoint':'not_fitted', ok?f.what:'', ok?g(f.ec50):'', ok?g(f.ciLo):'', ok?g(f.ciHi):'',
+      dr?g(f.hill):'', dr&&f.fixed.hill==null?g(se.hill):'', dr?g(f.bottom):'', dr&&f.fixed.bottom==null?g(se.bottom):'', dr?g(f.top):'', dr&&f.fixed.top==null?g(se.top):'',
+      dr?g(f.le):'', dr?g(se.le):'', dr?g(f.r2):'', f.n, f.nDoses, f.n0, dr?f.dof:'', f.why||'', nm===String(r.key)?'':nm].map(q).join(','); }).join('\n')+'\n';
+  return t;
+}
+// Compliance: every chart with a curve fit — each series fitted, given no midpoint, or not fitted.
+function _crvComplianceRow(){
+  const L=_figureCharts().map(el=>({el, R:_crvFits(el)})).filter(q=>q.R&&q.R.length);
+  if(!L.length) return null;
+  let bad=false;
+  const notes=L.map(({el,R})=>{ const u=_crvUnit(el.chart), many=R.length>1;
+    return `${esc(_crvChartName(el))}: `+R.map(r=>{ const f=r.fit, n=many?esc(_rtText(r.name))+' — ':'';
+      if(f.status==='ok') return `${n}${f.what} ${_crvNum(f.ec50)}${u?' '+esc(u):''} (95 % CI ${_crvNum(f.ciLo)}–${_crvNum(f.ciHi)}) ✓`;
+      bad=true; return f.status==='flag'?`${n}no ${f.what} is given: ${esc(f.why)} (the caption says so)`:`${n}not fitted: ${esc(f.why)} (no curve is drawn; the caption says so)`; }).join('; '); });
+  return {label:'Curve fits', ok:!bad, warn:bad, note:notes.join(' · ')+(bad?' — add doses that reach both plateaus; or, in the Chart dialog, fix a plateau the data are normalised to (bottom = 0, top = 100) or untick the fit':'')};
+}
+// The Chart dialog's table of the draft's fits, under the fit's options.
+function _crvDialogHtml(el){
+  const R=_crvFits(el); if(!R) return '';
+  if(!R.length) return '<span style="color:var(--warn)">⚠ Nothing to fit yet: no numeric values against a numeric X.</span>';
+  const ch=el.chart, u=_crvUnit(ch);
+  const reps=R.some(r=>r.fit.n>r.fit.nDoses), n0=R.reduce((s,r)=>s+(r.fit.n0||0),0), neg=R.reduce((s,r)=>s+(r.fit.nNeg||0),0);
+  let h='';
+  R.forEach(r=>{ const f=r.fit, sw=`<span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${esc(r.color)};margin-right:4px"></span>`, nm=`${sw}${esc(_rtText(r.name))}`;
+    if(f.status==='ok') h+=`<div data-crv="ok" style="margin:2px 0">${nm} — <b>${f.what} = ${_crvNum(f.ec50)}${u?' '+esc(u):''}</b> (95 % CI ${_crvNum(f.ciLo)}–${_crvNum(f.ciHi)})<br><span style="margin-left:12px;color:var(--muted)">Hill slope ${_crvMinus(_crvNum(f.hill))} · top ${_crvMinus(_crvNum(f.top))} · bottom ${_crvMinus(_crvNum(f.bottom))} · R² ${f.r2.toFixed(3)} · n = ${f.n}</span></div>`;
+    else h+=`<div data-crv="${f.status}" style="margin:2px 0">${nm} — <span style="color:var(--warn)">⚠ ${f.status==='flag'?`no ${f.what} is given: ${esc(f.why)}. The curve is drawn as fitted; the caption and the compliance check say so.`:`not fitted: ${esc(f.why)}. No curve is drawn.`}</span></div>`; });
+  const say=[`y = bottom + (top − bottom) / (1 + (x / EC50)^(−Hill slope)), unweighted, fitted to ${reps?'every replicate value, not the means':'the values as given'}`];
+  if(n0) say.push(`the ${n0===1?'value':n0+' values'} at dose 0 ${n0===1?'is':'are'} in the fit${ch.axes&&ch.axes.x&&ch.axes.x.log?' (a log X cannot show them)':''}`);
+  if(neg) say.push(`${neg} value${neg>1?'s':''} at a dose below 0 left out`);
+  if(ch.kind==='line') say.push('the fitted curve replaces the line joining the means');
+  return h+`<div style="color:var(--muted);margin-top:2px">${esc(say.join('; '))}. EC50 when the curve rises, IC50 when it falls.</div>`;
+}
+// The reproducibility scripts draw the curve FigureLab drew, from its parameters (a script
+// that refitted could draw another curve than the figure's); the comment says how to refit.
+function _crvScriptFits(el){ const R=_crvFits(el); return R?R.filter(r=>_crvDrawn(r.fit)):[]; }
+function _crvPy(el, i){
+  const R=_crvScriptFits(el); if(!R.length) return '';
+  return `
+# Dose-response curves as FigureLab v${APP_VERSION} fitted and drew them: ${_crvModelWords(el.chart.fit)},
+# y = bottom + (top - bottom) / (1 + (x / EC50) ** (-hill)), unweighted, every replicate value of data_${i} a point,
+# x = 0 kept. To refit: scipy.optimize.curve_fit on those values, with log10(EC50) as the parameter.
+fits_${i} = {  # series: (bottom, top, midpoint, hill)
+${R.map(r=>`    ${JSON.stringify(String(r.name))}: (${r.fit.bottom}, ${r.fit.top}, ${r.fit.ec50}, ${r.fit.hill}),${r.fit.status==='ok'?'':'  # FigureLab gives no '+r.fit.what+' for this curve: its midpoint is not placed by the data'}`).join('\n')}
+}
+for j, s in enumerate(dict.fromkeys(r[0] for r in plotted_${i})):
+    if s in fits_${i}:
+        b, t, m, h = fits_${i}[s]; xp = [r[1] for r in plotted_${i} if r[0] == s and r[1] > 0]
+        xr = np.geomspace(min(xp), max(xp), 200)
+        ax${i}.plot(xr, b + (t - b) / (1 + (xr / m) ** (-h)), color=palette_${i}[j % len(palette_${i})])`;
+}
+function _crvR(el, i){
+  const R=_crvScriptFits(el); if(!R.length) return '';
+  const c=a=>`c(${a.join(', ')})`;
+  return `# Dose-response curves as FigureLab v${APP_VERSION} fitted and drew them: ${_crvModelWords(el.chart.fit)},
+# y = bottom + (top - bottom) / (1 + (x / EC50)^(-hill)), unweighted, every replicate value of df_${i} a point, x = 0 kept.
+# To refit: nls() or drc::drm(fct = LL.4()) on those values.${R.some(r=>r.fit.status!=='ok')?'\n# FigureLab gives no midpoint for: '+R.filter(r=>r.fit.status!=='ok').map(r=>String(r.name)).join(', ')+' (not placed by the data).':''}
+fits_${i} <- data.frame(series = ${c(R.map(r=>_scriptStr(String(r.name),'R')))}, bottom = ${c(R.map(r=>r.fit.bottom))}, top = ${c(R.map(r=>r.fit.top))}, mid = ${c(R.map(r=>r.fit.ec50))}, hill = ${c(R.map(r=>r.fit.hill))})
+curve_${i} <- do.call(rbind, lapply(seq_len(nrow(fits_${i})), function(k) { f <- fits_${i}[k, ]
+  xp <- plotted_${i}$x[plotted_${i}$series == f$series & plotted_${i}$x > 0]; x <- 10^seq(log10(min(xp)), log10(max(xp)), length.out = 200)
+  data.frame(series = f$series, x = x, mean = f$bottom + (f$top - f$bottom) / (1 + (x / f$mid)^(-f$hill))) }))
+p_${i} <- p_${i} + geom_line(data = curve_${i}, aes(x = x, y = mean, colour = series), inherit.aes = FALSE)
+`;
+}
+// ⌘K "dose–response fit": the selected chart's dialog (or the figure's only line or scatter
+// chart's), with the fit ticked for the preview — Apply keeps it.
+function _crvCommand(){
+  const grid=layoutMode!=='freeform';
+  let el=grid?(images[selectedPanel]&&images[selectedPanel].type==='chart'?images[selectedPanel]:null):_selectedChartEl();
+  if(!el){ const all=_figureCharts(), num=all.filter(e=>_chartNumericX(e.chart.kind));
+    el=num.length===1?num[0]:all.length===1?all[0]:null;
+    if(!el){ toast(all.length?'Click the chart to fit first, then ⌘K › dose–response fit — or double-click it and tick Dose–response fit (4PL)':'No chart to fit yet: drop a table with a dose column and its replicate columns (CSV) on the window, then tick Dose–response fit (4PL) in its dialog','warn'); return; } }
+  if(grid) openDataPanelEditor(images.indexOf(el)); else { selectedElems.clear(); selectedElems.add(freeformElements.indexOf(el)); openChartModal(); }
+  if(!_chartDraft) return;
+  if(!_chartNumericX(_chartDraft.kind)){ toast('A dose–response fit needs doses on a numeric X: set Chart type to Scatter (or Line) with the dose column as X, then tick Dose–response fit (4PL)','warn'); return; }
+  if(!gc('chart-crv')){ sc('chart-crv', true); sc('chart-fit', false); _chartReadControls(); _chartModalRefresh(); }
+  toast('Dose–response fit (4PL) ticked in the Chart dialog — the table under it gives each EC50 or IC50; Apply keeps it','ok');
+}
+
 // ── Colour scales for heatmaps ──────────────────────────────────
 // Sequential defaults are perceptually ordered so darker = higher unambiguously.
 // Diverging requires an explicit midpoint (set below) so it can't silently
@@ -32178,6 +32565,9 @@ function _chartDraw(el, emit){
   if(stat.kind==='heatmap'){ _chartDrawHeatmap(el, emit, stat, font, fs, ink, T); return; }
   if(stat.kind==='survival'){ _chartDrawSurvival(el, emit, stat, font, fs, ink, T); return; }
   const axes=ch.axes||{}, axX=axes.x||{}, axY=axes.y||{};
+  // The dose–response fit of each series (null without one): its curve is drawn over the
+  // points in the series' colour and takes the place of a line chart's joining line.
+  const crvR=stat.series?_crvFits(el):null, crvOf=k=>{ const r=crvR&&crvR.find(q=>q.key===k); return r&&_crvDrawn(r.fit)?r.fit:null; };
   const clipOn=(x,y,w,h)=>{ if(emit.clipStart) emit.clipStart(x,y,w,h); }, clipOff=()=>{ if(emit.clipEnd) emit.clipEnd(); };
   // ── Axes first: their limits decide what is drawn and what notes the chart carries ──
   const yLog=!!axY.log && !_chartLogWhy(stat.kind,'y');
@@ -32210,7 +32600,7 @@ function _chartDraw(el, emit){
   // Integrity: a non-zero bar baseline visually exaggerates differences — disclose it.
   if(stat.categories && stat.kind!=='box' && !yLog && axY.min!=null && axY.min!=='' && +axY.min>0)
     notes.push(`⚠ y-axis starts at ${axY.min}, not 0 — bar differences are visually exaggerated`);
-  if(stat.warn && stat.warn.dropped>0) notes.push(`${stat.warn.dropped} value${stat.warn.dropped>1?'s':''} at x ≤0 omitted (log axis)`);
+  if(stat.warn && stat.warn.dropped>0) notes.push(`${stat.warn.dropped} value${stat.warn.dropped>1?'s':''} at x ≤0 ${crvR&&crvR.some(r=>_crvDrawn(r.fit))?'not drawn (log axis), in the fit':'omitted (log axis)'}`);
   // the floor written as the caption and the source data write it (it read 10¹ here and 10 there)
   if(floorN.means||floorN.values) notes.push(`○ ${_chartLogFloorWords(floorN)} drawn at the axis floor (${_fmtTick(ymin)}), open`);
   // An empty plot says why (a time column of text, no numeric values), on the figure.
@@ -32257,7 +32647,7 @@ function _chartDraw(el, emit){
   // wasted space with no legend and clipped long series names).
   // With their colours: the rows under the plot are drawn from this list, and without them
   // every entry there came out a plain black line or an empty grey circle (phage6-03).
-  const _legItems=st.showLegend ? (stat.seriesNames||(stat.series?stat.series.map(s=>({name:s.name,color:s.color})):(stat.boxes?stat.boxes.map(b=>({name:b.name,color:b.color})):[]))) : [];
+  const _legItems=st.showLegend ? (stat.seriesNames||(stat.series?stat.series.map(s=>({name:s.name,color:s.color,key:s.key})):(stat.boxes?stat.boxes.map(b=>({name:b.name,color:b.color})):[]))) : [];
   // Measured, not guessed from the character count: "MG1655 + vB_EcoM_Lr3" outran a
   // count-based margin and was cut at the panel edge (phage4-03).
   const _legTw=t=>{ const f=font(T), mc=_rtMc(); mc.font=f; const R=_rtDrawRuns(String(t)); return R?_rtLayout(mc,R,f).w:mc.measureText(String(t)).width; };
@@ -32556,7 +32946,7 @@ function _chartDraw(el, emit){
     const xPad=xA.user?0:6;
     clipOn(px0-xPad,py0,pw+2*xPad,ph);
     stat.series.forEach(s=>{
-      if(stat.kind==='line') emit.poly(s.points.map(p=>[xScale(p.x),yScale(p.y)]),s.color,null,st.lineWidth||2);
+      if(stat.kind==='line'&&!crvR) emit.poly(s.points.map(p=>[xScale(p.x),yScale(p.y)]),s.color,null,st.lineWidth||2);
       // Error bars: mean ± SD / SEM of the replicates at each x, or the column's value.
       s.points.forEach(p=>{ if(!(p.err>0)) return; const x=xScale(p.x), lo=p.y-p.err, hi=p.y+p.err;
         const yl=(yLog&&lo<=0)?py1:yScale(lo), yh=yScale(hi);
@@ -32567,10 +32957,15 @@ function _chartDraw(el, emit){
         const f=_chartLinFit(s.points);
         emit.line(xScale(xmin2),yScale(f.m*xmin2+f.b),xScale(xmax2),yScale(f.m*xmax2+f.b),s.color,1.5,[6,4]);
       }
+      // The fitted dose–response curve, across the x axis; a dashed drop line at an EC50
+      // the data place (never at one they do not).
+      { const cf=crvOf(s.key); if(cf){
+        _crvPath(cf, XA, yLog).forEach(run=>emit.poly(run.map(q=>[xScale(q[0]),yScale(q[1])]), s.color, null, 1.5));
+        if(ch.fit.mark&&cf.status==='ok'&&inX(cf.ec50)){ const ym=_crvY(cf, cf.ec50), x=xScale(cf.ec50); if(!(yLog&&ym<=0)) emit.line(x, yScale(ym), x, py1, s.color, 1, [3,3]); } } }
       s.points.forEach(p=>{ if(!inY(p.y)||!inX(p.x)) return;
         if(stat.kind==='scatter'&&stat.aggregated&&st.showPoints&&p.n>1) p.vals.forEach((v,k)=>{ if(inY(v)) marks.push({x:xScale(p.x)+_jit(k)*6, y:yScale(v), r:Math.max(1.5,(st.pointSize||4)-2), fill:'rgba(20,20,20,0.45)', stroke:null}); });
         if(yLog&&p.y<=0){ marks.push({x:xScale(p.x), y:py1, r:stat.kind==='line'?(st.pointSize||3):(st.pointSize||4), fill:'#ffffff', stroke:s.color, sw:1.2}); return; }   // at the floor, open
-        if(stat.kind==='line'){ if(st.showPoints) marks.push({x:xScale(p.x), y:yScale(p.y), r:st.pointSize||3, fill:s.color, stroke:null}); }
+        if(stat.kind==='line'){ if(st.showPoints||crvR) marks.push({x:xScale(p.x), y:yScale(p.y), r:st.pointSize||3, fill:s.color, stroke:null}); }
         else marks.push({x:xScale(p.x), y:yScale(p.y), r:st.pointSize||4, fill:s.color, stroke:'#ffffff'}); });
     });
     clipOff();
@@ -32595,7 +32990,10 @@ function _chartDraw(el, emit){
     const items=_legItems;
     // one entry: its mark from gx (the mark's left edge less 8u) and its name, baseline at ly+9u
     const glyph=(it,gx,ly)=>{
-      if(stat.kind==='line'){ emit.line(gx+8*u,ly+5*u,gx+22*u,ly+5*u,it.color,st.lineWidth||2); if(st.showPoints) emit.circle(gx+15*u,ly+5*u,Math.min(4,st.pointSize||3),it.color,null,0); }
+      // with a dose–response fit: the points, on the fitted curve when one is drawn
+      if(crvR){ if(crvOf(it.key)) emit.line(gx+8*u,ly+5*u,gx+22*u,ly+5*u,it.color,1.5);
+        if(stat.kind==='line') emit.circle(gx+15*u,ly+5*u,Math.min(4,st.pointSize||3),it.color,null,0); else emit.circle(gx+15*u,ly+5*u,Math.min(4.5,st.pointSize||4),it.color,'#ffffff',0.5); }
+      else if(stat.kind==='line'){ emit.line(gx+8*u,ly+5*u,gx+22*u,ly+5*u,it.color,st.lineWidth||2); if(st.showPoints) emit.circle(gx+15*u,ly+5*u,Math.min(4,st.pointSize||3),it.color,null,0); }
       else if(stat.kind==='scatter') emit.circle(gx+15*u,ly+5*u,Math.min(4.5,st.pointSize||4),it.color,'#ffffff',0.5);
       else if(stat.kind==='beeswarm') emit.circle(gx+15*u,ly+5*u,4,it.color,'#333333',0.5);
       else emit.rect(gx+10*u,ly,10*u,10*u,it.color,ink,0.5); };
@@ -33742,6 +34140,7 @@ function _chartModalSync(){
   sv('chart-palette', ch.style.palette||'okabeIto');
   sc('chart-legend', !!ch.style.showLegend); sc('chart-grid', !!ch.style.showGrid); sc('chart-points', !!ch.style.showPoints);
   sc('chart-fit', !!ch.fit.on); sc('chart-fit-r2', !!ch.fit.showR2);
+  sc('chart-crv', !!ch.fit.curve); sc('chart-crv-b0', !!ch.fit.bottom0); sc('chart-crv-t100', !!ch.fit.top100); sc('chart-crv-s1', !!ch.fit.slope1); sc('chart-crv-mark', !!ch.fit.mark);
   sv('chart-caption', ch.caption||'');
   sv('chart-colorscale', ch.style.diverging?'diverging':(ch.style.colorscale||'viridis')); sc('chart-heat-values', !!ch.style.showValues); sv('chart-heat-mid', ch.style.midpoint||0);
   _chartModalRefresh();
@@ -33832,6 +34231,12 @@ function _chartReadControls(){
   ch.style.showLegend=gc('chart-legend'); ch.style.showGrid=gc('chart-grid'); ch.style.showPoints=gc('chart-points');
   if(gc('chart-ylog-plain')) ch.style.logPlain=true; else delete ch.style.logPlain;
   ch.fit.on=gc('chart-fit'); ch.fit.showR2=gc('chart-fit-r2'); ch.fit.showEq=gc('chart-fit-r2');
+  // The dose–response fit and the straight line are one choice: ticking either unticks the other.
+  { let cv=gc('chart-crv');
+    if(cv&&ch.fit.on){ if(ch.fit.curve){ cv=false; sc('chart-crv', false); }   // the straight line was ticked just now
+      else { ch.fit.on=false; sc('chart-fit', false); } }
+    if(cv) ch.fit.curve=true; else delete ch.fit.curve;
+    ['bottom0','top100','slope1','mark'].forEach((k,i)=>{ if(gc(['chart-crv-b0','chart-crv-t100','chart-crv-s1','chart-crv-mark'][i])) ch.fit[k]=true; else delete ch.fit[k]; }); }
   m.timeCol=+gv('chart-timecol'); m.eventCol=+gv('chart-eventcol');
   const gcv=gv('chart-groupcol'); m.groupCol=gcv===''?null:+gcv;
   const csv=gv('chart-colorscale'); ch.style.colorscale=(csv==='diverging'?'diverging':csv); ch.style.diverging=(csv==='diverging');
@@ -33869,6 +34274,7 @@ function _chartModalRefresh(){
   const k=ch.kind, show=(id,on,disp)=>{ const w=document.getElementById(id); if(w) w.style.display=on?(disp||''):'none'; };
   const cat=_chartCategorical(k), numX=_chartNumericX(k), wide=cat&&ch.mapping.layout==='columns';
   show('chart-fit-wrap', numX, 'flex');
+  show('chart-crv-wrap', numX, 'block'); show('chart-crv-opts', numX&&_crvOn(ch), 'inline-flex');
   show('chart-surv-wrap', k==='survival', 'flex');
   show('chart-heat-wrap', k==='heatmap', 'flex');
   show('chart-layout-wrap', cat, 'block');
@@ -33970,7 +34376,9 @@ function _chartPreview(){
   const ctx=cv.getContext('2d'); ctx.setTransform(dpr,0,0,dpr,0,0); ctx.clearRect(0,0,W,H);
   _chartAsApplied(()=>{
     try{ _chartPrevEl={type:'chart', x:0, y:0, w:W, h:H, chart:ch}; _chartDraw(_chartPrevEl, _chartEmitCanvas(ctx)); }
-    catch(e){ ctx.fillStyle='#b00'; ctx.font='11px system-ui'; ctx.fillText('Cannot draw this mapping: '+e.message, 8, 20); } });
+    catch(e){ ctx.fillStyle='#b00'; ctx.font='11px system-ui'; ctx.fillText('Cannot draw this mapping: '+e.message, 8, 20); }
+    // the dose–response fit's numbers, from the draft as drawn
+    { const co=document.getElementById('chart-crv-out'); if(co){ let h=''; try{ h=_crvOn(ch)?_crvDialogHtml(_chartPrevEl):''; }catch(e){ h=''; } co.innerHTML=h; } } });
   _chartFigNote();
 }
 // The preview is drawn at its own size; the figure draws the chart in its cell at the printed

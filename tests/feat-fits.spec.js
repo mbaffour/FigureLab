@@ -1,0 +1,410 @@
+// @ts-check
+// Curve fits for dose–response tables (and, further down, ELISA standard curves from a plate).
+// The round-6 testers brought an IL-2 release table against anti-PD-1 dose and a Gen5 ELISA
+// plate; FigureLab drew the points and named the plate, and could fit neither. These tests
+// drive the Chart dialog's "Dose–response fit (4PL)" with the testers' own files and with
+// tables written for the purpose (tests/fixtures/feat-fits), and compare every number the app
+// shows or exports with scipy.optimize.curve_fit (fixtures/feat-fits/truth.json, written by
+// make_truth.py): EC50 within 0.5 %, its interval within 3 %, the other parameters within 1 %.
+// Each test fails on the build before the feature (f33c109): the controls and the fit are new.
+const { test, expect } = require('@playwright/test');
+const fs = require('fs');
+const path = require('path');
+const { loadApp } = require('./helpers');
+
+test.use({ viewport: { width: 1440, height: 900 } });
+
+const FXD = path.join(__dirname, 'fixtures');
+const TRUTH = JSON.parse(fs.readFileSync(path.join(FXD, 'feat-fits', 'truth.json'), 'utf8'));
+const truth = id => TRUTH.cases.find(c => c.id === id).scipy;
+const TOL = TRUTH.tolerance;
+const modal = page => page.locator('#chart-modal');
+const out = page => modal(page).locator('#chart-crv-out');
+const apply = async page => { await modal(page).getByRole('button', { name: 'Apply', exact: true }).click(); await expect(modal(page)).toBeHidden(); };
+const close = (a, b, rel) => Math.abs(a - b) <= rel * Math.max(Math.abs(b), 1e-12);
+const ZIP = `
+  window.__zip = async (bytes) => {
+    const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), out = [];
+    let p = 0;
+    while (p + 30 <= bytes.length && dv.getUint32(p, true) === 0x04034b50) {
+      const size = dv.getUint32(p + 18, true), nl = dv.getUint16(p + 26, true), el = dv.getUint16(p + 28, true);
+      const name = new TextDecoder().decode(bytes.subarray(p + 30, p + 30 + nl));
+      const at = p + 30 + nl + el, raw = bytes.subarray(at, at + size);
+      out.push({ name, data: (dv.getUint16(p + 8, true) === 8 ? new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer()) : raw) });
+      p = at + size;
+    }
+    return out;
+  };
+  window.__pkg = async () => { const z = await _captureDownload(() => exportSubmissionPackage()); const files = {};
+    (await __zip(z.data)).forEach(e => { files[e.name] = /\\.(png|tiff?|pdf|pptx)$/i.test(e.name) ? '(binary)' : new TextDecoder().decode(e.data); }); return files; };
+  window.__toasts = []; { const o = window.toast; window.toast = (m, k) => { window.__toasts.push(String(m)); return o(m, k); }; }
+  // everything a chart draws, as the calls it makes
+  window.__drawn = (k) => { const L = (layoutMode === 'freeform' ? freeformElements : images).filter(p => p && p.type === 'chart'); const el = L[k == null || k < 0 ? L.length - 1 : k];
+    el._chartKey = ''; el._chartStat = null; const D = { poly: [], line: [], circle: [], text: [] };
+    _chartDraw(el, { rect() {}, poly(p, s, f, w) { D.poly.push({ n: p.length, stroke: s, w }); }, line(x1, y1, x2, y2, s, w, d) { D.line.push({ x1, y1, x2, y2, stroke: s, w, dash: d || null }); },
+      circle(x, y, r, f, s) { D.circle.push({ x, y, r, fill: f }); }, text(t) { D.text.push(String(t)); } }); return D; };
+`;
+// Add a fixture file through the app's own file path (as a drop does); the Chart dialog opens.
+async function add(page, rel) {
+  const b = [...fs.readFileSync(path.join(FXD, rel))];
+  const n0 = await page.evaluate(() => images.filter(p => p && p.type === 'chart').length);
+  await page.evaluate(async ([b, name]) => { await addFiles([new File([new Uint8Array(b)], name, { type: 'text/csv' })]); }, [b, path.basename(rel)]);
+  await page.waitForFunction(n0 => images.filter(p => p && p.type === 'chart').length > n0, n0);
+  await expect(modal(page)).toBeVisible();
+}
+const caption = page => page.evaluate(() => { images.forEach(p => { if (p && p.type === 'chart') { p._chartKey = ''; p._chartStat = null; } }); render(); return _captionText(); });
+// The parameter table of a chart's source-data CSV in the submission package: [{series, status, value, …}]
+async function paramTable(page) {
+  const files = await page.evaluate(() => __pkg());
+  const csv = Object.entries(files).filter(([k]) => k.startsWith('source-data/')).map(([, v]) => v).join('\n');
+  const L = csv.split('\n'), h = L.findIndex(l => l.startsWith('series,model,status,'));
+  if (h < 0) return { csv, rows: [] };
+  const head = L[h].split(','), rows = [];
+  for (let i = h + 1; i < L.length && L[i].trim() && !L[i].startsWith('#'); i++) {
+    const cells = L[i].match(/("([^"]|"")*"|[^,]*)(,|$)/g).map(c => c.replace(/,$/, '').replace(/^"|"$/g, '').replace(/""/g, '"'));
+    rows.push(Object.fromEntries(head.map((k, j) => [k, cells[j] ?? ''])));
+  }
+  return { csv, rows };
+}
+function expectFit(row, t) {
+  expect(close(+row.value, t.ec50, TOL.ec50_rel), `EC50 ${row.value} vs scipy ${t.ec50}`).toBe(true);
+  expect(close(+row.ci95_low, t.ci_lo, TOL.ci_rel), `CI low ${row.ci95_low} vs ${t.ci_lo}`).toBe(true);
+  expect(close(+row.ci95_high, t.ci_hi, TOL.ci_rel), `CI high ${row.ci95_high} vs ${t.ci_hi}`).toBe(true);
+  expect(close(+row.hill_slope, t.hill, TOL.others_rel), `Hill ${row.hill_slope} vs ${t.hill}`).toBe(true);
+  expect(close(+row.top, t.top, TOL.others_rel), `top ${row.top} vs ${t.top}`).toBe(true);
+  expect(Math.abs(+row.bottom - t.bottom) <= TOL.others_rel * Math.abs(t.top - t.bottom), `bottom ${row.bottom} vs ${t.bottom}`).toBe(true);
+  expect(close(+row.r2, t.r2, TOL.others_rel)).toBe(true);
+  expect(+row.n_values).toBe(t.n);
+  expect(+row.dof).toBe(t.dof);
+}
+
+// ── the numbers, every truth case ───────────────────────────────────────────────────────────
+test('the fit agrees with scipy on every well-conditioned case (EC50 ≤ 0.5 %, CI ≤ 3 %, the rest ≤ 1 %) and gives no number for the ill-conditioned ones', async ({ page }) => {
+  const errors = await loadApp(page);
+  const R = await page.evaluate(cases => cases.map(c => { const o = c.options || {};
+    const f = _crvFit4(c.x, c.y, { bottom0: o.bottom === 0, top100: o.top === 100, slope1: o.hill === 1 });
+    return { id: c.id, status: f.status, code: f.code, why: f.why, ec50: f.ec50, lo: f.ciLo, hi: f.ciHi, hill: f.hill, top: f.top, bottom: f.bottom, r2: f.r2, n: f.n, dof: f.dof, what: f.what }; }), TRUTH.cases);
+  for (const c of TRUTH.cases) {
+    const f = R.find(r => r.id === c.id), t = c.scipy;
+    if (c.expect === 'ok') {
+      expect(f.status, c.id).toBe('ok');
+      expectFit({ value: f.ec50, ci95_low: f.lo, ci95_high: f.hi, hill_slope: f.hill, top: f.top, bottom: f.bottom, r2: f.r2, n_values: f.n, dof: f.dof }, t);
+      expect(f.what, c.id).toBe(t.rising ? 'EC50' : 'IC50');
+    } else if (c.expect === 'flagged') expect(['flag', 'none'], c.id).toContain(f.status);
+    else expect(f.status, c.id).toBe('none');
+    if (f.status !== 'ok') expect(f.why.length, c.id).toBeGreaterThan(20);
+  }
+  // Student's t, against scipy.stats.t.ppf(0.975, dof)
+  const tq = await page.evaluate(ds => ds.map(d => _crvT975(+d)), Object.keys(TRUTH.t975));
+  Object.values(TRUTH.t975).forEach((v, i) => expect(close(tq[i], v, 1e-7)).toBe(true));
+  // which case is which: an incomplete curve is drawn but given no midpoint; flat data and two doses are not fitted
+  expect(R.find(r => r.id === 'incomplete')).toMatchObject({ status: 'flag', code: 'ci' });
+  expect(R.find(r => r.id === 'flat')).toMatchObject({ status: 'none', code: 'flat' });
+  expect(R.find(r => r.id === 'two_doses')).toMatchObject({ status: 'none', code: 'few' });
+  expect(errors).toEqual([]);
+});
+
+// ── the testers' table, through the dialog ──────────────────────────────────────────────────
+test('IL-2 release against anti-PD-1 dose: tick the fit, and the EC50 with its 95 % CI is in the dialog, the caption and the source data — fitted to the 30 replicate values, dose 0 included, whatever the axis', async ({ page }) => {
+  const errors = await loadApp(page);
+  await page.evaluate(ZIP);
+  await add(page, 'ux6-import/IL2_release_antiPD1_dose.csv');
+  await expect(modal(page).locator('#chart-crv-opts')).toBeHidden();
+  await modal(page).locator('#chart-xlog').check();
+  await modal(page).getByLabel('Dose–response fit (4PL)').check();
+  await expect(modal(page).locator('#chart-crv-opts')).toBeVisible();
+  await expect(out(page).locator('[data-crv=ok]')).toHaveCount(1);
+  await expect(out(page)).toContainText('EC50 = 1.28 nM (95 % CI 1.04–1.57)');
+  await expect(out(page)).toContainText('Hill slope 1.04 · top 60.4 · bottom 7.94 · R² 0.989 · n = 30');
+  await expect(out(page)).toContainText('fitted to every replicate value, not the means');
+  await expect(out(page)).toContainText('the 3 values at dose 0 are in the fit (a log X cannot show them)');
+  await expect(out(page)).toContainText('the fitted curve replaces the line joining the means');
+  await apply(page);
+  const cap = await caption(page);
+  expect(cap).toContain('Curve: four-parameter logistic fit to the individual values (replicates are not averaged); EC50 = 1.28 nM (95 % CI 1.04–1.57), Hill slope 1.04, R² = 0.989, n = 30.');
+  expect(cap).toContain('The 3 values at dose 0 are in the fit, though the log axis cannot show them.');
+  expect(cap).not.toContain('⚠');
+  const { csv, rows } = await paramTable(page);
+  expect(csv).toContain('# Curve fit (FigureLab v');
+  expect(csv).toContain('y = bottom + (top - bottom) / (1 + (x / EC50)^(-hill)); unweighted least squares on log10(EC50)');
+  expect(csv).toContain('doses in nM');
+  expect(rows).toHaveLength(1);
+  expect(rows[0]).toMatchObject({ model: '4PL', status: 'ok', midpoint: 'EC50', n_doses: '10', n_at_dose_0: '3' });
+  expectFit(rows[0], truth('il2_antiPD1'));
+  // the note on the figure no longer says the dose-0 values were omitted outright
+  expect((await page.evaluate(() => __drawn())).text.join('|')).toContain('3 values at x ≤0 not drawn (log axis), in the fit');
+  // a linear x axis draws the dose-0 points; the fit does not change with the axis
+  await page.evaluate(() => openDataPanelEditor(images.findIndex(p => p && p.type === 'chart')));
+  await modal(page).locator('#chart-xlog').uncheck();
+  await expect(out(page)).toContainText('EC50 = 1.28 nM (95 % CI 1.04–1.57)');
+  await expect(out(page)).not.toContainText('a log X cannot show them');
+  await apply(page);
+  expectFit((await paramTable(page)).rows[0], truth('il2_antiPD1'));
+  expect(errors).toEqual([]);
+});
+
+// ── a falling curve is an IC50; the constraints; the three-parameter fit ───────────────────
+test('a falling curve is named IC50 with a negative Hill slope; bottom = 0, top = 100 and slope = 1 each match scipy with that parameter fixed, and the caption and Methods say what was fixed', async ({ page }) => {
+  const errors = await loadApp(page);
+  await page.evaluate(ZIP);
+  await add(page, 'feat-fits/viability_drugX_uM.csv');
+  await modal(page).locator('#chart-xlog').check();
+  await modal(page).getByLabel('Dose–response fit (4PL)').check();
+  await expect(out(page)).toContainText('IC50 = 0.824 µM (95 % CI 0.749–0.906)');
+  await expect(out(page)).toContainText('Hill slope −1.35');
+  await apply(page);
+  let t = await paramTable(page);
+  expect(t.rows[0].midpoint).toBe('IC50');
+  expectFit(t.rows[0], truth('viability_free'));
+  expect(await caption(page)).toContain('IC50 = 0.824 µM (95 % CI 0.749–0.906), Hill slope −1.35');
+  const reopen = () => page.evaluate(() => openDataPanelEditor(images.findIndex(p => p && p.type === 'chart')));
+  // bottom = 0 and top = 100 (normalised data)
+  await reopen();
+  await modal(page).getByLabel('bottom = 0').check();
+  await modal(page).getByLabel('top = 100').check();
+  await apply(page);
+  t = await paramTable(page);
+  expectFit(t.rows[0], truth('viability_bottom0_top100'));
+  expect(t.rows[0]).toMatchObject({ bottom: '0', top: '100', bottom_se: '', top_se: '', dof: '28' });
+  expect(await caption(page)).toContain('Curve: four-parameter logistic (bottom fixed at 0 and top fixed at 100) fit to the individual values');
+  let meth = await page.evaluate(() => generateMethodsParagraph());
+  expect(meth).toContain('The fit had the bottom fixed at 0 and the top fixed at 100.');
+  // top = 100 alone
+  await reopen();
+  await modal(page).getByLabel('bottom = 0').uncheck();
+  await apply(page);
+  expectFit((await paramTable(page)).rows[0], truth('viability_top100'));
+  // slope = 1 with both plateaus fixed: one free parameter, the slope −1 for a falling curve
+  await reopen();
+  await modal(page).getByLabel('bottom = 0').check();
+  await modal(page).getByLabel('slope = 1 (3PL)').check();
+  await apply(page);
+  t = await paramTable(page);
+  expectFit(t.rows[0], truth('viability_slope1_bottom0_top100'));
+  expect(t.rows[0]).toMatchObject({ model: '3PL', hill_slope: '-1', hill_se: '', midpoint: 'IC50' });
+  meth = await page.evaluate(() => generateMethodsParagraph());
+  expect(meth).toContain('the Hill slope fixed at ±1 (a three-parameter fit)');
+  expect(errors).toEqual([]);
+});
+
+// ── ill-conditioned data are said, never given a number ────────────────────────────────────
+test('an incomplete curve is drawn but given no EC50 — said in the dialog, the caption, the compliance check and the source data; flat data and two doses are not fitted and no curve is drawn', async ({ page }) => {
+  const errors = await loadApp(page);
+  await page.evaluate(ZIP);
+  // 1. cut at 10 nM, before any upper plateau
+  await add(page, 'feat-fits/incomplete_antiCTLA4_to_10nM.csv');
+  await modal(page).locator('#chart-xlog').check();
+  await modal(page).getByLabel('Dose–response fit (4PL)').check();
+  await modal(page).getByLabel('mark EC50').check();
+  await expect(out(page).locator('[data-crv=flag]')).toHaveCount(1);
+  await expect(out(page)).toContainText('⚠ no EC50 is given: the 95 % confidence interval of the midpoint (0.330–86.0) reaches past the highest dose tested (10.0): the values do not span the transition. The curve is drawn as fitted');
+  await expect(out(page)).not.toContainText('EC50 =');
+  await apply(page);
+  let cap = await caption(page);
+  expect(cap).toContain('[⚠ no EC50 is given — the 95 % confidence interval of the midpoint (0.330–86.0) reaches past the highest dose tested (10.0): the values do not span the transition; the curve is drawn as fitted.]');
+  expect(cap).not.toContain('EC50 =');
+  expect(cap).not.toContain('drop line');                       // no marker for a midpoint that is not given
+  let d = await page.evaluate(() => __drawn());
+  expect(d.poly.filter(p => p.n > 100)).toHaveLength(1);         // the curve is drawn …
+  expect(d.line.filter(l => l.dash && l.dash.join() === '3,3')).toHaveLength(0);   // … with no EC50 marker
+  let t = await paramTable(page);
+  expect(t.rows[0]).toMatchObject({ status: 'no_midpoint', midpoint: '', value: '', ci95_low: '', ci95_high: '' });
+  expect(t.rows[0].note).toContain('reaches past the highest dose tested');
+  expect(+t.rows[0].hill_slope).toBeGreaterThan(0);              // the curve as drawn is still given
+  let row = await page.evaluate(() => _crvComplianceRow());
+  expect(row).toMatchObject({ label: 'Curve fits', ok: false, warn: true });
+  expect(row.note).toContain('A: no EC50 is given: the 95 % confidence interval of the midpoint');
+  // the row is in the report ✓ Check opens, as a warning
+  const shown = await page.evaluate(() => { checkCompliance(); const r = [...document.querySelectorAll('#info-modal-bg .compliance-row')].map(e => e.textContent).find(t => /Curve fits/.test(t)) || ''; const m = document.getElementById('info-modal-bg'); if (m) m.remove(); return r; });
+  expect(shown).toContain('no EC50 is given: the 95 % confidence interval of the midpoint (0.330–86.0) reaches past the highest dose tested (10.0)');
+  // 2. no dose–response at all
+  await add(page, 'feat-fits/flat_response_nM.csv');
+  await modal(page).getByLabel('Dose–response fit (4PL)').check();
+  await expect(out(page).locator('[data-crv=none]')).toHaveCount(1);
+  await expect(out(page)).toContainText('⚠ not fitted: no dose–response in these values: the curve fits them no better than a flat line (F test against the mean, P = 0.74). No curve is drawn.');
+  await apply(page);
+  d = await page.evaluate(() => __drawn());
+  expect(d.poly).toHaveLength(0);                                // neither a curve nor the joining line
+  expect(d.circle.length).toBeGreaterThanOrEqual(7);             // the points stay
+  cap = await caption(page);
+  expect(cap).toContain('not fitted — no dose–response in these values');
+  expect(cap).toContain('no curve is drawn.]');
+  // 3. two doses
+  await add(page, 'feat-fits/two_doses_nM.csv');
+  await modal(page).getByLabel('Dose–response fit (4PL)').check();
+  await expect(out(page)).toContainText('⚠ not fitted: 2 doses cannot place 4 fitted parameters (at least 5 are needed — or fix bottom at 0, top at 100 or the slope). No curve is drawn.');
+  await apply(page);
+  t = await paramTable(page);
+  expect(t.csv.match(/,not_fitted,/g)).toHaveLength(2);
+  expect(t.csv.match(/,no_midpoint,/g)).toHaveLength(1);
+  expect(t.csv).not.toMatch(/,ok,(EC50|IC50),/);
+  row = await page.evaluate(() => _crvComplianceRow());
+  expect(row.warn).toBe(true);
+  expect(row.note).toContain('not fitted: 2 doses cannot place 4 fitted parameters');
+  expect(errors).toEqual([]);
+});
+
+// ── what is drawn, and the key ─────────────────────────────────────────────────────────────
+test('the curve is drawn smoothly in each series\' colour in place of the joining line, the EC50 marker only when asked; the chart\'s legend, the standalone key, the key on the figure and the legend text show a fitted series as points on a line and an unfitted one as points', async ({ page }) => {
+  const errors = await loadApp(page);
+  await page.evaluate(ZIP);
+  await add(page, 'feat-fits/two_strains_tidy.csv');
+  await modal(page).locator('#chart-xlog').check();
+  // before the fit: a line through the means of each series
+  await apply(page);
+  let d = await page.evaluate(() => __drawn());
+  expect(d.poly.map(p => [p.n, p.stroke])).toEqual([[7, '#000000'], [7, '#e69f00']]);
+  expect(await page.evaluate(() => _figureKey().map(k => [k.name, k.line, k.marker, k.desc]))).toEqual([['WT', 'solid', 'none', 'solid line'], ['R42K', 'solid', 'none', 'solid line']]);
+  await page.evaluate(() => openDataPanelEditor(images.findIndex(p => p && p.type === 'chart')));
+  await modal(page).getByLabel('Dose–response fit (4PL)').check();
+  await expect(out(page)).toContainText('WT — IC50 = 1.27 µM (95 % CI 1.09–1.48)');
+  await expect(out(page)).toContainText('R42K — ⚠ not fitted: no dose–response in these values');
+  await apply(page);
+  d = await page.evaluate(() => __drawn());
+  // WT: one smooth curve (not a 7-point line); R42K: no line at all; both keep their points
+  expect(d.poly).toHaveLength(1);
+  expect(d.poly[0].stroke).toBe('#000000');
+  expect(d.poly[0].n).toBeGreaterThan(150);
+  expect(d.circle.filter(c => c.fill === '#000000').length).toBeGreaterThanOrEqual(7);
+  expect(d.circle.filter(c => c.fill === '#e69f00').length).toBeGreaterThanOrEqual(7);
+  expect(d.line.filter(l => l.dash && l.dash.join() === '3,3')).toHaveLength(0);
+  // the chart's own legend: a line under WT's point, none under R42K's
+  const legendLines = d.line.filter(l => l.y1 === l.y2 && !l.dash && Math.abs(l.x2 - l.x1) > 10 && Math.abs(l.x2 - l.x1) < 20);
+  expect(legendLines.map(l => l.stroke)).toEqual(['#000000']);
+  // the key: one row per series — WT a solid line with its filled circle, R42K the circle alone
+  const key = await page.evaluate(() => _figureKey().map(k => ({ name: k.name, color: k.color, line: k.line || null, marker: k.marker, fill: k.fill, desc: k.desc })));
+  expect(key).toEqual([
+    { name: 'WT', color: '#000000', line: 'solid', marker: 'circle', fill: 'filled', desc: 'filled circles, solid fitted curve' },
+    { name: 'R42K', color: '#e69f00', line: null, marker: 'circle', fill: 'filled', desc: 'filled circles' }]);
+  const r = await page.evaluate(async () => {
+    const pick = svg => ({ names: [...svg.matchAll(/dominant-baseline="central">([^<]*)<\/text>/g)].map(m => m[1]),
+      lines: [...svg.matchAll(/<line [^>]*stroke="(#[0-9a-f]{6})"/g)].map(m => m[1]), circles: [...svg.matchAll(/<circle [^>]*fill="(#[0-9a-f]{6})"/g)].map(m => m[1]) });
+    const standalone = pick(new TextDecoder().decode((await _captureDownload(() => doExport('svg', { key: true }))).data));
+    const text = document.getElementById('key-text').value;
+    setKeyOnFigure(true); render();
+    const placed = annotations.filter(a => a.type === 'legend').length;
+    const fig = new TextDecoder().decode((await _captureDownload(() => exportSVG('t', 150, document.getElementById('fig-canvas')))).data);
+    return { standalone, text, placed, figHasNames: ['WT', 'R42K'].map(n => fig.includes('>' + n + '<')), text2: document.getElementById('key-text').value, rows2: _figureKey().map(k => [k.name, k.line || null, k.marker]) };
+  });
+  expect(r.standalone.names).toEqual(['WT', 'R42K']);
+  expect(r.standalone.lines).toEqual(['#000000']);               // a line for the fitted series only
+  expect(r.standalone.circles).toEqual(['#000000', '#e69f00']);
+  expect(r.text).toBe('WT (black, filled circles, solid fitted curve); R42K (orange, filled circles).');
+  expect(r.placed).toBe(1);
+  expect(r.figHasNames).toEqual([true, true]);
+  expect(r.text2).toBe(r.text);                                  // placing the key changes none of it
+  expect(r.rows2).toEqual([['WT', 'solid', 'circle'], ['R42K', null, 'circle']]);
+  // mark EC50: one dashed drop line, at the fitted IC50, explained in the caption — not a key row
+  await page.evaluate(() => openDataPanelEditor(images.findIndex(p => p && p.type === 'chart')));
+  await modal(page).getByLabel('mark EC50').check();
+  await apply(page);
+  d = await page.evaluate(() => __drawn());
+  const drops = d.line.filter(l => l.dash && l.dash.join() === '3,3');
+  expect(drops).toHaveLength(1);
+  expect(drops[0].stroke).toBe('#000000');
+  expect(drops[0].x1).toBe(drops[0].x2);
+  expect(await caption(page)).toContain('The dashed drop line marks the IC50.');
+  expect(await page.evaluate(() => _figureKey().length)).toBe(2);
+  expect(errors).toEqual([]);
+});
+
+// ── it stays with the figure: undo, redo, a saved session ───────────────────────────────────
+test('the fit is one undo step, comes back with redo and with a saved session, and reaches the SVG, the layered SVG, the PDF and the PowerPoint', async ({ page }) => {
+  const errors = await loadApp(page);
+  await page.evaluate(ZIP);
+  await add(page, 'ux6-import/IL2_release_antiPD1_dose.csv');
+  await modal(page).locator('#chart-xlog').check();
+  await apply(page);
+  const fitOf = () => page.evaluate(() => { const el = images.find(p => p && p.type === 'chart'); return { ...(el.chart.fit || {}) }; });
+  const curve = async () => (await page.evaluate(() => __drawn())).poly.filter(p => p.n > 100).length;
+  expect(await curve()).toBe(0);
+  await page.evaluate(() => openDataPanelEditor(images.findIndex(p => p && p.type === 'chart')));
+  await modal(page).getByLabel('Dose–response fit (4PL)').check();
+  await modal(page).getByLabel('mark EC50').check();
+  await apply(page);
+  expect(await fitOf()).toMatchObject({ curve: true, mark: true });
+  expect(await curve()).toBe(1);
+  await page.evaluate(() => undo());
+  expect((await fitOf()).curve).toBeFalsy();
+  expect(await curve()).toBe(0);
+  expect(await caption(page)).not.toContain('EC50');
+  await page.evaluate(() => redo());
+  expect(await fitOf()).toMatchObject({ curve: true, mark: true });
+  expect(await caption(page)).toContain('EC50 = 1.28 nM');
+  // exports: the curve is a vector polyline in the SVG (plain and layered); the PDF and PPTX are written
+  const ex = await page.evaluate(async () => {
+    const txt = c => new TextDecoder().decode(c.data), cv = document.getElementById('fig-canvas');
+    const long = s => [...s.matchAll(/<polyline points="([^"]+)"/g)].map(m => m[1].trim().split(/\s+/).length).filter(n => n > 100).length;
+    sv('export-svg-mode', 'flat');
+    const svg = txt(await _captureDownload(() => exportSVG('t', 300, cv)));
+    const out = { svg: long(svg), dash: /stroke-dasharray="3 3"/.test(svg) };
+    sv('export-svg-mode', 'layered');
+    out.layered = long(txt(await _captureDownload(() => exportSVG('t', 300, cv))));
+    const pdf = await _captureDownload(() => doExport('pdf')); out.pdf = pdf ? pdf.data.length : 0;
+    const ppt = await _captureDownload(() => exportPPTX()); out.pptx = ppt ? ppt.data.length : 0;
+    const png = await _captureDownload(() => doExport('png')); out.png = png ? png.data.length : 0;
+    const tif = await _captureDownload(() => doExport('tiff')); out.tiff = tif ? tif.data.length : 0;
+    return out;
+  });
+  expect(ex.svg).toBe(1);
+  expect(ex.dash).toBe(true);
+  expect(ex.layered).toBe(1);
+  expect(ex.pdf).toBeGreaterThan(1000);
+  expect(ex.pptx).toBeGreaterThan(1000);
+  expect(ex.png).toBeGreaterThan(1000);
+  expect(ex.tiff).toBeGreaterThan(1000);
+  // a saved session brings the fit back
+  const saved = await page.evaluate(() => JSON.stringify(serializeSession(false)));
+  expect(saved).toContain('"curve":true');
+  await page.reload();
+  await page.waitForFunction(() => typeof render === 'function' && typeof _commitImage === 'function');
+  await page.evaluate(ZIP);
+  await page.evaluate(async s => { await applySession(JSON.parse(s)); }, saved);
+  await page.waitForFunction(() => images.some(p => p && p.type === 'chart'));
+  expect(await fitOf()).toMatchObject({ curve: true, mark: true });
+  expect(await curve()).toBe(1);
+  expect(await caption(page)).toContain('EC50 = 1.28 nM (95 % CI 1.04–1.57)');
+  expect(errors).toEqual([]);
+});
+
+// ── Methods, alt text, the scripts, ⌘K, and the straight-line fit ──────────────────────────
+test('Methods name the model, the weighting and the version; the alt text and the Python and R scripts carry the fit; ⌘K finds it; the straight-line fit and the dose–response fit are one choice', async ({ page }) => {
+  const errors = await loadApp(page);
+  await page.evaluate(ZIP);
+  await add(page, 'ux6-import/IL2_release_antiPD1_dose.csv');
+  await modal(page).locator('#chart-xlog').check();
+  await apply(page);
+  expect(await page.evaluate(() => generateMethodsParagraph())).not.toContain('logistic');
+  // ⌘K: the command opens this chart's dialog with the fit ticked
+  await page.locator('#cmd-btn').click();
+  await page.locator('#cmdp-input').fill('ec50');
+  await expect(page.locator('#cmdp-list li').first()).toContainText('Fit a dose–response curve (EC50 / IC50, 4PL)…');
+  await page.keyboard.press('Enter');
+  await expect(modal(page)).toBeVisible();
+  await expect(modal(page).locator('#chart-crv')).toBeChecked();
+  expect(await page.evaluate(() => __toasts[__toasts.length - 1])).toBe('Dose–response fit (4PL) ticked in the Chart dialog — the table under it gives each EC50 or IC50; Apply keeps it');
+  // one choice: ticking the straight line unticks the dose–response fit, and back
+  await modal(page).locator('#chart-fit').check();
+  await expect(modal(page).locator('#chart-crv')).not.toBeChecked();
+  await modal(page).locator('#chart-crv').check();
+  await expect(modal(page).locator('#chart-fit')).not.toBeChecked();
+  await apply(page);
+  const ver = await page.evaluate(() => APP_VERSION);
+  const meth = await page.evaluate(() => generateMethodsParagraph());
+  expect(meth).toContain(`Dose–response curves (chart A) were fitted in FigureLab v${ver} with the four-parameter logistic model y = bottom + (top − bottom)/(1 + (x/EC50)^(−Hill slope)), by unweighted least squares (Levenberg–Marquardt) with log10 of the midpoint as the fitted parameter, to every individual value (replicates were not averaged before fitting); values at dose 0 were kept in the fit`);
+  expect(meth).toContain('The 95 % confidence interval of each EC50 is the asymptotic interval of its log10');
+  // a figure of charts alone still gets its Methods paragraph written
+  await page.evaluate(() => writeMethodsParagraph());
+  expect(await page.evaluate(() => document.getElementById('methods-out').value)).toContain('four-parameter logistic model');
+  // alt text: from the figure's structure when there is no caption, from the caption when there is
+  expect(await page.evaluate(() => { sv('caption-out', ''); return _buildStructuralAltText(); })).toContain('Chart A has a fitted dose–response curve (EC50 = 1.28 nM).');
+  // the scripts draw the curve FigureLab drew, from its parameters
+  const py = await page.evaluate(() => _chartPythonSnippet(images.find(p => p && p.type === 'chart'), 0));
+  expect(py).toContain('fits_0 = {  # series: (bottom, top, midpoint, hill)');
+  expect(py).toMatch(/"IL2_release_antiPD1_dose": \(7\.94\d+, 60\.4\d+, 1\.28\d+, 1\.03\d+\),/);
+  expect(py).toContain('ax0.plot(xr, b + (t - b) / (1 + (xr / m) ** (-h))');
+  const R = await page.evaluate(() => _chartRSnippet(images.find(p => p && p.type === 'chart'), 0));
+  expect(R).toContain('geom_line(data = curve_0, aes(x = x, y = mean, colour = series), inherit.aes = FALSE)');
+  expect(R).toMatch(/mid = c\(1\.28\d+\)/);
+  expect(errors).toEqual([]);
+});
