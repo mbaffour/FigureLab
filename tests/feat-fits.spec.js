@@ -214,6 +214,13 @@ test('an incomplete curve is drawn but given no EC50 — said in the dialog, the
   let row = await page.evaluate(() => _crvComplianceRow());
   expect(row).toMatchObject({ label: 'Curve fits', ok: false, warn: true });
   expect(row.note).toContain('A: no EC50 is given: the 95 % confidence interval of the midpoint');
+  // the alt text and Methods name the curve but give no number for it
+  const alt = await page.evaluate(() => { const c = gv('caption-out'); sv('caption-out', ''); const a = _buildStructuralAltText(); sv('caption-out', c); return a; });
+  expect(alt).toContain('Chart A has a fitted dose–response curve (no EC50 given, the values do not place its midpoint).');
+  expect(alt).not.toContain('EC50 =');
+  const meth0 = await page.evaluate(() => generateMethodsParagraph());
+  expect(meth0).toContain('incomplete_antiCTLA4_to_10nM (chart A): no EC50 reported — the 95 % confidence interval of the midpoint (0.330–86.0) reaches past the highest dose tested (10.0)');
+  expect(meth0).not.toContain('EC50 =');
   // the row is in the report ✓ Check opens, as a warning
   const shown = await page.evaluate(() => { checkCompliance(); const r = [...document.querySelectorAll('#info-modal-bg .compliance-row')].map(e => e.textContent).find(t => /Curve fits/.test(t)) || ''; const m = document.getElementById('info-modal-bg'); if (m) m.remove(); return r; });
   expect(shown).toContain('no EC50 is given: the 95 % confidence interval of the midpoint (0.330–86.0) reaches past the highest dose tested (10.0)');
@@ -682,5 +689,109 @@ test('on the freeform canvas a plate makes two chart objects; a plate pasted int
   await page.waitForFunction(() => /holds no plate grid/.test(__toasts[__toasts.length - 1] || ''));
   expect(await lastToast(page)).toBe('IL2_release_antiPD1_dose.csv holds no plate grid FigureLab can find: it looks for a row “,1,2,3 …” over rows A, B, C … (a plate reader’s endpoint export, such as BioTek Gen5’s Results block)');
   await expect(plate(page)).toBeHidden();
+  expect(errors).toEqual([]);
+});
+
+// ── the key follows the series, and every placed copy of it is the standalone one ───────────
+// The placed key is drawn on the figure, in the plain and layered SVG and on the PowerPoint
+// slide by separate exporters; the package carries the key file and its words. A renamed and
+// recoloured fitted series must reach all of them, and the figure's raster formats must carry
+// the curve (they differ with the fit on and off).
+test('a fitted series renamed and recoloured after Apply: the curve, the standalone key, the key placed in the SVG, the layered SVG and the PowerPoint, the package\'s key and the legend text all follow it; the PNG carries the curve', async ({ page }) => {
+  const errors = await loadApp(page);
+  await page.evaluate(ZIP);
+  await add(page, 'feat-fits/two_strains_tidy.csv');
+  await modal(page).locator('#chart-xlog').check();
+  await apply(page);
+  // the exported PNG's pixels before the fit (TIFF and PDF are written from the same redraw; their
+  // files carry a date, so only the PNG is compared pixel for pixel)
+  const raster = () => page.evaluate(async () => { const d = await _captureDownload(() => doExport('png'));
+    const bm = await createImageBitmap(new Blob([d.data], { type: 'image/png' })), c = document.createElement('canvas'); c.width = bm.width; c.height = bm.height;
+    const x = c.getContext('2d'); x.drawImage(bm, 0, 0); const px = x.getImageData(0, 0, c.width, c.height).data;
+    let h = 7; for (let i = 0; i < px.length; i += 4) h = (h * 31 + px[i] * 65536 + px[i + 1] * 256 + px[i + 2]) >>> 0; return c.width + 'x' + c.height + ':' + h; });
+  const off = await raster();
+  await page.evaluate(() => openDataPanelEditor(images.findIndex(p => p && p.type === 'chart')));
+  await modal(page).getByLabel('Dose–response fit (4PL)').check();
+  await apply(page);
+  const on = await raster(), again = await raster();
+  expect(again, 'the PNG export is the same twice').toBe(on);
+  expect(on, 'the PNG carries the curve').not.toBe(off);
+  // rename WT and give it another colour, figure-wide (Look › Sample colours / names)
+  await page.evaluate(() => { sv('sample-names', JSON.stringify({ WT: 'Wild type' })); setSampleColour('WT', '#0072b2'); });
+  await page.waitForFunction(() => /Wild type/.test(document.getElementById('key-text').value));
+  const d = await page.evaluate(() => __drawn());
+  expect(d.poly.filter(p => p.n > 100).map(p => p.stroke)).toEqual(['#0072b2']);
+  expect(await page.evaluate(() => _figureKey().map(k => [k.name, k.color, k.line || null, k.marker, k.desc]))).toEqual([
+    ['Wild type', '#0072b2', 'solid', 'circle', 'filled circles, solid fitted curve'], ['R42K', '#e69f00', null, 'circle', 'filled circles']]);
+  const text = await page.evaluate(() => document.getElementById('key-text').value);
+  expect(text).toBe('Wild type (blue, filled circles, solid fitted curve); R42K (orange, filled circles).');
+  expect(await caption(page)).toContain('Wild type, IC50 = 1.27 µM (95 % CI 1.09–1.48)');
+  const r = await page.evaluate(async () => {
+    const txt = c => new TextDecoder().decode(c.data), cv = document.getElementById('fig-canvas');
+    // every key swatch: line strokes and circle fills, in order
+    const marks = s => ({ lines: [...s.matchAll(/<line [^>]*stroke="(#[0-9a-f]{6})"/g)].map(m => m[1]), circles: [...s.matchAll(/<circle [^>]*fill="(#[0-9a-f]{6})"/g)].map(m => m[1]) });
+    // what placing the key adds to a figure SVG: the multiset difference of its marks and words
+    const added = (a, b) => { const out = {}; for (const k of ['lines', 'circles']) { const left = [...a[k]]; out[k] = b[k].filter(x => { const i = left.indexOf(x); if (i >= 0) { left.splice(i, 1); return false; } return true; }); } return out; };
+    const words = s => [...s.matchAll(/>([^<>]+)<\/text>/g)].map(m => m[1]);
+    const wordsAdded = (a, b) => { const left = [...a]; return b.filter(x => { const i = left.indexOf(x); if (i >= 0) { left.splice(i, 1); return false; } return true; }); };
+    const std = txt(await _captureDownload(() => doExport('svg', { key: true })));
+    const o = { standalone: marks(std), standaloneNames: words(std) };
+    for (const mode of ['flat', 'layered']) {
+      sv('export-svg-mode', mode); setKeyOnFigure(false); render();
+      const a = txt(await _captureDownload(() => exportSVG('t', 150, cv)));
+      setKeyOnFigure(true); render();
+      const b = txt(await _captureDownload(() => exportSVG('t', 150, cv)));
+      o[mode] = { ...added(marks(a), marks(b)), names: wordsAdded(words(a), words(b)) };
+    }
+    // the PowerPoint slide: the key's swatches as a picture and each name as text beside it
+    const ppt = await _captureDownload(() => exportPPTX());
+    const slide = (await __zip(ppt.data)).filter(e => /^ppt\/slides\/slide\d+\.xml$/.test(e.name)).map(e => new TextDecoder().decode(e.data)).join('');
+    o.pptx = { swatches: (slide.match(/name="Key swatches"/g) || []).length, names: [...slide.matchAll(/name="Key: ([^"]+)"/g)].map(m => m[1]) };
+    const files = await __pkg();
+    o.pkgKeyTxt = Object.entries(files).filter(([k]) => /-key\.txt$/.test(k)).map(([, v]) => v.trim());
+    const ks = Object.entries(files).find(([k]) => /-key\.svg$/.test(k));
+    o.pkgKeySvg = ks ? marks(ks[1]) : null;
+    return o;
+  });
+  expect(r.standalone).toEqual({ lines: ['#0072b2'], circles: ['#0072b2', '#e69f00'] });
+  expect(r.standaloneNames).toEqual(['Wild type', 'R42K']);
+  for (const mode of ['flat', 'layered']) {
+    expect(r[mode].lines, mode).toEqual(r.standalone.lines);
+    expect(r[mode].circles, mode).toEqual(r.standalone.circles);
+    expect(r[mode].names, mode).toEqual(['Wild type', 'R42K']);
+  }
+  expect(r.pptx).toEqual({ swatches: 1, names: ['Wild type', 'R42K'] });
+  expect(r.pkgKeyTxt).toEqual([text]);
+  expect(r.pkgKeySvg).toEqual(r.standalone);
+  expect(errors).toEqual([]);
+});
+
+// The plate's two charts in one key: the standard curve is one row (its points and the fitted
+// curve), each sample a bar row; the standalone key, the key on the figure and the words agree.
+test('a plate\'s standard curve and samples share the figure\'s key: the standards are one row of points on the fitted curve, each sample a bar, the same in the standalone key, the placed key and the legend text', async ({ page }) => {
+  const errors = await loadApp(page);
+  await page.evaluate(ZIP);
+  await dropPlate(page);
+  await markSamples(page, 'A3', 'B4', 'WT');
+  await plate(page).getByRole('button', { name: 'Make the charts' }).click();
+  await expect(plate(page)).toBeHidden();
+  const r = await page.evaluate(async () => {
+    render();
+    const rows = _figureKey().map(k => [k.name, k.color, k.line || null, k.marker, k.desc]);
+    const marks = s => ({ names: [...s.matchAll(/dominant-baseline="central">([^<]*)<\/text>/g)].map(m => m[1]), lines: [...s.matchAll(/<line [^>]*stroke="(#[0-9a-f]{6})"/g)].map(m => m[1]) });
+    const std = marks(new TextDecoder().decode((await _captureDownload(() => doExport('svg', { key: true }))).data));
+    const text = document.getElementById('key-text').value;
+    setKeyOnFigure(true); render();
+    return { rows, std, text, text2: document.getElementById('key-text').value, placed: annotations.filter(a => a.type === 'legend').length, rows2: _figureKey().map(k => [k.name, k.color, k.line || null, k.marker, k.desc]) };
+  });
+  expect(r.rows).toEqual([
+    ['Standards', '#000000', 'solid', 'circle', 'filled circles, solid fitted curve'],
+    ['WT 1', '#e69f00', null, 'square', 'filled bars'],
+    ['WT 2', '#56b4e9', null, 'square', 'filled bars']]);
+  expect(r.std).toEqual({ names: ['Standards', 'WT 1', 'WT 2'], lines: ['#000000'] });
+  expect(r.text).toBe('Standards (black, filled circles, solid fitted curve); WT 1 (orange, filled bars); WT 2 (sky blue, filled bars).');
+  expect(r.placed).toBe(1);
+  expect(r.text2).toBe(r.text);
+  expect(r.rows2).toEqual(r.rows);
   expect(errors).toEqual([]);
 });
