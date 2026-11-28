@@ -49,6 +49,8 @@ test('no orphaned ids — everything the script reaches for exists in the markup
     // Check against other figures, built when it opens.
     'xdup-modal-bg', 'xdup-lib', 'xdup-drop', 'xdup-file', 'xdup-files', 'xdup-run', 'xdup-cancel',
     'xdup-status', 'xdup-prog', 'xdup-prog-bar', 'xdup-viewer', 'xdup-results',
+    // Label rows & columns, built when it opens.
+    'gl-modal-bg', 'gl-status', 'gl-preview',
   ]);
   const real = missing.filter(id => !runtimeBuilt.has(id));
   expect(real, `ids the script looks up but the markup no longer has: ${real.join(', ')}`).toEqual([]);

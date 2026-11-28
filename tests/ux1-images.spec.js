@@ -303,7 +303,7 @@ test('newcomer-09 Methods, metadata CSV and PANEL_HISTORY state the 16-bit displ
   });
   expect(r.m).toContain('16-bit images were mapped linearly to 8 bits for display');
   expect(r.m).toContain('0–4223');
-  expect(r.csv.split('\n')[0]).toMatch(/,DisplayRange$/);
+  expect(r.csv.split('\n')[0]).toMatch(/,DisplayRange,RowColLabels$/);   // + the column for a picture's row and column names
   expect(r.csv).toContain('16-bit, displayed linearly from 0 to 4223 (native values)');
   expect(r.hist).toContain('displayRange');
   expect(errors).toEqual([]);

@@ -221,7 +221,7 @@ test('freeform3-12: right-click a freeform picture › ⇄ Replace image keeps i
     const r = annCanvas.getBoundingClientRect(); return { x: r.left + (d.x + d.w / 2) * r.width / canvasLogicalW, y: r.top + (d.y + d.h / 2) * r.height / canvasLogicalH }; });
   await page.mouse.click(pt.x, pt.y, { button: 'right' });
   const items = await page.locator('#panel-ctx-menu > div').allTextContents();
-  expect(items.map(t => t.trim())).toEqual(['⇄  Replace image…', '✕  Delete object'].map(t => t.trim()));
+  expect(items.map(t => t.trim())).toEqual(['⇄  Replace image…', '▦  Label rows & columns…', '✕  Delete object'].map(t => t.trim()));
   await lastToast(page);
   const [fc] = await Promise.all([page.waitForEvent('filechooser'), page.locator('#panel-ctx-menu > div', { hasText: 'Replace image' }).click()]);
   await fc.setFiles({ name: 'AcrB_2D_classes_v2_round3_3to1.png', mimeType: 'image/png', buffer: await pngOf(page, 100, 100, '#c33') });

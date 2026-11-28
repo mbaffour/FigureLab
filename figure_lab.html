@@ -888,6 +888,7 @@ code{background:var(--bg);padding:1px 5px;border-radius:3px;font-size:10px;color
       <button class="btn" onclick="redo()" style="flex:1;justify-content:center">↪ Redo</button>
       <button class="btn" onclick="clearAnnotations()" style="flex:1;justify-content:center">✕ Clear</button>
     </div>
+    <button class="btn" id="gl-open-btn" onclick="openGridLabels()" style="width:100%;justify-content:center;margin-top:4px" title="Name the rows and columns of the grid inside one picture — a spot assay's strains and dilutions, a host-range matrix, a plate's wells. The names are drawn outside the picture and follow its crop.">▦ Label rows &amp; columns…</button>
     <div class="adv">
     <div class="divider"></div>
     <div class="sec-lbl">Blot / gel tools <span class="help-chip" tabindex="0" role="button" aria-label="About splice markers" data-tip="When western-blot lanes are cut and rejoined, journals require a visible line marking the splice. This adds that divider — drag it to the boundary and disclose the splice in your methods.">?</span></div>
@@ -4633,6 +4634,13 @@ function _replacePlan(im, d){
     note(`its lane analysis is now out of date — re-detect the lanes${im.laneTable&&(im.laneTable.rows||[]).length?'; the lane table is kept but may no longer line up with the new lanes':''}`,'warn');
     warn=true;
   }
+  // Row and column names sit on a grid placed on the old picture: kept, and said; on a
+  // picture of another size the grid may no longer sit on the rows and columns, and it is
+  // flagged (the dialog and the compliance check) until it is checked.
+  { const g=_glOf(im);
+    if(g&&_glHas(g)){ const same=ow===nw&&oh===nh;
+      if(same) note(`row and column labels kept (${g.rows} × ${g.cols}, on the same place in the picture)`,'kept');
+      else { note(`row and column labels kept, but the new picture is ${nw}×${nh} px and the old one ${ow}×${oh}, so their grid may no longer sit on the rows and columns — check it in ▦ Label rows & columns…`,'warn'); warn=true; } } }
   // The display range is kept in the files' own values (camera counts), not as 8-bit
   // numbers: those mean a different range on a file with another maximum, and a panel
   // matched to its row at 300–12000 came back at 278–11119 (fluor3-02). A new file
@@ -5425,6 +5433,7 @@ const CMD_REGISTRY=[
   {label:'Add splice marker (blot/gel)', keys:'splice blot gel lane divider integrity', run:()=>addSpliceMarker()},
   {label:'Analyse lanes & bands (gel / western blot densitometry)…', keys:'gel blot western densitometry quantify quantification quantitate band bands lane lanes imagej gel analyzer analyser intensity volume loading control normalise normalize actin gapdh saturation', run:()=>openGelAnalysis()},
   {label:'Lane table — the +/− condition matrix over or under a blot…', keys:'lane table condition table conditions plus minus +/- treatment matrix sample key blot labels lanes gel western iptg phage moi dose', run:()=>openLaneTable()},
+  {label:'Label rows & columns of a picture — spot assay, host-range matrix, plate…', keys:'row labels column labels label rows columns names spot assay spot titre titer host range matrix dilution dilutions tenfold serial strains phages plate wells multi-well multiwell 96 grid efficiency of plating eop plaque assay drop', phrases:['row labels','row names','column names','label rows','label columns','spot assay','spot titre','spot titer','host range','dilution','dilutions','dilution series'], run:()=>openGridLabels()},
   {label:'Estimate molecular weight from the ladder (kDa)', keys:'molecular weight kda mw ladder marker size estimate band gel blot western', run:()=>openGelAnalysis()},
   {label:'Duplicate-panel check',    keys:'duplicate reuse identical panel integrity proofig imagetwin plagiarism', run:()=>runDuplicateScan()},
   {label:'Check against other figures (image reuse)', keys:'duplicate duplication reuse reused image integrity proofig imagetwin across figures other figures same image paper manuscript compare figures copied micrograph blot', run:()=>openCrossFigureCheck()},
@@ -7122,6 +7131,7 @@ function renderImgList(){
         ${_chanFieldNote(im)}
         <div class="sec-lbl">Tag (shown on the panel)</div>
         <input type="text" class="f-tag" value="${esc(im.tag||'')}" placeholder="e.g. 10 min, +ATc — blank: channel names if on" style="width:100%">
+        <button class="btn" onclick="openGridLabels(${idx})" style="width:100%;justify-content:center;margin-top:4px" title="Name the rows and columns of the grid inside this picture — a spot assay's strains and dilutions, a host-range matrix, a plate's wells — outside the picture, following its crop">▦ Label rows &amp; columns…${im.gridLabels&&_glHas(im.gridLabels)?` (${im.gridLabels.rows} × ${im.gridLabels.cols})`:''}</button>
         <div class="field" style="margin-top:4px"><label title="A vertical LUT bar with the display range at its ends — for pseudocoloured or grayscale intensity panels">Intensity bar</label>
           <input type="checkbox" class="f-cbar" ${im.cbar?'checked':''}></div>
         <div class="sec-lbl">Caption note (not rendered)</div>
@@ -11764,6 +11774,714 @@ document.addEventListener('keydown',e=>{
     if(e.key==='y'||e.key==='Y'||e.shiftKey) redo(); else undo(); _ltRefresh(); }
 },true);
 
+// ═══════════════════════════════════════════════════════════════
+// ROW & COLUMN LABELS — names for the grid inside ONE picture: a spot assay's strains and
+// dilutions, a host-range matrix, a plate's wells.
+// im.gridLabels = {rows, cols, rowNames[], colNames[], rowTitle, colTitle,
+//                  rowSide:'left'|'right', colSide:'top'|'bottom', colDir:'auto'|'across'|'upright',
+//                  rect:{x0,y0,x1,y1}, ang, dims:[w,h], rowsAuto, colsAuto}
+// A field of the picture (a grid panel, or a freeform picture object), so it is saved,
+// undone, duplicated and popped out with it. The names are drawn OUTSIDE the picture, in a
+// strip of the panel's own cell that the picture gives up (a freeform picture keeps its box
+// and the names go beside it), through emitText — real text in the SVG, PDF and PowerPoint.
+// Nothing here stores a size in px: the names take the figure's text size and the titles
+// its heading size at every render, so they keep their points through any width change.
+// The grid is anchored to the PICTURE: rect is in fractions of the whole image (of the
+// straightened frame when the crop is tilted), so a new crop, a linked inset's region or a
+// popped-out copy shows the names on the same spots; a row cropped out is not named, and
+// said. A flip or a quarter turn is followed exactly (the names move with their rows and
+// columns); a new tilt or a replacement of another size is kept and flagged until checked.
+// Every edit replaces the object (never mutates it), as the lane table does.
+// ═══════════════════════════════════════════════════════════════
+const GL_MAX=48;            // rows or columns
+const GL_MIN_PIC=0.15;      // the share of its cell's width and height the picture always keeps
+const GL_SQUEEZE=0.6;       // names taking more of the cell than this leave the picture small: said
+function _glClean(g){
+  const n=v=>Math.max(1,Math.min(GL_MAX,Math.round(+v)||1));
+  g.rows=n(g.rows); g.cols=n(g.cols);
+  const names=a=>(Array.isArray(a)?a:[]).slice(0,GL_MAX).map(v=>String(v==null?'':v).replace(/[\r\n\t]+/g,' ').trim());
+  g.rowNames=names(g.rowNames); g.colNames=names(g.colNames);
+  while(g.rowNames.length&&!g.rowNames[g.rowNames.length-1]) g.rowNames.pop();
+  while(g.colNames.length&&!g.colNames[g.colNames.length-1]) g.colNames.pop();
+  g.rowTitle=String(g.rowTitle==null?'':g.rowTitle).replace(/[\r\n\t]+/g,' ').trim();
+  g.colTitle=String(g.colTitle==null?'':g.colTitle).replace(/[\r\n\t]+/g,' ').trim();
+  g.rowSide=g.rowSide==='right'?'right':'left';
+  g.colSide=g.colSide==='bottom'?'bottom':'top';
+  g.colDir=g.colDir==='across'||g.colDir==='upright'?g.colDir:'auto';
+  const r=g.rect&&typeof g.rect==='object'?g.rect:{}, f=(v,d)=>{ v=+v; return isFinite(v)?Math.max(-2,Math.min(3,v)):d; };
+  let x0=f(r.x0,0), y0=f(r.y0,0), x1=f(r.x1,1), y1=f(r.y1,1);
+  if(x1<x0){ const t=x0; x0=x1; x1=t; } if(y1<y0){ const t=y0; y0=y1; y1=t; }
+  if(x1-x0<0.005) x1=x0+0.005; if(y1-y0<0.005) y1=y0+0.005;
+  g.rect={x0,y0,x1,y1};
+  g.ang=+g.ang||0;
+  g.dims=Array.isArray(g.dims)&&g.dims.length===2?[Math.round(+g.dims[0])||0, Math.round(+g.dims[1])||0]:[0,0];
+  g.rowsAuto=!!g.rowsAuto; g.colsAuto=!!g.colsAuto;
+  return g;
+}
+// A new grid: the whole picture as it is cropped now, divided evenly. The counts follow the
+// first list of names pasted (rowsAuto/colsAuto) until the user types a count.
+function _glDefault(im){
+  const c=_cropGeom(im), iw=c.iw||1, ih=c.ih||1;
+  return {rows:6, cols:8, rowsAuto:true, colsAuto:true, rowNames:[], colNames:[], rowTitle:'', colTitle:'',
+    rowSide:'left', colSide:'top', colDir:'auto',
+    rect:{x0:c.sx/iw, y0:c.sy/ih, x1:(c.sx+c.sw)/iw, y1:(c.sy+c.sh)/ih}, ang:+(im&&im.cropAngle)||0, dims:[c.iw||0, c.ih||0]};
+}
+// A picture's grid, or null. One that came from a file in another shape (hand-edited, a
+// share link) is put in order once, on a copy, before anything draws from it.
+function _glOf(im){
+  const g=im&&im.gridLabels; if(!g) return null;
+  if(typeof g!=='object'){ delete im.gridLabels; return null; }
+  if(!(g.rect&&typeof g.rect==='object'&&Array.isArray(g.rowNames)&&Array.isArray(g.colNames)&&Array.isArray(g.dims)&&g.rows>=1&&g.cols>=1))
+    im.gridLabels=_glClean(JSON.parse(JSON.stringify(g)));
+  return im.gridLabels;
+}
+// The names that are drawn: one per row or column, '' for one left unnamed.
+function _glNames(g, axis){
+  const n=axis==='row'?g.rows:g.cols, a=(axis==='row'?g.rowNames:g.colNames)||[];
+  return Array.from({length:n},(_,i)=>String(a[i]==null?'':a[i]).trim());
+}
+function _glHas(g){ return !!(g&&(_glNames(g,'row').some(Boolean)||_glNames(g,'col').some(Boolean)||String(g.rowTitle||'').trim()||String(g.colTitle||'').trim())); }
+// Names in the figure's font at its text size, titles as the figure's headings.
+function _glFonts(){
+  const fam=gv('axis-font')||gv('label-font')||'system-ui,sans-serif';
+  const fs=+(+_figTextPx()).toFixed(2), tfs=gf('axis-fs')||13;
+  return {fs, font:`normal 400 ${fs}px ${fam}`, tfs, tfont:`${gc('axis-italic')?'italic':'normal'} ${gc('axis-bold')?'bold':'400'} ${tfs}px ${fam}`};
+}
+function _glInk(){ const bg=gv('bg-color')||'#ffffff'; return gc('axis-auto-color')?(luma(bg)<128?'#ffffff':'#000000'):(gv('axis-color')||'#000000'); }
+let _glMc=null;
+function _glW(str, font){ _glMc=_glMc||document.createElement('canvas').getContext('2d'); _glMc.font=font; return _rtMeasure(_glMc, String(str)); }
+// How the panel's flip and turn carry the grid across the page. A quarter turn makes the
+// picture's rows run down the page as columns (swap); any other angle is followed by the
+// turned grid's own row and column centres (free).
+function _glOrient(im, ff){
+  if(ff||!im) return {deg:0, q:0, swap:false, free:false, flipH:false, flipV:false, key:'0|0|0'};
+  const r=((Math.round((+im.rotate||0)*10)/10)%360+360)%360, q=Math.round(r/90)%4;
+  return {deg:r, q, swap:q%2===1, free:Math.abs(r-Math.round(r/90)*90)>0.05, flipH:!!im.flipH, flipV:!!im.flipV, key:`${r}|${im.flipH?1:0}|${im.flipV?1:0}`};
+}
+// The two lists as the page shows them: V is stacked down the page (named at the side),
+// H runs across it (named above or below). `rev`: drawn in the reverse of the typed order.
+function _glLists(g, o){
+  const R={axis:'row', names:_glNames(g,'row'), title:String(g.rowTitle||'').trim()}, C={axis:'col', names:_glNames(g,'col'), title:String(g.colTitle||'').trim()};
+  // the picture's unit vectors after the flip, then the turn (nearest quarter)
+  const c=[1,0,-1,0][o.q], s=[0,1,0,-1][o.q], fx=o.flipH?-1:1, fy=o.flipV?-1:1;
+  const cu=[fx*c, fx*s], rv=[-fy*s, fy*c];      // where the columns' axis and the rows' axis point
+  if(o.swap) return {V:{...C, rev:cu[1]<0}, H:{...R, rev:rv[0]<0}};
+  return {V:{...R, rev:rv[1]<0}, H:{...C, rev:cu[0]<0}};
+}
+// The panel letter's chip, when the figure shows letters: it goes outside the picture too.
+function _glLetterBox(str){
+  if(!str||!gc('show-labels')) return null;
+  const fs=Math.max(7,gf('label-size')), font=`${gc('label-italic')?'italic':'normal'} ${gc('label-bold')?'bold':'normal'} ${fs}px ${gv('label-font')||'system-ui,sans-serif'}`;
+  return {w:_glW(str,font)+8, h:fs+6};
+}
+function _glLetterStr(im, ff){
+  if(ff) return im&&im.label?formatLabel(im.label):'';
+  return (gv('label-format')||'custom')==='custom'?(im.label||''):formatLabel(im.label);
+}
+// A letter drawn on the margin reads against the page, whatever colour suits the pictures.
+function _glLetterInk(ink, bg){ const b=luma(bg||'#ffffff'); return Math.abs(luma(ink||'#ffffff')-b)<90?(b>128?'#000000':'#ffffff'):ink; }
+// The strips the names need around the picture, from the names and the type sizes alone.
+function _glStrips(g, o, upright, letterStr){
+  const F=_glFonts(), L=_glLists(g,o), gap=Math.max(2,Math.round(F.fs*0.5)), lineH=Math.ceil(F.fs*1.25), hGap=Math.max(2,Math.round(F.fs*0.3));
+  const wV=Math.max(0,...L.V.names.map(s=>s?_glW(s,F.font):0)), wH=Math.max(0,...L.H.names.map(s=>s?_glW(s,F.font):0));
+  const vNames=wV>0?Math.ceil(wV+gap):0, vTitle=L.V.title?Math.ceil(F.tfs*1.4):0;
+  const hNames=wH>0?(upright?Math.ceil(wH+gap):lineH+hGap):0, hTitle=L.H.title?Math.ceil(F.tfs*1.4):0;
+  let left=0, right=0, top=0, bot=0;
+  if(g.rowSide==='right') right=vNames+vTitle; else left=vNames+vTitle;
+  if(g.colSide==='bottom') bot=hNames+hTitle; else top=hNames+hTitle;
+  const lt=_glLetterBox(letterStr);
+  if(lt){ left=Math.max(left, Math.ceil(lt.w+3)); top=Math.max(top, Math.ceil(lt.h+3)); }
+  return {left, right, top, bot, vNames, vTitle, hNames, hTitle, wV, wH, gap, hGap, lineH, upright:!!upright, F, L, letter:lt};
+}
+// The on-page length of one step of the H list when the picture is fitted into w × h.
+function _glPitchH(im, g, o, w, h){
+  const c=_cropGeom(im); if(!(c.sw>0&&c.sh>0&&w>0&&h>0)) return Infinity;
+  const rad=(+im.rotate||0)*Math.PI/180; let ca=Math.abs(Math.cos(rad)), sa=Math.abs(Math.sin(rad)); if(ca<1e-9) ca=0; if(sa<1e-9) sa=0;
+  const sc=Math.min(w/(c.sw*ca+c.sh*sa), h/(c.sw*sa+c.sh*ca));
+  return o.swap?(g.rect.y1-g.rect.y0)*c.ih*sc/g.rows:(g.rect.x1-g.rect.x0)*c.iw*sc/g.cols;
+}
+// What a grid panel's cell gives up to its names: {left,right,top,bot} (kept inside the cell)
+// and S, the strips the names really take. A pure function of the names, the type sizes and
+// the cell at the panel height the user set — never of the hugged row height — so the
+// row-height pass and the draw pass cannot disagree. The picture always keeps GL_MIN_PIC of
+// its cell, so long names shrink the picture rather than leave the cell (said once they take
+// more than GL_SQUEEZE of it); names that need even more are still drawn whole and run past
+// the cell (over), which the dialog and the compliance check say.
+const _glLast=new Map();    // im.id → {over, upright, cellW, cellH}
+function _glCellReserve(im, cellW, cellH){
+  const g=_glOf(im);
+  if(!g||layoutMode==='freeform'||_isDataPanel(im)||!_glHas(g)) return null;
+  const o=_glOrient(im), ls=_glLetterStr(im,false);
+  let S=_glStrips(g,o,g.colDir==='upright',ls);
+  if(g.colDir==='auto'&&S.wH>0&&cellW>0&&cellH>0){
+    // across, unless a name is wider than its column at the size the picture gets
+    if(S.wH+S.hGap>_glPitchH(im,g,o,cellW-S.left-S.right,cellH-S.top-S.bot)) S=_glStrips(g,o,true,ls);
+  }
+  let left=S.left, right=S.right, top=S.top, bot=S.bot; const over={};
+  if(cellW>0){ const max=Math.max(0,cellW-Math.max(20,GL_MIN_PIC*cellW)), need=left+right;
+    if(need>max){ over.w={need:Math.ceil(need), max:Math.floor(max)}; const k=max/need; left=Math.floor(left*k); right=Math.floor(right*k); } }
+  if(cellH>0){ const max=Math.max(0,cellH-Math.max(20,GL_MIN_PIC*cellH)), need=top+bot;
+    if(need>max){ over.h={need:Math.ceil(need), max:Math.floor(max)}; const k=max/need; top=Math.floor(top*k); bot=Math.floor(bot*k); } }
+  const R={left, right, top, bot, S, over:(over.w||over.h)?over:null, draw:true};
+  const sq={w:cellW>0?(left+right)/cellW:0, h:cellH>0?(top+bot)/cellH:0};
+  if(im.id!=null&&cellW>0&&cellH>0) _glLast.set(im.id,{over:R.over, squeeze:(!R.over&&(sq.w>GL_SQUEEZE||sq.h>GL_SQUEEZE))?sq:null, upright:S.upright, cellW, cellH});
+  return R;
+}
+// The picture on the page, and the way between it and the grid's own coordinates (u, v in
+// fractions of the whole image's frame). box: {ox,oy,ow,oh} as drawn, after any turn, and
+// {dx,dy,dw,dh} before it; a freeform picture's box is both (its turn turns the canvas).
+function _glGeo(im, box, ff){
+  const c=_cropGeom(im), iw=c.iw||1, ih=c.ih||1, sw=c.sw||1, sh=c.sh||1;
+  const rad=ff?0:(+im.rotate||0)*Math.PI/180, cos=Math.cos(rad), sin=Math.sin(rad), fx=(!ff&&im.flipH)?-1:1, fy=(!ff&&im.flipV)?-1:1;
+  const cx=box.dx+box.dw/2, cy=box.dy+box.dh/2;
+  return {ox:box.ox, oy:box.oy, ow:box.ow, oh:box.oh, dx:box.dx, dy:box.dy, dw:box.dw, dh:box.dh, ff:!!ff,
+    toScreen(u,v){ const x=(box.dx+(u*iw-c.sx)/sw*box.dw-cx)*fx, y=(box.dy+(v*ih-c.sy)/sh*box.dh-cy)*fy; return [cx+x*cos-y*sin, cy+x*sin+y*cos]; },
+    toFrame(X,Y){ const x=X-cx, y=Y-cy, a=(x*cos+y*sin)*fx, b=(-x*sin+y*cos)*fy; return [((a+cx-box.dx)/box.dw*sw+c.sx)/iw, ((b+cy-box.dy)/box.dh*sh+c.sy)/ih]; }};
+}
+// The grid's box on the page (the bounding box of its four corners).
+function _glScreenRect(g, geo){
+  const P=[[g.rect.x0,g.rect.y0],[g.rect.x1,g.rect.y0],[g.rect.x1,g.rect.y1],[g.rect.x0,g.rect.y1]].map(p=>geo.toScreen(p[0],p[1]));
+  const xs=P.map(p=>p[0]), ys=P.map(p=>p[1]);
+  return {x0:Math.min(...xs), y0:Math.min(...ys), x1:Math.max(...xs), y1:Math.max(...ys), pts:P};
+}
+// The cell boundaries, as line segments on the page — the editor's guides, never drawn by render().
+function _glGuides(g, geo){
+  const out=[], R=g.rect;
+  for(let i=0;i<=g.rows;i++){ const v=R.y0+i*(R.y1-R.y0)/g.rows; out.push({edge:i===0||i===g.rows, a:geo.toScreen(R.x0,v), b:geo.toScreen(R.x1,v)}); }
+  for(let k=0;k<=g.cols;k++){ const u=R.x0+k*(R.x1-R.x0)/g.cols; out.push({edge:k===0||k===g.cols, a:geo.toScreen(u,R.y0), b:geo.toScreen(u,R.y1)}); }
+  return out;
+}
+// Where every name and title goes: [{role:'row'|'col'|'rowTitle'|'colTitle', i, str, x, y,
+// font, fs, align, baseline, rot}] in page px, and how many names are left off because the
+// crop no longer shows their row or column. Each name is centred on the page position of
+// its own row or column centre, so a flip, a turn or a new crop is followed by the names.
+function _glPlace(g, geo, S){
+  const R=g.rect, F=S.F, out={items:[], hidden:{row:0, col:0}};
+  const um=(R.x0+R.x1)/2, vm=(R.y0+R.y1)/2, tol=0.75;
+  const rowPts=Array.from({length:g.rows},(_,r)=>geo.toScreen(um, R.y0+(r+0.5)*(R.y1-R.y0)/g.rows));
+  const colPts=Array.from({length:g.cols},(_,k)=>geo.toScreen(R.x0+(k+0.5)*(R.x1-R.x0)/g.cols, vm));
+  const V={...S.L.V, pts:S.L.V.axis==='row'?rowPts:colPts}, H={...S.L.H, pts:S.L.H.axis==='row'?rowPts:colPts};
+  const {ox,oy,ow,oh}=geo, sr=_glScreenRect(g,geo);
+  const inY=y=>y>=oy-tol&&y<=oy+oh+tol, inX=x=>x>=ox-tol&&x<=ox+ow+tol;
+  const left=g.rowSide!=='right', top=g.colSide!=='bottom';
+  V.names.forEach((s,i)=>{ const p=V.pts[i]; if(!s||!p) return;
+    if(!inY(p[1])){ out.hidden[V.axis]++; return; }
+    const w=_glW(s,F.font);
+    // measured and left-aligned, so the canvas, the SVG anchor and the PDF agree
+    out.items.push({role:V.axis, i, str:s, x:left?ox-S.gap-w:ox+ow+S.gap, y:p[1], font:F.font, fs:F.fs, align:'left', baseline:'middle', rot:0}); });
+  H.names.forEach((s,i)=>{ const p=H.pts[i]; if(!s||!p) return;
+    if(!inX(p[0])){ out.hidden[H.axis]++; return; }
+    if(S.upright){ const w=_glW(s,F.font);
+      out.items.push({role:H.axis, i, str:s, x:p[0], y:top?oy-S.gap-w/2:oy+oh+S.gap+w/2, font:F.font, fs:F.fs, align:'center', baseline:'middle', rot:1}); }
+    else out.items.push({role:H.axis, i, str:s, x:p[0], y:top?oy-S.hGap-S.lineH/2:oy+oh+S.hGap+S.lineH/2, font:F.font, fs:F.fs, align:'center', baseline:'middle', rot:0}); });
+  // Titles: centred on the part of the grid the picture shows.
+  const mid=(a,b,lo,hi)=>{ const p=Math.max(Math.min(a,b),lo), q=Math.min(Math.max(a,b),hi); return q>p?(p+q)/2:(lo+hi)/2; };
+  if(V.title) out.items.push({role:V.axis+'Title', i:-1, str:V.title, x:left?ox-S.vNames-S.vTitle/2:ox+ow+S.vNames+S.vTitle/2, y:mid(sr.y0,sr.y1,oy,oy+oh),
+    font:F.tfont, fs:F.tfs, align:'center', baseline:'middle', rot:1});
+  if(H.title) out.items.push({role:H.axis+'Title', i:-1, str:H.title, x:mid(sr.x0,sr.x1,ox,ox+ow), y:top?oy-S.hNames-S.hTitle/2:oy+oh+S.hNames+S.hTitle/2,
+    font:F.tfont, fs:F.tfs, align:'center', baseline:'middle', rot:0});
+  return out;
+}
+// A flip, a turn or a crop that changes what the names do is said once, where they are
+// drawn, so every way of turning or cropping a panel is covered (as the lane table's is).
+const _glSeen=new Map();
+function _glNotice(im, hidden){
+  if(!im||im.id==null) return;
+  const g=im.gridLabels, o=_glOrient(im), mirror=!o.swap&&!o.free&&(_glLists(g,o).V.rev||_glLists(g,o).H.rev);
+  const st={o:o.free?'free':o.swap?'swap':mirror?'mirror':'plain', h:`${hidden.row}|${hidden.col}`}, prev=_glSeen.get(im.id);
+  _glSeen.set(im.id, st);
+  if(!prev) return;
+  const nm=_rtText(formatLabel(im.label))||'?';
+  if(prev.o!==st.o){
+    if(st.o==='free') toast(`Panel ${nm} is turned ${o.deg}° — its row and column names sit at the turned grid’s row and column centres; check them in ▦ Label rows & columns…`,'warn');
+    else if(st.o==='swap') toast(`Panel ${nm} is turned ${o.deg}° — its row names now run along the ${g.colSide==='bottom'?'bottom':'top'} and its column names down the ${g.rowSide==='right'?'right':'left'} side, each still at its own row or column`,'ok');
+    else if(st.o==='mirror') toast(`Panel ${nm} is ${o.q===2&&!o.flipH&&!o.flipV?'turned 180°':'mirrored'} — its row and column names are reversed with the picture, each still at its own row or column`,'ok');
+    else toast(`Panel ${nm} is back the right way round — row names at the side, column names along the ${g.colSide==='bottom'?'bottom':'top'}, in the order you typed them`,'ok');
+  } else if(prev.h!==st.h&&(hidden.row||hidden.col)){
+    const part=[hidden.row?`${hidden.row} of its ${g.rows} rows`:'', hidden.col?`${hidden.col} of its ${g.cols} columns`:''].filter(Boolean).join(' and ');
+    toast(`Panel ${nm}: ${part} ${hidden.row+hidden.col>1?'are':'is'} outside the crop now, so ${hidden.row+hidden.col>1?'their names are':'its name is'} not drawn — the names are kept and come back with a wider crop`,'warn');
+  }
+}
+const _glDrawn=new Map();   // im.id → {geo, S, hidden} as last drawn
+function _glDraw(im, imgIdx, box, R, ink, emitText){
+  const g=im.gridLabels, geo=_glGeo(im, box, false), P=_glPlace(g, geo, R.S);
+  P.items.forEach(t=>{ const k=figTextItems.length;
+    emitText('gridlabel', imgIdx, t.str, t.x, t.y, t.font, ink, t.align, t.baseline, t.rot);
+    if(figTextItems[k]) figTextItems[k].gl={role:t.role, i:t.i}; });
+  if(im.id!=null) _glDrawn.set(im.id,{geo, S:R.S, hidden:P.hidden});
+  _glNotice(im, P.hidden);
+}
+// A freeform picture's names: the same layout around its box, as text items the canvas, the
+// SVG, the PDF and the PowerPoint all write. {items, S, geo, hidden} or null.
+function _glFf(el){
+  const g=_glOf(el);
+  if(!g||el.type!=='image'||!_glHas(g)) return null;
+  const o=_glOrient(el,true), ls=_glLetterStr(el,true), c=_cropGeom(el);
+  let S=_glStrips(g,o,g.colDir==='upright',ls);
+  if(g.colDir==='auto'&&S.wH>0&&c.sw>0&&S.wH+S.hGap>(g.rect.x1-g.rect.x0)*c.iw/c.sw*el.w/g.cols) S=_glStrips(g,o,true,ls);
+  const geo=_glGeo(el,{ox:el.x,oy:el.y,ow:el.w,oh:el.h,dx:el.x,dy:el.y,dw:el.w,dh:el.h},true), P=_glPlace(g,geo,S), ink=_glInk();
+  const idx=freeformElements.indexOf(el);
+  const items=P.items.map(t=>{ const R=_rtDrawRuns(t.str), w=_glW(t.str,t.font), fs=t.fs;
+    const it={kind:'gridlabel', idx, str:t.str, x:t.x, y:t.y, fs, font:t.font, fill:ink, align:t.align, baseline:t.baseline, rot:t.rot, gl:{role:t.role, i:t.i},
+      bbox:t.rot?{x:t.x-fs/2, y:t.y-w/2, w:fs, h:w}:{x:t.align==='center'?t.x-w/2:t.x, y:t.y-fs/2, w, h:fs}};
+    if(R) it.runs=R; return it; });
+  return {items, S, geo, hidden:P.hidden};
+}
+function _glDrawItem(ctx, it){
+  ctx.save(); ctx.font=it.font; ctx.fillStyle=it.fill; ctx.textAlign=it.align; ctx.textBaseline=it.baseline;
+  if(it.rot){ ctx.translate(it.x,it.y); ctx.rotate(-Math.PI/2); _rtDraw(ctx,it.str,0,0); } else _rtDraw(ctx,it.str,it.x,it.y);
+  ctx.restore();
+}
+
+// ── Names: typed, pasted, or filled ────────────────────────────
+// One name per line; a single line of cells copied from a spreadsheet row (tabs) or typed
+// with commas is split too. Of a pasted block of cells, the first column.
+function _glParseNames(text){
+  const lines=String(text==null?'':text).replace(/\r\n?/g,'\n').split('\n');
+  while(lines.length&&!lines[lines.length-1].trim()) lines.pop();
+  if(lines.length===1){ const one=lines[0];
+    const parts=/\t/.test(one)?one.split('\t'):/,/.test(one)?one.split(','):[one];
+    const out=parts.map(x=>x.trim()); while(out.length&&!out[out.length-1]) out.pop(); return out; }
+  return lines.map(l=>l.split('\t')[0].trim());
+}
+function _glLetterName(i){ let s=''; i++; while(i>0){ const r=(i-1)%26; s=String.fromCharCode(65+r)+s; i=Math.floor((i-1)/26); } return s; }
+// A series of n names. kind: 'numbers' 1…n, 'letters' A…, or 'dilution' — a power of ten per
+// step when the step is one (10⁰, 10⁻¹, …; marks the figure draws as real superscripts),
+// otherwise a ratio (1, 1:2, 1:4, …). o.first replaces the first name ('neat', 'undiluted').
+function _glSeries(kind, n, o){
+  o=o||{};
+  if(kind==='numbers') return Array.from({length:n},(_,i)=>String(i+1));
+  if(kind==='letters') return Array.from({length:n},(_,i)=>_glLetterName(i));
+  const start=Math.round(+o.start)||0, step=+o.step>1?+o.step:10, p=Math.log10(step), pow=Math.abs(p-Math.round(p))<1e-9;
+  return Array.from({length:n},(_,i)=>{
+    if(i===0&&o.first) return String(o.first);
+    if(pow) return `10^{${start-i*Math.round(p)}}`;
+    return i===0?'1':`1:${+Math.pow(step,i).toPrecision(6)}`; });
+}
+// Is a list of names a dilution series? {fold, word, from, to} when every name is a power of
+// ten (or a 1:k ratio) with one constant step — the caption says "tenfold" only then.
+const _GL_NEAT=/^(neat|undiluted|undil\.?)$/i;
+function _glDilution(names){
+  const N=names.map(s=>String(s||'').trim()); if(N.length<3||N.some(s=>!s)) return null;
+  const plain=N.map(s=>_rtPlain(s));
+  const sup={'⁰':'0','¹':'1','²':'2','³':'3','⁴':'4','⁵':'5','⁶':'6','⁷':'7','⁸':'8','⁹':'9','⁻':'-','−':'-','⁺':''};
+  const expOf=s=>{ const m=/^10([⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺]+)$/.exec(s)||/^10\^\(?([-−]?\d+)\)?$/.exec(s); if(!m) return s==='1'?0:null;
+    const v=parseInt([...m[1]].map(c=>sup[c]!=null?sup[c]:c).join(''),10); return isFinite(v)?v:null; };
+  const ratio=s=>{ if(s==='1') return 1; const m=/^1[:/](\d+(?:\.\d+)?)$/.exec(s); return m?+m[1]:null; };
+  const k0=_GL_NEAT.test(plain[0])?1:0, rest=plain.slice(k0);
+  const E=rest.map(expOf);
+  const fmt=f=>({2:'twofold',3:'threefold',5:'fivefold',10:'tenfold'})[f]||`${f}-fold`;
+  if(E.every(v=>v!=null)&&!rest.every(s=>s==='1')){
+    const d=E[1]-E[0]; if(!d||!E.every((v,i)=>i===0||v-E[i-1]===d)) return null;
+    if(k0&&E[0]!==d&&E[0]!==0) return null;                 // "neat" stands for 10⁰
+    const fold=Math.pow(10,Math.abs(d)); return {fold, word:fmt(fold), from:plain[0], to:plain[plain.length-1]};
+  }
+  const Q=rest.map(ratio);
+  if(Q.every(v=>v!=null)&&Q.length>=2){
+    const f=k0?Q[0]:Q[1]/Q[0]; if(!(f>1)) return null;
+    if(!Q.every((v,i)=>Math.abs(v-(k0?Math.pow(f,i+1):Q[0]*Math.pow(f,i)))<1e-6*Math.max(1,v))) return null;
+    const fold=+f.toPrecision(6); return {fold, word:fmt(fold), from:plain[0], to:plain[plain.length-1]};
+  }
+  return null;
+}
+// The names in words, for the caption, the alt text and the metadata: as the page shows
+// them (top to bottom, left to right), with the titles the user typed — nothing invented.
+function _glListWords(L){
+  const names=(L.rev?L.names.slice().reverse():L.names), shown=names.map(s=>_rtText(s)), named=shown.filter(Boolean);
+  if(!named.length) return '';
+  const d=named.length===names.length?_glDilution(names):null;
+  if(d) return `${d.word} dilutions ${d.from}–${d.to}`;
+  if(named.length===names.length&&names.length>3){
+    const nums=shown.map(Number);
+    if(nums.every((v,i)=>Number.isInteger(v)&&(i===0||v-nums[i-1]===1))) return `${shown[0]}–${shown[shown.length-1]}`;
+    if(shown.every((v,i)=>/^[A-Z]$/.test(v)&&(i===0||v.charCodeAt(0)-shown[i-1].charCodeAt(0)===1))) return `${shown[0]}–${shown[shown.length-1]}`;
+  }
+  if(shown.length>16) return `${shown.length} named, ${named[0]} to ${named[named.length-1]}`;
+  return shown.map(v=>v||'(unnamed)').join(', ');
+}
+function _glWords(im){
+  const g=_glOf(im); if(!g||!_glHas(g)) return '';
+  const ff=typeof freeformElements!=='undefined'&&freeformElements.includes(im), L=_glLists(g,_glOrient(im,ff));
+  const part=(what, l)=>{ const list=_glListWords(l), t=_rtText(l.title);
+    if(!list&&!t) return '';
+    return `${what}${t?` (${t})`:''}${list?`: ${list}`:''}`; };
+  const s=[part('rows',L.V), part('columns',L.H)].filter(Boolean).join('; ');
+  return s?s[0].toUpperCase()+s.slice(1):'';
+}
+
+// ── What needs a look: the dialog's status and the compliance row read this one list ──
+// What to do when the names want more of the cell than it has: across (wide) or down it.
+function _glAdvice(wide, g){
+  const a=[wide?'make the panel wider (Arrange › Panel width, or Col span in its ⚙)':'make the panel taller (Arrange › Panel height)', 'shorten the names'];
+  if(!wide&&g.colDir!=='across') a.push('write the column names across');
+  return a.length>2?`${a.slice(0,-1).join(', ')} or ${a[a.length-1]}`:a.join(' or ');
+}
+function _glIssues(im, ff){
+  const g=_glOf(im), out=[]; if(!g) return out;
+  const c=_cropGeom(im), nm=_rtText(formatLabel(im.label||''))||_sourceName(im)||'the picture';
+  if(g.dims[0]>0&&c.iw>0&&(g.dims[0]!==c.iw||g.dims[1]!==c.ih))
+    out.push({kind:'size', warn:true, text:`its picture is now ${c.iw}×${c.ih} px and the grid was placed on one of ${g.dims[0]}×${g.dims[1]} px — the grid is kept as fractions of the picture and may no longer sit on the rows and columns: check it, then press “Grid checked”`});
+  if(Math.abs((+im.cropAngle||0)-(+g.ang||0))>0.01)
+    out.push({kind:'tilt', warn:true, text:`the crop’s tilt is ${+(+im.cropAngle||0).toFixed(1)}° now and was ${+(+g.ang||0).toFixed(1)}° when the grid was placed — the grid turned with the frame: check it, then press “Grid checked”`});
+  const D=ff?_glFf(im):(im.id!=null?_glDrawn.get(im.id):null), hid=D&&D.hidden;
+  if(hid&&(hid.row||hid.col)) out.push({kind:'hidden', warn:true,
+    text:`${[hid.row?`${hid.row} of ${g.rows} row name${hid.row>1?'s':''}`:'', hid.col?`${hid.col} of ${g.cols} column name${hid.col>1?'s':''}`:''].filter(Boolean).join(' and ')} not drawn: the crop does not show ${hid.row+hid.col>1?'those rows or columns':'that row or column'} (widen the crop, or set the grid’s edges to what is shown)`});
+  const L=!ff&&im.id!=null?_glLast.get(im.id):null;
+  if(L&&L.over){ const w=L.over.w, h=L.over.h;
+    out.push({kind:'over', warn:true, text:`the names need ${w?`${w.need} px across where the cell can give ${w.max}`:''}${w&&h?' and ':''}${h?`${h.need} px of height where the cell can give ${h.max}`:''} (the picture keeps ${Math.round(GL_MIN_PIC*100)} % of its cell), so they run past the cell — ${_glAdvice(!!w, g)}`}); }
+  if(L&&L.squeeze){ const w=L.squeeze.w>GL_SQUEEZE, pc=Math.round((w?L.squeeze.w:L.squeeze.h)*100);
+    out.push({kind:'squeeze', warn:true, text:`the names take ${pc} % of the panel’s ${w?'width':'height'} at this text size, so the picture is drawn small — ${_glAdvice(w, g)}`}); }
+  const extra=(a,n,what)=>{ const k=(a||[]).filter(Boolean).length?a.length:0; if(k>n) out.push({kind:what==='row'?'moreRows':'moreCols', warn:true, n:k,
+    text:`${k} ${what} names for ${n} ${what}${n>1?'s':''} — the last ${k-n} ${k-n>1?'are':'is'} not drawn (set ${what==='row'?'Rows':'Columns'} to ${k}, or delete ${k-n>1?'them':'it'})`}); };
+  extra(g.rowNames,g.rows,'row'); extra(g.colNames,g.cols,'column');
+  if(!ff&&_glOrient(im).free) out.push({kind:'free', warn:false, text:`the panel is turned ${_glOrient(im).deg}°, so the names sit at the turned grid’s row and column centres`});
+  out.forEach(i=>{ i.name=nm; });
+  return out;
+}
+function _glComplianceRow(){
+  const ff=layoutMode==='freeform';
+  const list=(ff?(freeformElements||[]).filter(e=>e&&e.type==='image'&&!e.hidden):_figurePanels()).filter(im=>im&&_glOf(im)&&_glHas(im.gridLabels));
+  if(!list.length) return null;
+  const nm=im=>_rtText(formatLabel(im.label||''))||_sourceName(im)||'a picture';
+  const bad=list.map(im=>{ const I=_glIssues(im,ff).filter(i=>i.warn); return I.length?`${nm(im)}: ${I.map(i=>i.text).join('; ')}`:''; }).filter(Boolean);
+  if(!bad.length) return {label:'Row and column labels', ok:true,
+    note:esc(`${list.map(im=>`${nm(im)} (${im.gridLabels.rows} × ${im.gridLabels.cols})`).join(', ')}: every name is drawn beside its own row or column, outside the picture ✓`)};
+  return {label:'Row and column labels', ok:false, warn:true,
+    note:esc(bad.join(' · '))+` — open ▦ Label rows &amp; columns… on the ${ff?'picture':'panel'} (right-click it)`};
+}
+
+// ── Mutations: each one is exactly one undo step, made on a copy ──
+let _glUI=null;   // {t:{ff,id}, drag, pv, co}
+function _glObj(t){ return !t?null:t.ff?(freeformElements||[]).find(e=>e&&e.id===t.id)||null:images.find(p=>p&&p.id===t.id)||null; }
+function _glTargetOf(ref){
+  if(ref&&typeof ref==='object') return ref;
+  if(layoutMode==='freeform'){ const el=typeof ref==='string'?freeformElements.find(e=>e&&e.id===ref):freeformElements[ref]; return el?{ff:true,id:el.id}:null; }
+  const im=images[ref]; return im?{ff:false,id:im.id}:null;
+}
+function _glNameOf(t){ const im=_glObj(t); return im?(_rtText(formatLabel(im.label||''))||_sourceName(im)||(t.ff?'the picture':'?')):''; }
+function _glEdit(ref, fn, opts){
+  const t=_glTargetOf(ref), im=_glObj(t);
+  if(!im){ toast('That picture is no longer in the figure','warn'); return false; }
+  const before=im.gridLabels?JSON.stringify(im.gridLabels):null;
+  const g=_glClean(JSON.parse(JSON.stringify(_glOf(im)||_glDefault(im))));
+  if(fn(g,im)===false) return false;
+  const next=g._remove?null:_glClean(g);
+  if((next?JSON.stringify(next):null)===before) return false;
+  // Nothing typed yet and nothing changed from a new grid: no object, no undo step.
+  if(before===null&&(!next||JSON.stringify(next)===JSON.stringify(_glClean(_glDefault(im))))) return false;
+  // One undo step per action; a run of typing in one box is one step, not one per pause.
+  const co=opts&&opts.coalesce, top=undoStack[undoStack.length-1];
+  if(!(co&&_glUI&&_glUI.co&&_glUI.co.key===co&&_glUI.co.top===top)) pushUndo();
+  if(_glUI) _glUI.co=co?{key:co, top:undoStack[undoStack.length-1]}:null;
+  if(next) im.gridLabels=next; else delete im.gridLabels;
+  if(typeof logAction==='function') logAction('gridLabels', next?{label:im.label||'', rows:next.rows, cols:next.cols}:{label:im.label||'', removed:true});
+  if(t.ff&&typeof updateFreeformElemList==='function') updateFreeformElemList();
+  scheduleRender(0); _glRefresh();
+  return true;
+}
+function gridLabelsSet(ref, o){ return _glEdit(ref, g=>{ o=o||{};
+  if(o.rows!=null){ const n=Math.round(+o.rows); if(!(n>=1&&n<=GL_MAX)){ toast(`Rows: a whole number from 1 to ${GL_MAX}`,'warn'); return false; } g.rows=n; g.rowsAuto=false; }
+  if(o.cols!=null){ const n=Math.round(+o.cols); if(!(n>=1&&n<=GL_MAX)){ toast(`Columns: a whole number from 1 to ${GL_MAX}`,'warn'); return false; } g.cols=n; g.colsAuto=false; }
+  if(o.rowSide) g.rowSide=o.rowSide; if(o.colSide) g.colSide=o.colSide; if(o.colDir) g.colDir=o.colDir;
+  if(o.rowTitle!=null) g.rowTitle=o.rowTitle; if(o.colTitle!=null) g.colTitle=o.colTitle; }, o&&o._co?{coalesce:o._co}:null); }
+// Names for the rows or the columns, as typed or pasted. Until a count has been typed, the
+// count follows the list (paste seven strains, get seven rows), and says so.
+function gridLabelsSetNames(ref, axis, text, opts){
+  const names=Array.isArray(text)?text.map(v=>String(v==null?'':v)):_glParseNames(text), row=axis==='row';
+  let grew=0;
+  const ok=_glEdit(ref, g=>{
+    if(row) g.rowNames=names; else g.colNames=names;
+    const n=names.length;
+    if(n>0&&(row?g.rowsAuto:g.colsAuto)&&n<=GL_MAX&&n!==(row?g.rows:g.cols)){ if(row) g.rows=n; else g.cols=n; grew=n; } }, opts);
+  if(ok&&grew&&!(opts&&opts.quiet)) toast(`${row?'Rows':'Columns'} set to ${grew} to match the ${grew} name${grew>1?'s':''} — type another number in ${row?'Rows':'Columns'} if the picture has more`,'ok');
+  return ok;
+}
+function gridLabelsFill(ref, axis, kind, o){
+  const t=_glTargetOf(ref), im=_glObj(t); if(!im) return false;
+  const g=im.gridLabels||_glDefault(im), n=axis==='row'?g.rows:g.cols;
+  const names=_glSeries(kind, n, o);
+  const ok=_glEdit(ref, q=>{ if(axis==='row'){ q.rowNames=names; q.rowsAuto=false; } else { q.colNames=names; q.colsAuto=false; } });
+  if(ok) toast(`${n} ${axis==='row'?'row':'column'} name${n>1?'s':''} filled: ${_rtText(names[0])}${n>1?` … ${_rtText(names[n-1])}`:''}`,'ok');
+  return ok;
+}
+// The grid's edges, as the box it takes on the page (page px) — the editor's drag — or as
+// insets in % of the picture as it is shown. Either way the grid is stored on the picture.
+function _glRectFromScreen(geo, sx0, sy0, sx1, sy1){
+  const P=[[sx0,sy0],[sx1,sy0],[sx1,sy1],[sx0,sy1]].map(p=>geo.toFrame(p[0],p[1])), us=P.map(p=>p[0]), vs=P.map(p=>p[1]);
+  return {x0:Math.min(...us), y0:Math.min(...vs), x1:Math.max(...us), y1:Math.max(...vs)};
+}
+function _glPlaced(g, im){ const c=_cropGeom(im); g.ang=+im.cropAngle||0; g.dims=[c.iw||0, c.ih||0]; }
+function gridLabelsSetScreenRect(ref, r){
+  const t=_glTargetOf(ref), geo=_glGeoOf(t);
+  if(!geo){ toast('Draw the figure first (the picture is not on the page yet)','warn'); return false; }
+  if(_glOrient(_glObj(t),t.ff).free){ toast('This panel is turned by an angle that is not a quarter turn — set its Rotation back to 0°, place the grid, then turn it again','warn'); return false; }
+  return _glEdit(t, (g,im)=>{ g.rect=_glRectFromScreen(geo, r.x0, r.y0, r.x1, r.y1); _glPlaced(g,im); });
+}
+function _glInsets(g, geo){ const s=_glScreenRect(g,geo), f=v=>Math.round(v*100)/100;
+  return {l:f((s.x0-geo.ox)/geo.ow*100), t:f((s.y0-geo.oy)/geo.oh*100), r:f((geo.ox+geo.ow-s.x1)/geo.ow*100), b:f((geo.oy+geo.oh-s.y1)/geo.oh*100)}; }
+function gridLabelsSetInsets(ref, ins){
+  const t=_glTargetOf(ref), im=_glObj(t), geo=_glGeoOf(t);
+  if(!im||!geo){ toast('Draw the figure first (the picture is not on the page yet)','warn'); return false; }
+  const cur=_glInsets(_glClean(JSON.parse(JSON.stringify(im.gridLabels||_glDefault(im)))), geo);
+  const v=k=>{ const x=ins[k]==null||ins[k]===''?cur[k]:+ins[k]; return isFinite(x)?x:cur[k]; };
+  const l=v('l'), tp=v('t'), r=v('r'), b=v('b');
+  if(l+r>=99.5||tp+b>=99.5){ toast('Those insets leave no grid: left + right and top + bottom must stay under 100 %','warn'); _glRefresh(); return false; }
+  return gridLabelsSetScreenRect(t, {x0:geo.ox+l/100*geo.ow, y0:geo.oy+tp/100*geo.oh, x1:geo.ox+geo.ow-r/100*geo.ow, y1:geo.oy+geo.oh-b/100*geo.oh});
+}
+function gridLabelsWholePicture(ref){
+  const t=_glTargetOf(ref);
+  const ok=_glEdit(t, (g,im)=>{ g.rect=_glDefault(im).rect; _glPlaced(g,im); });
+  if(ok) toast('The grid covers the whole picture as it is cropped now, divided evenly','ok');
+  return ok;
+}
+// "I have looked: the grid sits on the new picture / the new tilt as it is."
+function gridLabelsConfirm(ref){ const ok=_glEdit(ref, (g,im)=>{ _glPlaced(g,im); }); if(ok) toast('Grid marked as checked on this picture','ok'); return ok; }
+function gridLabelsRemove(ref){
+  const t=_glTargetOf(ref), im=_glObj(t);
+  if(!im||!im.gridLabels){ toast('This picture has no row or column labels','info'); return false; }
+  const ok=_glEdit(t, g=>{ g._remove=true; });
+  if(ok) toast(`Row and column labels taken off ${t.ff?'the picture':'panel '+_glNameOf(t)} — the picture has its whole cell again (Ctrl+Z brings them back)`,'ok');
+  return ok;
+}
+// The picture's geometry on the page as last drawn.
+function _glGeoOf(t){
+  const im=_glObj(t); if(!im) return null;
+  if(t.ff) return (im.w>0&&im.h>0)?_glGeo(im,{ox:im.x,oy:im.y,ow:im.w,oh:im.h,dx:im.x,dy:im.y,dw:im.w,dh:im.h},true):null;
+  if(layoutMode==='freeform') return null;
+  const idx=images.indexOf(im), pb=(panelBounds||[]).find(b=>b.idx===idx);
+  if(!pb||!(pb.dw>0&&pb.dh>0)) return null;
+  return _glGeo(im,{ox:pb.ix,oy:pb.iy,ow:pb.iw,oh:pb.ih,dx:pb.dx,dy:pb.dy,dw:pb.dw,dh:pb.dh},false);
+}
+
+// ── The dialog ─────────────────────────────────────────────────
+// Which panel "Label rows & columns…" means: the one picked when it is a picture; else the
+// figure's only picture; else ask. Never a chart or a gene map.
+function _glWithPanel(fn){
+  const cand=images.map((im,i)=>_blotLike(im)&&!im.excluded?i:-1).filter(i=>i>=0), p=_pickedPanelIdx();
+  if(p>=0&&_blotLike(images[p])) return fn(p);
+  const why=p>=0&&_isDataPanel(images[p])?`Panel ${_panelName(p)} is a ${images[p].type==='chart'?'chart':'gene map'} — row and column labels go beside a picture`:'';
+  if(!cand.length){ toast(why?`${why}, and the figure has none`:'Add a picture first — row and column labels name the grid inside a photo (a spot assay, a host-range matrix, a plate)','warn'); return false; }
+  if(cand.length===1){ if(why) toast(`${why} — opened on panel ${_panelName(cand[0])}, the figure's only picture`,'info'); return fn(cand[0]); }
+  _askPanel('row and column labels', cand, why||'No panel is selected', fn);
+  return false;
+}
+function closeGridLabels(){
+  // typing not yet committed (the pause had not run out) is committed before the editor goes
+  if(_glUI&&_glUI.flush){ const f=_glUI.flush; _glUI.flush=null; try{ f(); }catch(e){} }
+  const m=document.getElementById('gl-modal-bg'); if(m) m.remove(); _glUI=null; }
+function openGridLabels(idx){
+  if(layoutMode==='freeform') return openGridLabelsFf(typeof idx==='string'?idx:null);
+  if(idx==null) return _glWithPanel(i=>openGridLabels(i));
+  const im=images[idx];
+  if(!im){ toast('Add a picture first','warn'); return false; }
+  if(_isDataPanel(im)){ toast(`Panel ${_panelName(idx)} is a ${im.type==='chart'?'chart':'gene map'} — row and column labels go beside a picture`,'warn'); return false; }
+  return _glOpen({ff:false, id:im.id});
+}
+// A freeform picture: the one named, the one selected, or the canvas's only picture.
+function openGridLabelsFf(id){
+  const pics=freeformElements.filter(e=>e&&e.type==='image'&&!e.isIcon);
+  let el=id!=null?freeformElements.find(e=>e&&e.id===id):null;
+  if(!el&&selectedElems.size===1){ const s=freeformElements[[...selectedElems][0]]; if(s&&s.type==='image') el=s; }
+  if(!el&&pics.length===1) el=pics[0];
+  if(!el||el.type!=='image'){ toast(pics.length?'Click the picture on the canvas first, then run Label rows & columns… (it names the grid inside one picture)':'Add a picture first — row and column labels name the grid inside a photo','warn'); return false; }
+  return _glOpen({ff:true, id:el.id});
+}
+function _glOpen(t){
+  closeGridLabels();
+  const im=_glObj(t); if(!im) return false;
+  _glUI={t, drag:null, pv:null, co:null};
+  const m=document.createElement('div'); m.id='gl-modal-bg'; m.className='modal-bg open';
+  const inp='width:54px', ta='width:100%;min-height:118px;font-family:inherit;font-size:12px;resize:vertical;white-space:pre';
+  m.innerHTML=`<div class="modal" style="max-width:920px;width:95vw">
+    <button class="modal-close" onclick="closeGridLabels()" aria-label="Close" title="Close (Esc)">×</button>
+    <h3>▦ Label rows &amp; columns — ${t.ff?'picture':'panel'} ${esc(_glNameOf(t))}</h3>
+    <p style="font-size:11px;color:var(--muted);margin-bottom:6px">Names for the grid inside this picture — a spot assay’s strains and dilutions, a host-range matrix, a plate’s wells. They are drawn outside the picture, each centred on its own row or column, in the figure’s font at its text size (Look › Typography), and they follow the picture when it is cropped, replaced or moved. <code>*E. coli*</code> is set in italics, <code>10^{-3}</code> with a real superscript. Each change is one undo step.</p>
+    <div id="gl-status" style="font-size:11px;margin-bottom:6px"></div>
+    <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:flex-start">
+      <div style="flex:1 1 380px;min-width:280px">
+        <div style="font-size:10px;color:var(--muted);margin-bottom:2px">The picture as the figure draws it, with the grid’s cells outlined (the outlines are never exported). Drag any of the grid’s four sides onto the outer rows and columns.</div>
+        <canvas id="gl-preview" style="display:block;max-width:100%;border:1px solid var(--border);border-radius:4px;background:#fff;touch-action:none"></canvas>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;font-size:11px;margin-top:5px" title="How far the grid’s edges are in from the edges of the picture as it is shown, in % of its width and height">
+          <span>Grid edges, % in from the picture’s</span>
+          <label for="gl-in-l">left</label><input id="gl-in-l" type="number" step="0.1" style="${inp}">
+          <label for="gl-in-t">top</label><input id="gl-in-t" type="number" step="0.1" style="${inp}">
+          <label for="gl-in-r">right</label><input id="gl-in-r" type="number" step="0.1" style="${inp}">
+          <label for="gl-in-b">bottom</label><input id="gl-in-b" type="number" step="0.1" style="${inp}">
+          <button class="btn" id="gl-whole" style="font-size:10px" title="Put the grid back over the whole picture as it is cropped now (one undo step)">Whole picture</button>
+        </div>
+      </div>
+      <div style="flex:1 1 340px;min-width:280px;font-size:11px">
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:6px">
+          <label for="gl-rows">Rows</label><input id="gl-rows" type="number" min="1" max="${GL_MAX}" style="width:50px" title="How many rows the picture’s grid has">
+          <label for="gl-cols">Columns</label><input id="gl-cols" type="number" min="1" max="${GL_MAX}" style="width:50px" title="How many columns the picture’s grid has">
+        </div>
+        <div style="display:flex;gap:10px;flex-wrap:wrap">
+          <div style="flex:1 1 150px">
+            <label for="gl-rownames" style="display:block;margin-bottom:2px">Row names — one per line, top to bottom</label>
+            <textarea id="gl-rownames" spellcheck="false" style="${ta}" placeholder="MG1655&#10;*ΔfhuA*&#10;…" title="One name per line, or a row of cells pasted from a spreadsheet. A blank line leaves that row unnamed."></textarea>
+            <input id="gl-rowtitle" type="text" style="width:100%;margin-top:3px" placeholder="Title beside the rows, e.g. Strain" title="An optional title for the rows, drawn beside them in the heading size">
+            <select id="gl-rowside" style="width:100%;margin-top:3px" title="Which side of the picture the row names go"><option value="left">names left of the picture</option><option value="right">names right of the picture</option></select>
+          </div>
+          <div style="flex:1 1 150px">
+            <label for="gl-colnames" style="display:block;margin-bottom:2px">Column names — one per line, left to right</label>
+            <textarea id="gl-colnames" spellcheck="false" style="${ta}" placeholder="10^{0}&#10;10^{-1}&#10;…" title="One name per line, or a row of cells pasted from a spreadsheet. A blank line leaves that column unnamed."></textarea>
+            <input id="gl-coltitle" type="text" style="width:100%;margin-top:3px" placeholder="Title over the columns, e.g. Phage dilution" title="An optional title for the columns, drawn over them in the heading size">
+            <div style="display:flex;gap:4px;margin-top:3px">
+              <select id="gl-colside" style="flex:1" title="Above or below the picture"><option value="top">names above</option><option value="bottom">names below</option></select>
+              <select id="gl-coldir" style="flex:1" title="Across: each name on one line over its column. Upright: turned to read upwards, for names wider than their columns. Auto writes them across when every name fits its column."><option value="auto">auto</option><option value="across">across</option><option value="upright">upright</option></select>
+            </div>
+          </div>
+        </div>
+        <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;margin-top:8px;padding-top:6px;border-top:1px solid var(--border)">
+          <span>Quick fill</span>
+          <select id="gl-fill-axis" title="Which names to fill"><option value="col">columns</option><option value="row">rows</option></select>
+          <span>with</span>
+          <select id="gl-fill-kind" title="A dilution series, numbers or letters, one per column (or row)">
+            <option value="dilution">a dilution series 10⁰, 10⁻¹, …</option>
+            <option value="neat">a dilution series, first “neat”</option>
+            <option value="undiluted">a dilution series, first “undiluted”</option>
+            <option value="numbers">1, 2, 3, …</option>
+            <option value="letters">A, B, C, …</option>
+          </select>
+          <span id="gl-fill-dil" style="display:inline-flex;gap:4px;align-items:center">
+            <label for="gl-fill-start">from 10^</label><input id="gl-fill-start" type="number" step="1" value="0" style="width:44px" title="The exponent of the first dilution: 0 for 10⁰ (undiluted), -1 for 10⁻¹">
+            <label for="gl-fill-step">each</label><input id="gl-fill-step" type="number" min="2" step="1" value="10" style="width:48px" title="10 for tenfold steps (10⁰, 10⁻¹, 10⁻², …), 100 for hundredfold; any other number writes ratios (1, 1:2, 1:4, …)"><span>-fold</span>
+          </span>
+          <button class="btn" id="gl-fill-go" style="font-size:10px" title="Write the series into the names (one undo step)">Fill</button>
+        </div>
+      </div>
+    </div>
+    <div style="display:flex;gap:6px;justify-content:flex-end;margin-top:10px">
+      <button class="btn" id="gl-remove" style="font-size:11px" title="Take the row and column labels off this picture (one undo step)">✕ Remove labels</button>
+      <button class="btn btn-primary" id="gl-done" style="font-size:11px">Done</button>
+    </div>
+  </div>`;
+  document.body.appendChild(m);
+  const $=id=>m.querySelector('#'+id), T=()=>_glUI&&_glUI.t, flushers=[];
+  _glUI.flush=()=>flushers.forEach(f=>f());
+  $('gl-rows').addEventListener('change',e=>gridLabelsSet(T(),{rows:e.target.value})||_glRefresh());
+  $('gl-cols').addEventListener('change',e=>gridLabelsSet(T(),{cols:e.target.value})||_glRefresh());
+  $('gl-rowside').addEventListener('change',e=>gridLabelsSet(T(),{rowSide:e.target.value}));
+  $('gl-colside').addEventListener('change',e=>gridLabelsSet(T(),{colSide:e.target.value}));
+  $('gl-coldir').addEventListener('change',e=>gridLabelsSet(T(),{colDir:e.target.value}));
+  // Names: committed as they are typed (after a pause), pasted, or left — one undo step a box.
+  [['gl-rownames','row'],['gl-colnames','col']].forEach(([id,axis])=>{ const el=$(id); let tm=null;
+    const commit=quiet=>{ clearTimeout(tm); if(_glUI) gridLabelsSetNames(T(), axis, el.value, {coalesce:id, quiet}); };
+    el.addEventListener('input',()=>{ clearTimeout(tm); tm=setTimeout(()=>commit(true),450); });
+    el.addEventListener('paste',()=>setTimeout(()=>commit(false),0));
+    el.addEventListener('change',()=>commit(false));
+    el.addEventListener('blur',()=>{ commit(false); if(_glUI){ _glUI.co=null; _glRefresh(); } });
+    flushers.push(()=>commit(true)); });
+  [['gl-rowtitle','rowTitle'],['gl-coltitle','colTitle']].forEach(([id,k])=>{ const el=$(id); let tm=null;
+    const commit=()=>{ clearTimeout(tm); if(_glUI) gridLabelsSet(T(),{[k]:el.value, _co:id}); };
+    el.addEventListener('input',()=>{ clearTimeout(tm); tm=setTimeout(commit,450); });
+    el.addEventListener('change',commit);
+    el.addEventListener('blur',()=>{ commit(); if(_glUI) _glUI.co=null; });
+    flushers.push(commit); });
+  ['l','t','r','b'].forEach(k=>$('gl-in-'+k).addEventListener('change',e=>{ if(!gridLabelsSetInsets(T(),{[k]:e.target.value})) _glRefresh(); }));
+  $('gl-whole').addEventListener('click',()=>gridLabelsWholePicture(T()));
+  const fk=$('gl-fill-kind'), dil=()=>{ $('gl-fill-dil').style.display=['dilution','neat','undiluted'].includes(fk.value)?'inline-flex':'none'; };
+  fk.addEventListener('change',dil); dil();
+  $('gl-fill-go').addEventListener('click',()=>{ const k=fk.value, d=['dilution','neat','undiluted'].includes(k);
+    const step=+$('gl-fill-step').value;
+    if(d&&!(step>1)){ toast('A dilution step is a number above 1: 10 for tenfold, 2 for twofold','warn'); return; }
+    gridLabelsFill(T(), $('gl-fill-axis').value, d?'dilution':k, d?{start:$('gl-fill-start').value, step, first:k==='dilution'?'':k}:null); });
+  $('gl-remove').addEventListener('click',()=>{ gridLabelsRemove(T()); });
+  $('gl-done').addEventListener('click',()=>{ const a=document.activeElement; if(a&&m.contains(a)&&a.blur) a.blur(); closeGridLabels(); });
+  // Dragging a side of the grid on the preview.
+  const cv=$('gl-preview');
+  const at=e=>{ const r=cv.getBoundingClientRect(), pv=_glUI&&_glUI.pv; if(!pv||!r.width) return null;
+    const px=(e.clientX-r.left)*cv.width/r.width, py=(e.clientY-r.top)*cv.height/r.height; return {px, py, x:pv.x0+px/pv.sc, y:pv.y0+py/pv.sc}; };
+  const sideAt=p=>{ const pv=_glUI.pv, s=pv.rect, tol=8/pv.sc; if(!s||pv.locked) return null;
+    const inX=p.x>=s.x0-tol&&p.x<=s.x1+tol, inY=p.y>=s.y0-tol&&p.y<=s.y1+tol;
+    const d=[['l',Math.abs(p.x-s.x0),inY],['r',Math.abs(p.x-s.x1),inY],['t',Math.abs(p.y-s.y0),inX],['b',Math.abs(p.y-s.y1),inX]].filter(q=>q[2]&&q[1]<=tol).sort((a,b)=>a[1]-b[1]);
+    return d.length?d[0][0]:null; };
+  cv.addEventListener('pointerdown',e=>{ if(!_glUI) return; const p=at(e); if(!p) return; const side=sideAt(p); if(!side) return;
+    e.preventDefault(); try{ cv.setPointerCapture(e.pointerId); }catch(_){}
+    _glUI.drag={side, rect:{..._glUI.pv.rect}, moved:false}; });
+  cv.addEventListener('pointermove',e=>{ if(!_glUI) return; const p=at(e); if(!p) return;
+    const d=_glUI.drag;
+    if(!d){ const s=sideAt(p); cv.style.cursor=s==='l'||s==='r'?'ew-resize':s?'ns-resize':'default'; return; }
+    const r=d.rect, min=6/_glUI.pv.sc; d.moved=true;
+    if(d.side==='l') r.x0=Math.min(p.x, r.x1-min); else if(d.side==='r') r.x1=Math.max(p.x, r.x0+min);
+    else if(d.side==='t') r.y0=Math.min(p.y, r.y1-min); else r.y1=Math.max(p.y, r.y0+min);
+    _glPreview(false); });
+  const drop=e=>{ if(!_glUI||!_glUI.drag) return; const d=_glUI.drag; _glUI.drag=null;
+    try{ cv.releasePointerCapture(e.pointerId); }catch(_){}
+    if(!d.moved||!gridLabelsSetScreenRect(T(), d.rect)) _glPreview(false); };
+  cv.addEventListener('pointerup',drop); cv.addEventListener('pointercancel',drop);
+  _glRender();
+  return true;
+}
+function _glRefresh(){ if(_glUI&&document.getElementById('gl-modal-bg')) _glRender(); }
+function _glRender(){
+  if(!_glUI) return;
+  const t=_glUI.t, im=_glObj(t);
+  if(!im){ closeGridLabels(); toast('The picture is no longer in the figure — the row and column label editor was closed','warn'); return; }
+  const g=_glClean(JSON.parse(JSON.stringify(im.gridLabels||_glDefault(im))));
+  const set=(id,v)=>{ const el=document.getElementById(id); if(el&&document.activeElement!==el&&el.value!==String(v)) el.value=v; };
+  set('gl-rows',g.rows); set('gl-cols',g.cols); set('gl-rowside',g.rowSide); set('gl-colside',g.colSide); set('gl-coldir',g.colDir);
+  set('gl-rownames',g.rowNames.join('\n')); set('gl-colnames',g.colNames.join('\n')); set('gl-rowtitle',g.rowTitle); set('gl-coltitle',g.colTitle);
+  _glPreview();
+  const geo=_glGeoOf(t), free=_glOrient(im,t.ff).free;
+  if(geo){ const I=_glInsets(g,geo); set('gl-in-l',I.l); set('gl-in-t',I.t); set('gl-in-r',I.r); set('gl-in-b',I.b); }
+  ['gl-in-l','gl-in-t','gl-in-r','gl-in-b','gl-whole'].forEach(id=>{ const el=document.getElementById(id); if(el) el.disabled=!geo||free; });
+  const st=document.getElementById('gl-status'); if(!st) return;
+  const issues=_glIssues(im,t.ff), L=!t.ff&&im.id!=null?_glLast.get(im.id):null, D=t.ff?_glFf(im):null;
+  const upright=_glHas(g)&&g.colDir==='auto'&&((L&&L.upright)||(D&&D.S.upright));
+  let h=!im.gridLabels?`<span style="color:var(--muted)">Not on the figure yet — type or paste the names; nothing is drawn until there is one.</span> `
+    :!_glHas(g)?`<span style="color:var(--muted)">No names yet, so nothing is drawn.</span> `:'';
+  h+=`A grid of <b>${g.rows} row${g.rows>1?'s':''} × ${g.cols} column${g.cols>1?'s':''}</b>.`;
+  if(upright) h+=` <span style="color:var(--muted)">The column names are written upright: at the figure’s text size one is wider than its column (choose “across” to force one line).</span>`;
+  if(!t.ff&&gc('show-labels')&&_glHas(g)&&_glLetterStr(im,false)) h+=` <span style="color:var(--muted)">The panel letter sits outside the picture, at the top left of the labels.</span>`;
+  if(!geo) h+=`<div style="color:var(--warn)">⚠ ${t.ff?'The picture has no size on the canvas yet':'This panel is not drawn in the grid right now (hidden, or without a cell), so its grid cannot be placed'} — the names are kept.</div>`;
+  issues.forEach(i=>{ h+=`<div style="color:${i.warn?'var(--warn)':'var(--muted)'}">${i.warn?'⚠ ':''}${esc(i.text[0].toUpperCase()+i.text.slice(1))}.`
+    +(i.kind==='size'||i.kind==='tilt'?` <button class="btn" style="font-size:10px;padding:0 6px" onclick="gridLabelsConfirm(_glUI.t)" title="The grid sits on the rows and columns as drawn now (one undo step)">Grid checked</button>`:'')
+    +(i.kind==='moreRows'?` <button class="btn" style="font-size:10px;padding:0 6px" onclick="gridLabelsSet(_glUI.t,{rows:${i.n}})">Set Rows to ${i.n}</button>`:'')
+    +(i.kind==='moreCols'?` <button class="btn" style="font-size:10px;padding:0 6px" onclick="gridLabelsSet(_glUI.t,{cols:${i.n}})">Set Columns to ${i.n}</button>`:'')
+    +`</div>`; });
+  st.innerHTML=h;
+}
+// The picture as the figure draws it, with its names, and over it the grid's cells — the
+// guides live on this canvas only, so no export can ever carry them.
+function _glPreview(doRender){
+  const cv=document.getElementById('gl-preview'); if(!cv||!_glUI) return;
+  const t=_glUI.t, im=_glObj(t); if(!im) return;
+  if(doRender!==false) render();
+  const fc=document.getElementById('fig-canvas'), geo=_glGeoOf(t);
+  if(!geo||!fc.width){ cv.style.display='none'; _glUI.pv=null; return; }
+  const g=_glClean(JSON.parse(JSON.stringify(im.gridLabels||_glDefault(im)))), k=fc.width/(canvasLogicalW||fc.width);
+  const D=t.ff?_glFf(im):(im.id!=null?_glDrawn.get(im.id):null), S=D&&_glHas(g)?D.S:{left:0,right:0,top:0,bot:0};
+  const W0=canvasLogicalW||fc.width, H0=canvasLogicalH||fc.height, pad=8;
+  const x0=Math.max(0,geo.ox-S.left-pad), y0=Math.max(0,geo.oy-S.top-pad), x1=Math.min(W0,geo.ox+geo.ow+S.right+pad), y1=Math.min(H0,geo.oy+geo.oh+S.bot+pad);
+  const W=Math.min(560,Math.max(300,(x1-x0)*1.5)), sc=W/(x1-x0), H=Math.round((y1-y0)*sc);
+  cv.width=Math.round(W); cv.height=H; cv.style.display='block';
+  const x=cv.getContext('2d'); x.fillStyle=gv('bg-color')||'#fff'; x.fillRect(0,0,cv.width,cv.height); x.imageSmoothingQuality='high';
+  x.drawImage(fc, x0*k, y0*k, (x1-x0)*k, (y1-y0)*k, 0, 0, cv.width, cv.height);
+  const free=_glOrient(im,t.ff).free;
+  // While a side is dragged the grid shown is the one being dragged to.
+  const gg=_glUI.drag?{...g, rect:_glRectFromScreen(geo,_glUI.drag.rect.x0,_glUI.drag.rect.y0,_glUI.drag.rect.x1,_glUI.drag.rect.y1)}:g;
+  const P=p=>[(p[0]-x0)*sc, (p[1]-y0)*sc];
+  x.save(); x.beginPath(); x.rect((geo.ox-x0)*sc,(geo.oy-y0)*sc,geo.ow*sc,geo.oh*sc); x.clip();
+  _glGuides(gg,geo).forEach(l=>{ const a=P(l.a), b=P(l.b);
+    x.strokeStyle='rgba(255,255,255,.75)'; x.lineWidth=l.edge?3:2; x.setLineDash([]); x.beginPath(); x.moveTo(a[0],a[1]); x.lineTo(b[0],b[1]); x.stroke();
+    x.strokeStyle=l.edge?'rgba(29,78,216,.95)':'rgba(29,78,216,.6)'; x.lineWidth=l.edge?1.5:1; x.setLineDash(l.edge?[]:[4,3]); x.beginPath(); x.moveTo(a[0],a[1]); x.lineTo(b[0],b[1]); x.stroke(); });
+  x.restore(); x.setLineDash([]);
+  const sr=_glScreenRect(gg,geo);
+  if(!free){ x.fillStyle='#1d4ed8'; x.strokeStyle='#fff'; x.lineWidth=1;
+    [[sr.x0,(sr.y0+sr.y1)/2],[sr.x1,(sr.y0+sr.y1)/2],[(sr.x0+sr.x1)/2,sr.y0],[(sr.x0+sr.x1)/2,sr.y1]].forEach(p=>{ const q=P(p); x.fillRect(q[0]-4,q[1]-4,8,8); x.strokeRect(q[0]-4,q[1]-4,8,8); }); }
+  _glUI.pv={x0, y0, sc, rect:{x0:sr.x0,y0:sr.y0,x1:sr.x1,y1:sr.y1}, locked:free};
+}
+// While the editor is on top, Ctrl/⌘+Z outside a text box undoes and the editor shows it.
+document.addEventListener('keydown',e=>{
+  const m=document.getElementById('gl-modal-bg');
+  if(!_glUI||!m||_topDialog()!==m) return;
+  const t=e.target;
+  if(t&&(t.tagName==='INPUT'||t.tagName==='TEXTAREA'||t.tagName==='SELECT')) return;
+  if((e.ctrlKey||e.metaKey)&&(e.key==='z'||e.key==='Z'||e.key==='y'||e.key==='Y')){ e.preventDefault(); e.stopPropagation();
+    if(e.key==='y'||e.key==='Y'||e.shiftKey) redo(); else undo(); _glUI.co=null; _glRefresh(); }
+},true);
+
 // Before/after: a wipe slider comparing a panel's original vs adjusted pixels.
 function openBeforeAfter(idx){
   const im=images[idx]; if(!im||!im.img){ toast('No image on this panel','warn'); return; }
@@ -12854,7 +13572,7 @@ function exportCSV(){
   // CropAngle + Resampling are stated as their own columns rather than folded into a
   // note: a tilted crop is the one crop that changes pixel values, so a reader
   // checking the table should not have to infer it.
-  const header='Panel,Name,Label,umPerPx,sbUm,Brightness,Contrast,Gamma,Grayscale,Invert,LUT,BlackPt,WhitePt,CropT,CropL,CropB,CropR,CropAngle,Resampling,InsetOf,Magnification,FieldOfView,AcquisitionTime,Caption,Meta,DisplayRange';
+  const header='Panel,Name,Label,umPerPx,sbUm,Brightness,Contrast,Gamma,Grayscale,Invert,LUT,BlackPt,WhitePt,CropT,CropL,CropB,CropR,CropAngle,Resampling,InsetOf,Magnification,FieldOfView,AcquisitionTime,Caption,Meta,DisplayRange,RowColLabels';
   const lines=[header];
   // The panels the figure draws now: the grid's, or the freeform canvas's pictures, charts
   // and gene maps (a freeform figure used to get a header and no rows).
@@ -12881,7 +13599,9 @@ function exportCSV(){
       // BlackPt/WhitePt are 8-bit display values; this says what they mean for the file
       // (a 16-bit panel's window in its own values, linear). A chart or gene map has no pixels
       // to window: its cell is empty (it read "0–255").
-      _csvCell(_isDataPanel(im)?'':_levelsDisclosure(im),true)].join(','));
+      _csvCell(_isDataPanel(im)?'':_levelsDisclosure(im),true),
+      // The names beside a picture's rows and columns, as the caption words them.
+      _csvCell(_isDataPanel(im)?'':_glWords(im),true)].join(','));
   });
   dl(blobUrl(lines.join('\n')), (gv('export-name')||'figurelab')+'-metadata.csv');
   toast('CSV exported','ok');
@@ -13003,7 +13723,10 @@ function autoRowHeights(rows, cols, pw, ph, gH, gV){
     const aph=rs*ph+spanGapsH(r,rs,gV);
     // A lane table's strip is part of what the row has to hold.
     const _lt=_ltCellReserve(p, _ltLefts[c]||0, apw, aph);
-    const need=_lt?_panelOuterH(p, apw-_lt.left, aph-_lt.top-_lt.bot)+_lt.top+_lt.bot:_panelOuterH(p, apw, aph);
+    // …and so are the strips a picture's own row and column names take around it.
+    const _gl=_glCellReserve(p, apw-(_lt?_lt.left:0), aph-(_lt?_lt.top+_lt.bot:0));
+    const _rvW=(_lt?_lt.left:0)+(_gl?_gl.left+_gl.right:0), _rvH=(_lt?_lt.top+_lt.bot:0)+(_gl?_gl.top+_gl.bot:0);
+    const need=(_lt||_gl)?_panelOuterH(p, apw-_rvW, aph-_rvH)+_rvH:_panelOuterH(p, apw, aph);
     if(rs>1){ spans.push({r,rs,need}); continue; }  // measured after the single rows settle
     H[r]=Math.max(H[r], need);
   }
@@ -13359,6 +14082,11 @@ function render(targetCanvas, exportScale, opts){
         // row heights were (so both see the same strip); the picture keeps ≥ 20 px.
         const _lt=im?_ltCellReserve(im,_ltLefts[c]||0,apw,rs*Math.max(20,gi('panel-h'))+spanGapsH(r,rs,gV)):null;
         if(_lt){ px+=_lt.left; apw-=_lt.left; py+=_lt.top; aph-=_lt.top+_lt.bot; }
+        // A picture's own row and column names (a spot assay's strains and dilutions) take
+        // strips of the cell too, on whichever sides they are written; fitted to the cell at
+        // the panel height the user set, as the row heights were.
+        const _gl=im?_glCellReserve(im, apw, rs*Math.max(20,gi('panel-h'))+spanGapsH(r,rs,gV)-(_lt?_lt.top+_lt.bot:0)):null;
+        if(_gl){ px+=_gl.left; apw-=_gl.left+_gl.right; py+=_gl.top; aph-=_gl.top+_gl.bot; }
         if(!isExport) panelBounds.push({idx:imgIdx, x:px, y:py, w:apw, h:aph});
         if(imgIdx>=0) _cellRects.set(imgIdx,{x:px,y:py,w:apw,h:aph});
         if(!im){
@@ -13508,6 +14236,9 @@ function render(targetCanvas, exportScale, opts){
             if(lblPos==='tr') lx=ox+ow-pad-tw;
             if(lblPos==='bl') ly=oy+oh-pad;
             if(lblPos==='br'){ lx=ox+ow-pad-tw; ly=oy+oh-pad; }
+            // With row and column names the letter goes outside the picture, at the top left of
+            // the names: in its corner of the picture it covered the first spot (phage2-04).
+            if(_gl){ lx=ox-_gl.S.left+4; ly=oy-_gl.S.top+2+fs; }
             lx+=(im.lblDX||0); ly+=(im.lblDY||0); // drag offset
             const bx=lx-4, by=ly-fs-2, bw=tw+8, bh=fs+6, lbr=3;
             const hasBg=gc('label-bg');
@@ -13516,7 +14247,7 @@ function render(targetCanvas, exportScale, opts){
             // 4.5:1 on any picture (the .45 chip over white gave 3.4:1, and the button
             // that switched Auto contrast on visibly did nothing).
             // A light letter with no chip on a chart's white ground would vanish: it is dark there.
-            const inkClr=(_plot&&!hasBg&&luma(lblClr)>160)?'#000000':(lblAuto&&!hasBg)?_autoInk(ctx,S,bx,by,bw,bh,lblClr):(lblAuto&&hasBg)?'#ffffff':lblClr;
+            const inkClr=(_gl&&!hasBg)?_glLetterInk(lblClr,bgColor):(_plot&&!hasBg&&luma(lblClr)>160)?'#000000':(lblAuto&&!hasBg)?_autoInk(ctx,S,bx,by,bw,bh,lblClr):(lblAuto&&hasBg)?'#ffffff':lblClr;
             const _chipFill=_ckChipFill(lblAuto);
             const _lblItem={kind:'panel',idx:imgIdx,str:displayLbl,x:lx,y:ly,fs,font:lfont,
               fill:inkClr,align:'left',baseline:'alphabetic',rot:0,
@@ -13623,6 +14354,7 @@ function render(targetCanvas, exportScale, opts){
         if(!(opts&&opts.skipPanelMarks&&opts.skipPanelMarks.has(imgIdx)))
           drawPanelAnnotations(ctx, px, py, apw, aph, im, {skip:'spotlight', skipLegend:!!(opts&&opts.skipPanelLegends)});
         if(_lt&&_lt.draw) _ltDraw(im, imgIdx, {ox,oy,ow,oh,dx,dw}, _lt, axisClr, emitText);
+        if(_gl) _glDraw(im, imgIdx, {ox,oy,ow,oh,dx,dy,dw,dh}, _gl, axisClr, emitText);
       }
     }
   }
@@ -16420,6 +17152,7 @@ function _checkCompliance(asJ){
   { const kc=_ckKeyColourRow(); if(kc) checks.push(kc); }
   { const tr=_ckTextOverRow(); if(tr) checks.push(tr); }
   { const te=_ckTextEdgeRow(); if(te) checks.push(te); }
+  { const gl=_glComplianceRow(); if(gl) checks.push(gl); }
   { const fe=_ffPastEdgeRow(); if(fe) checks.push(fe); }
   // Against a journal only: the report with no target journal stays the one it always was.
   { const J0=_targetJournal(), br=J0?_ckBlankRow(J0):null; if(br) checks.push(br); }
@@ -16972,6 +17705,7 @@ function cloneImageForUndo(im){
     // Deep-copied: a lane edit must not rewrite the snapshot it is undone to.
     gelAnalysis:im.gelAnalysis?JSON.parse(JSON.stringify(im.gelAnalysis)):im.gelAnalysis,
     laneTable:im.laneTable?JSON.parse(JSON.stringify(im.laneTable)):im.laneTable,
+    gridLabels:im.gridLabels?JSON.parse(JSON.stringify(im.gridLabels)):im.gridLabels,
     ..._dataPanelCopy(im),
     _adjCache:undefined, _adjKey:undefined};
 }
@@ -19125,7 +19859,7 @@ annCanvas.addEventListener('mousedown', e=>{
   {
     const lb=labelAtPoint(x,y);
     if(lb){
-      if(['panel','sb','tag','cbar','lanetable'].includes(lb.kind)&&images[lb.idx]){ selectedPanel=lb.idx; _notePanelPick(lb.idx); }
+      if(['panel','sb','tag','cbar','lanetable','gridlabel'].includes(lb.kind)&&images[lb.idx]){ selectedPanel=lb.idx; _notePanelPick(lb.idx); }
       const [ox,oy]=getLabelOff(lb.kind,lb.idx);
       labelDragState={kind:lb.kind,idx:lb.idx,startX:x,startY:y,ox,oy,moved:false,preSnap:snapshotState()};
       hoverLabel=null; annCanvas.style.cursor='grabbing'; drawAnnOverlay();
@@ -19677,6 +20411,7 @@ function showPanelMenu(idx, cx, cy){
       if(im.insetOf!=null) row('⧉  Edit inset region…', ()=>{ const idx=here(); if(idx<0) return; pickInsetRegion(idx); });
       else row('⧉  Add linked inset…', ()=>{ const idx=here(); if(idx<0) return; selectedPanel=idx; pickInsetRegion(); });
       row(im.umPerPx>0?'📏  Scale bar…':'📏  Scale bar / calibrate…', ()=>{ const idx=here(); if(idx<0) return; addScaleBarTo(idx); });
+      row('▦  Label rows & columns…', ()=>{ const idx=here(); if(idx<0) return; openGridLabels(idx); });
     }
     row('⚙  Open settings', ()=>{
       const idx=here(); if(idx<0) return;
@@ -19793,6 +20528,7 @@ function showFfElemMenu(i, cx, cy){
     d.addEventListener('click',()=>{ hidePanelMenu(); fn(); }); menu.appendChild(d); };
   const sel=()=>{ const k=here(); if(k<0) return -1; selectedElems.clear(); selectedElems.add(k); drawFreeformOverlay(); updateFreeformElemList(); if(typeof updateElemPropsBar==='function') updateElemPropsBar(); return k; };
   if(el.type==='image') row('⇄  Replace image…', ()=>{ if(sel()>=0) openReplaceFfElem(id); });
+  if(el.type==='image') row('▦  Label rows & columns…', ()=>{ if(sel()>=0) openGridLabelsFf(id); });
   row('✕  Delete object', ()=>{ if(sel()>=0) deleteSelectedElems(); }, true);
   document.body.appendChild(menu);
   _menuInView(menu);
@@ -21215,7 +21951,7 @@ function _journalFontValue(J){ return (J.fonts||[]).map(n=>_JFONT_VALUE[n]).find
 // the factor the printed-size readout uses.
 const _TEXT_KIND={panel:'panel letters', tag:'panel tags', title:'figure title', col:'column headings', row:'row headings',
   group:'group bands', sb:'scale-bar text', cbar:'intensity-bar numbers', ann:'annotation text', key:'legend key', fftext:'freeform text',
-  chart:'chart text', genemap:'gene-map text', lanetable:'lane labels', script:'superscripts and subscripts'};
+  chart:'chart text', genemap:'gene-map text', lanetable:'lane labels', gridlabel:'row and column names', script:'superscripts and subscripts'};
 // A text-only emitter: _chartDraw and _genemapDraw run through it to list the text they
 // draw, with its size, without drawing anything.
 function _textRecEmit(out){
@@ -21248,7 +21984,8 @@ function _figTextSizes(){
       if(el.type==='text'&&String(el.text??'').trim()) out.push({kind:'fftext', fs:el.fontSize||16, el, where:_qt(_rtText(el.text))});
       if(el.type==='image'||el.type==='aiicon'){ const fu=_ffFurniture(el);
         if(fu.label&&String(fu.label.str||'').trim()) out.push({kind:'panel', fs:fu.label.fs, where:_qt(_rtText(fu.label.str))});
-        if(fu.sbText&&String(fu.sbText.str||'').trim()) out.push({kind:'sb', fs:fu.sbText.fs, where:`${_qt(fu.sbText.str)} on ${_qt(nm)}`}); }
+        if(fu.sbText&&String(fu.sbText.str||'').trim()) out.push({kind:'sb', fs:fu.sbText.fs, where:`${_qt(fu.sbText.str)} on ${_qt(nm)}`});
+        (fu.grid||[]).forEach(t=>out.push({kind:'gridlabel', fs:t.fs, where:_qt(_rtText(t.str)), script:_ckHasScript(t.str)})); }
       const ch=el.type==='chart'&&el.chart;
       if(ch&&ch.data&&Array.isArray(ch.data.rows)&&Array.isArray(ch.data.columns)&&ch.mapping){
         const rec=[]; try{ _chartDraw(el,_textRecEmit(rec)); }catch(e){}
@@ -22036,7 +22773,9 @@ function _ckTextOver(){
   for(let i=0;i<T.length;i++) for(let j=i+1;j<T.length;j++){
     const a=T[i], b=T[j];
     // …and row labels turned 90° that are longer than their rows run into each other (blot6-03).
-    if(!(a.kind==='panel'||b.kind==='panel'||a.kind==='tag'||b.kind==='tag'||(a.kind==='row'&&b.kind==='row'))) continue;
+    // …and a picture's row and column names over each other (more rows than the panel has
+    // room to name at the text size) or over anything else.
+    if(!(a.kind==='panel'||b.kind==='panel'||a.kind==='tag'||b.kind==='tag'||(a.kind==='row'&&b.kind==='row')||a.kind==='gridlabel'||b.kind==='gridlabel')) continue;
     if(a.kind===b.kind&&a.kind==='tag'&&a.idx===b.idx) continue;          // one tag's channel names
     const ox=Math.min(a.bbox.x+a.bbox.w,b.bbox.x+b.bbox.w)-Math.max(a.bbox.x,b.bbox.x);
     const oy=Math.min(a.bbox.y+a.bbox.h,b.bbox.y+b.bbox.h)-Math.max(a.bbox.y,b.bbox.y);
@@ -22098,7 +22837,7 @@ function _ckTextOverRow(){
   const tagOver=pairs.some(({a,b})=>a.kind==='tag'||b.kind==='tag');
   if(!pairs.length) return {label:'Text over text', ok:true, info:true, uncounted:true, note:esc(fitNote)};
   return {label:'Text over text', ok:false, warn:true,
-    note:`${list.length} overlap${list.length>1?'s':''}: ${esc(list.slice(0,6).join('; '))}${list.length>6?` and ${list.length-6} more`:''} — one hides the other in the export${fitNote?'. '+esc(fitNote):''}${gmc.length?'. '+esc(gmc.join('; ')):''}`,
+    note:`${list.length} overlap${list.length>1?'s':''}: ${esc(list.slice(0,6).join('; '))}${list.length>6?` and ${list.length-6} more`:''} — one hides the other in the export${pairs.some(({a,b})=>a.kind==='gridlabel'&&b.kind==='gridlabel')?'. A picture’s row or column names overprint each other: it has more rows or columns than there is room to name at this text size — make the panel larger, leave some names blank in ▦ Label rows &amp; columns…, or set a smaller text size':''}${fitNote?'. '+esc(fitNote):''}${gmc.length?'. '+esc(gmc.join('; ')):''}`,
     fix:tagOver?{a:'cktextover', t:'Move tags to a clear corner', fn:'_ckTextOverFix'}
       :pairs.some(({a,b})=>a.kind==='row'&&b.kind==='row')&&!gc('row-labels-horiz')?{a:'ckrowhoriz', t:'Row labels horizontal', fn:'_ckRowLabelsHoriz'}:null};
 }
@@ -22130,6 +22869,7 @@ function _ckTextOverFix(){
 // and text boxes (measured in the font they are drawn in), freeform text objects, and every
 // word the last render placed (letters, tags, headings, lane tables, bar text).
 _GENERAL_ROWS.push('Text past the edge');
+_GENERAL_ROWS.push('Row and column labels');     // a picture's own grid (_glComplianceRow)
 _GENERAL_ROWS.push('Objects past the canvas');   // freeform5-03 (_ffPastEdgeRow)
 function _ckTextOffEdge(){
   const W=canvasLogicalW||0, H=canvasLogicalH||0; if(!(W>0&&H>0)) return [];
@@ -23033,6 +23773,7 @@ function addLinkedInset(fx,fy,fw,fh,place){
   inset.insetRect={x:fx,y:fy,w:fw,h:fh};      // fractions OF THE PARENT'S VISIBLE CROP
   inset.colSpan=1; inset.rowSpan=1; inset.lblDX=0; inset.lblDY=0;
   inset.panelAnns=[];
+  delete inset.gridLabels;                    // the row and column names belong to the whole picture, not to a magnified part of it
   _syncInsetFromParent(inset);
   inset.excluded=false;
   // Its own bar: the parent's 20 µm on a 13 µm inset field was switched on and drew
@@ -23973,7 +24714,7 @@ async function exportPPTX(){
       if(it.bg) B.shape('roundRect', it.bg.x, it.bg.y, it.bg.w, it.bg.h, it.bg.fill, null, 0, 'Label chip', {r:it.bg.r});
       _pptxTextItem(B, it, ptPerPx, name);
     };
-    const kindName={panel:'Panel letter', sb:'Scale bar label', tag:'Tag', cbar:'Intensity bar label', title:'Title', col:'Column heading', row:'Row heading', group:'Group label', data:'Chart text'};
+    const kindName={panel:'Panel letter', sb:'Scale bar label', tag:'Tag', cbar:'Intensity bar label', title:'Title', col:'Column heading', row:'Row heading', group:'Group label', data:'Chart text', gridlabel:'Row or column name'};
     // Marks with no simple PowerPoint shape (counters, axes, rulers, spotlights, text
     // boxes, tilted inset outlines) go into one transparent picture.
     const over=document.createElement('canvas'); over.width=Math.round(Lw*sc); over.height=Math.round(Lh*sc);
@@ -24030,7 +24771,7 @@ async function exportPPTX(){
         bt('panel'); await bf('sb'); bt('sb'); bt('tag'); await bf('cbar'); bt('cbar'); await bf('border');
         if(L.baseMarks){ await pic(L.baseMarks.canvas, L.baseMarks.r, 'Flattened panels: marks'); nPics++; }
         for(const f of L.fallback) await keysOf(f.idx);
-        bt('lanetable');
+        bt('lanetable'); bt('gridlabel');
         L.baseFrames.forEach(frame); }
       // Each panel in the order the canvas paints it (see _exportLayeredSVG): picture,
       // letter, scale bar, tag, intensity bar, borders, marks, key, lane table, inset
@@ -24049,7 +24790,7 @@ async function exportPPTX(){
         txt('panel'); await fur('sb'); txt('sb'); txt('tag'); await fur('cbar'); txt('cbar'); await fur('border');
         if(p.marks){ await pic(p.marks.canvas, p.marks.r, `Panel ${pn}: marks`); nPics++; }
         await keysOf(p.idx);
-        txt('lanetable');
+        txt('lanetable'); txt('gridlabel');
         L.frames.filter(f=>f.parentIdx===p.idx).forEach(frame);
       }
       if(gc('inset-connectors')&&L.cells) L.frames.concat(L.baseFrames).forEach(f=>{ const cell=L.cells.get(f.insetIdx); if(!cell) return;
@@ -24105,8 +24846,8 @@ async function exportPPTX(){
           await B.picture(c, bx, by, bw, bh, 'Panel '+_rtText(formatLabel(el.label)||el.name||'image'), po);
           nPics++;
           if(it.fu.sb){ const q=turn(it.fu.sb.x,it.fu.sb.y,it.fu.sb.w,it.fu.sb.h); B.shape('rect', q.x, q.y, it.fu.sb.w, it.fu.sb.h, it.fu.sb.color, null, 0, 'Scale bar', {rot}); }
-          for(const t of [it.fu.sbText, it.fu.label].filter(Boolean)){
-            if(!rot){ _pptxTextItem(B, t, ptPerPx, (t.kind==='sb'?'Scale bar label':'Panel letter')+': '+_rtText(t.str)); nText++; continue; }
+          for(const t of [it.fu.sbText, it.fu.label, ...(it.fu.grid||[])].filter(Boolean)){
+            if(!rot){ _pptxTextItem(B, t, ptPerPx, (t.kind==='sb'?'Scale bar label':t.kind==='gridlabel'?'Row or column name':'Panel letter')+': '+_rtText(t.str)); nText++; continue; }
             const S2=_pptxSlideBuilder(E); S2.id=B.id; _pptxTextItem(S2, t, ptPerPx, 'Label');
             // re-place the one box just made around the turned centre
             const m=/<a:off x="(-?\d+)" y="(-?\d+)"\/><a:ext cx="(\d+)" cy="(\d+)"\/>/.exec(S2.sp[0]);
@@ -24462,7 +25203,7 @@ function _svgFreeformVector(el){
 // adjustments, LUT, merge), cut out cell by cell, with the letter, tag, scale bar,
 // borders and headings recorded rather than painted, and written as shapes and text.
 // ═══════════════════════════════════════════════════════════════
-const _LAYER_PANEL_KINDS=new Set(['panel','sb','tag','cbar','lanetable']);   // figTextItems that belong to a panel (a blot's lane table moves with its blot)
+const _LAYER_PANEL_KINDS=new Set(['panel','sb','tag','cbar','lanetable','gridlabel']);   // figTextItems that belong to a panel (a blot's lane table moves with its blot)
 // Marks drawn into a panel's own picture: its panel-bound annotations except the key,
 // which the exports write as shapes and text.
 function _layerRasterAnns(im){ return ((im&&im.panelAnns)||[]).filter(a=>a&&a.type!=='legend'); }
@@ -24823,7 +25564,7 @@ function _exportLayeredSVG(name, dpi){
         +bt('panel')+bf('sb')+bt('sb')+bt('tag')+bf('cbar')+bt('cbar')+bf('border')
         +(L.baseMarks?img(L.baseMarks.canvas, L.baseMarks.r):'')
         +L.fallback.map(f=>_svgPanelLegends(L.cells, f.idx)).join('')
-        +bt('lanetable')
+        +bt('lanetable')+bt('gridlabel')
         +L.baseFrames.map(f=>_svgInsetFrame(f, esc)).join('');
       layers.push(layer('flattened', 'Flattened panels: '+L.fallback.map(f=>_rtText(lbl(f.im))).join(', '), body));
     } else if(L.base){
@@ -24865,7 +25606,7 @@ function _exportLayeredSVG(name, dpi){
       body+=txt('panel')+fur('sb')+txt('sb')+txt('tag')+fur('cbar')+txt('cbar')+fur('border');
       if(p.marks) body+=img(p.marks.canvas, p.marks.r);
       body+=_svgPanelLegends(L.cells, p.idx);
-      body+=txt('lanetable');
+      body+=txt('lanetable')+txt('gridlabel');
       body+=L.frames.filter(f=>f.parentIdx===p.idx).map(f=>_svgInsetFrame(f, esc)).join('');
       body+=_svgAnnMarkup(annotations.filter(a=>tied.has(a)&&tiedTo(a)===im.id), W, H);
       // A panel imported as SVG but written as pixels says why, in the file itself.
@@ -24904,6 +25645,7 @@ function _exportLayeredSVG(name, dpi){
         if(it.fu.sb) body+=furnSVG({type:'sb', ...it.fu.sb});
         if(it.fu.sbText) body+=_svgTextItem(it.fu.sbText, esc);
         if(it.fu.label) body+=_svgTextItem(it.fu.label, esc);
+        if(it.fu.grid) body+=it.fu.grid.map(t=>_svgTextItem(t, esc)).join('');
         // Named by its letter and its file (four layers were all "Panel image").
         const lname=[_rtText(formatLabel(el.label)||''), el.name||''].filter(Boolean).join(' · ')||'image';
         layers.push(layer(id, 'Panel '+lname, body, rot+op));
@@ -26254,6 +26996,9 @@ function _captionText(){
     // A lane table (a blot's conditions, a spot assay's dilutions) says what each lane is.
     const lt=_isDataPanel(im)?'':_laneTableWords(im);
     if(lt) desc=desc?`${desc}. ${lt}`:lt;
+    // Row and column names beside the picture (a spot assay's strains and dilutions) say
+    // what its rows and columns are.
+    { const gw=_isDataPanel(im)?'':_glWords(im); if(gw) desc=desc?`${desc}. ${gw}`:gw; }
     if(!desc) desc=insetSentence||`Panel ${shown}`;
     // A note that already ends a sentence gets no second full stop ("(10⁻⁴ dilution).." — phage5-11).
     const _stop=/[.!?…]$/.test(desc)?'':'.';
@@ -26622,6 +27367,9 @@ function _buildStructuralAltText(){
       parts.push(items.map(one).join('; ')+'.');
     }
   }
+  // A picture with named rows and columns is a grid, and a screen-reader user should know its shape.
+  { const G=items.filter(it=>!_isDataPanel(it.im)&&_glOf(it.im)&&_glHas(it.im.gridLabels));
+    if(G.length) parts.push(G.map(it=>`${it.letter?`Panel ${it.letter}`:'One picture'} is a grid of ${it.im.gridLabels.rows} row${it.im.gridLabels.rows>1?'s':''} by ${it.im.gridLabels.cols} column${it.im.gridLabels.cols>1?'s':''}, named along its edges`).join('; ')+'.'); }
   const ai=_aiGeneratedCount();
   if(ai) parts.push(`${ai} element${ai!==1?'s are':' is'} an AI-generated schematic.`);
   const cap=(gv('caption-out')||'').trim();
@@ -26975,6 +27723,7 @@ function _panelFromRecord(d){
   im.channels=Array.isArray(d.channels)?d.channels.map(c=>{ const o=_recNumbers({...c},['blackPt','whitePt']);
     if(o.rawRec){ const r=_rawFromRecord(o.rawRec); if(r) o.raw=r; } delete o.rawRec; return o; }):[];
   im.panelAnns=Array.isArray(d.panelAnns)?d.panelAnns:[];
+  if(im.gridLabels!=null) _glOf(im);          // row and column names from a file, put in order
   if(im.rawRec){ const r=_rawFromRecord(im.rawRec); if(r) im.raw=r; }
   if(im.dispRawRec){ const r=_rawFromRecord(im.dispRawRec); if(r) im.dispRaw=r; }
   delete im.rawRec; delete im.dispRawRec;
@@ -28076,6 +28825,7 @@ const _DIALOGS = {
   'ba-modal-bg': {}, 'compare-modal': {},
   'gel-modal-bg': { close:()=>closeGelAnalysis() },   // built by openGelAnalysis; resets _gelUI as it closes
   'lt-modal-bg': { close:()=>closeLaneTable() },      // the lane condition table editor; every edit is already committed
+  'gl-modal-bg': { close:()=>closeGridLabels() },     // row and column labels; typing is committed as it closes
   's1-modal-bg': {},                                   // the uncropped-originals sheet
   'replace-all-modal-bg': {},                          // old → new per panel; nothing changes until Replace
   'xdup-modal-bg': { close:()=>closeCrossFigureCheck() },   // cancels a running comparison as it closes
@@ -29402,6 +30152,8 @@ function renderFreeform(canvas, ctx, S, opts){
       }
       // Panel label for image elements
       if(fu.label && !_txtOut(fu.label, el)) _ffDrawLetter(ctx, fu.label);
+      // Its row and column names (text the PDF and the flat SVG write themselves)
+      if(fu.grid) fu.grid.forEach(t=>{ if(!_txtOut(t, el)) _glDrawItem(ctx, t); });
       // Add to panelBounds for annotation compatibility (preview only — render()
       // clears panelBounds when !isExport, so pushing during an export duplicates).
       if(!isExport){
@@ -29529,7 +30281,10 @@ function _ffFurniture(el, o){
   // An inset asking where the bar is (noInsets) leaves the object's own record alone: it
   // cleared a covered bar's reason, and the check passed while no bar was drawn.
   if(o&&o.noInsets&&!o._in){ const k=el._sbSkip, c=el._sbCoverBy; try{ return _ffFurniture(el, {noInsets:true, _in:true}); } finally{ el._sbSkip=k; el._sbCoverBy=c; } }
-  const out={sb:null, sbText:null, label:null};
+  const out={sb:null, sbText:null, label:null, grid:null};
+  // Its own row and column names, drawn around its box (see _glFf).
+  const _glF=el.type==='image'?_glFf(el):null;
+  if(_glF) out.grid=_glF.items;
   el._sbSkip=null; if(!(o&&o.noInsets)) el._sbCoverBy=null;
   if(el.sbOn&&el.umPerPx>0){
     // The displayed magnification is el.w / the CROPPED source width — using the full
@@ -29610,12 +30365,13 @@ function _ffFurniture(el, o){
     // Its corner (el.letterPos, Props › Letter): top left as before, another corner, or above
     // the object, off the picture — a letter's chip covered the first letter of an SVG
     // schematic's own title in every export and could not be moved (freeform6-21).
-    const pos=el.letterPos||'tl', above=pos==='above';
+    // With row and column names the letter goes off the picture, at the top left of the names.
+    const glOut=!!_glF, pos=el.letterPos||'tl', above=pos==='above'||glOut;
     if(!chip&&(above||(_ffClipped(el)&&el.cropShape!=='rounded'))){ const bgL=luma(gv('bg-color')||'#ffffff'); if(Math.abs(luma(lc)-bgL)<90) fill=bgL>128?'#000000':'#ffffff'; }
     const R=_rtDrawRuns(str);
     if(!_rulerMc) _rulerMc=document.createElement('canvas').getContext('2d');
     _rulerMc.font=font; const tw=R?_rtLayout(_rulerMc,R,font).w:_rulerMc.measureText(str).width;
-    const lx=above?el.x+(chip?4:0):pos[1]==='r'?el.x+el.w-6-tw:el.x+6, ly=above?el.y-fs-(chip?6:4):pos[0]==='b'?el.y+el.h-5-fs:el.y+5;
+    const lx=glOut?el.x-_glF.S.left+(chip?4:0):above?el.x+(chip?4:0):pos[1]==='r'?el.x+el.w-6-tw:el.x+6, ly=glOut?el.y-_glF.S.top+(chip?2:0):above?el.y-fs-(chip?6:4):pos[0]==='b'?el.y+el.h-5-fs:el.y+5;
     out.label={kind:'panel', str, x:lx, y:ly, fs, font, fill, align:'left', baseline:'top', rot:0};
     if(R) out.label.runs=R;
     if(chip){                                          // the dark chip the grid's letters wear
@@ -36438,7 +37194,9 @@ function _popOut(lost){
         ...(im._calibHow?{_calibHow:{...im._calibHow}}:{}), ...(im._calibCopy?{_calibCopy:{...im._calibCopy}}:{}),
         ...(im._calibDropped?{_calibDropped:{...im._calibDropped}}:{}), ...(im._calibKept?{_calibKept:{...im._calibKept}}:{}),
         ...(im._importNotes?{_importNotes:im._importNotes.slice()}:{}), ...(im._replaced?{_replaced:im._replaced.map(r=>({...r}))}:{}),
-        captionNote:im.captionNote||'', metaNote:im.metaNote||''});
+        captionNote:im.captionNote||'', metaNote:im.metaNote||'',
+        // its row and column names come as they are: the freeform picture draws them itself
+        ...(im.gridLabels?{gridLabels:JSON.parse(JSON.stringify(im.gridLabels))}:{})});
       // Its borders, as rectangles grouped with it.
       [[borderW, borderC, borderIn],[+im.borderW||0, im.borderC||'#ffffff', +im.borderInset||0]].forEach(([bw,bc,bi])=>{
         if(!(bw>0)) return;
@@ -41079,7 +41837,7 @@ function _batchFurnitureBox(b){
   const im=images[b.idx]; let L=b.x, T=b.y, R=b.x+b.w, B=b.y+b.h, what=new Set();
   const add=(x0,y0,x1,y1,w)=>{ if(x0<L-0.01||y0<T-0.01||x1>R+0.01||y1>B+0.01) what.add(w); L=Math.min(L,x0); T=Math.min(T,y0); R=Math.max(R,x1); B=Math.max(B,y1); };
   figTextItems.forEach(it=>{ if(it.idx!==b.idx||!_LAYER_PANEL_KINDS.has(it.kind)||!it.bbox) return;
-    const q=it.bbox; add(q.x,q.y,q.x+q.w,q.y+q.h, it.kind==='lanetable'?'its lane table (row names and +/– cells)':it.kind==='panel'?'its letter':it.kind==='tag'?'its tag':'its scale-bar text'); });
+    const q=it.bbox; add(q.x,q.y,q.x+q.w,q.y+q.h, it.kind==='lanetable'?'its lane table (row names and +/– cells)':it.kind==='gridlabel'?'its row and column names':it.kind==='panel'?'its letter':it.kind==='tag'?'its tag':'its scale-bar text'); });
   const Lw=canvasLogicalW||1, Lh=canvasLogicalH||1, mc=_rtMc();
   if(im) annotations.forEach(a=>{
     if(!a||a.hidden||(a.splice?a.splicePanel:a.blotPanel)!==im.id) return;
