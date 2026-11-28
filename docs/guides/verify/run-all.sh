@@ -4,7 +4,7 @@
 cd "$(dirname "$0")/../../.." || exit 1
 NODE_PATH="${NODE_PATH:-$(pwd)/tests/node_modules}"; export NODE_PATH
 status=0
-for s in quickstart western-blot fluorescence phage-and-microbiology charts journal-submission freeform tips; do
+for s in quickstart western-blot fluorescence phage-and-microbiology charts journal-submission freeform tips gridlabels; do
   echo "== $s"
   node "docs/guides/verify/$s.verify.js" || status=1
 done
