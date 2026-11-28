@@ -9981,6 +9981,16 @@ function _gelLoadingFrom(lcIdx,nLanes,mode,pick){
   return out;
 }
 function _gelLoadMode(a){ return a&&a.loading&&a.loading.mode==='total'?'total':'bands'; }
+// The other blot's band places for the Divide by menu: the pairing's own, or — for a pairing
+// saved before they were recorded — read from the other blot's analysis when it is current,
+// so the menu lists its bands straight away (rev6-06).
+function _gelLoadSites(a){
+  if(!a||!a.loading) return [];
+  if(a.loading.sites) return a.loading.sites;
+  const lc=images[_gelLoadingIdx(a)];
+  if(!lc||!_gelFresh(lc)||!lc.gelAnalysis.lanes||lc.gelAnalysis.lanes.length!==a.lanes.length) return [];
+  return _gelBandSites(lc.gelAnalysis).map(st=>({rf:st.rf, kda:st.kda, lanes:st.lanes}));
+}
 // What each lane is divided by, from the pairing ({kind:'sum'|'band'|'except', rf, kda}).
 function _gelLoadPick(a){ const p=a&&a.loading&&a.loading.pick; return p&&p.kind?p:{kind:'sum', auto:true}; }
 // Lanes of the normalising blot holding bands at more than one place while every band is
@@ -10024,6 +10034,16 @@ function _gelLoadPickWarn(a){
   const w=_gelLoadingWho(a).who, what=p.kind==='band'?`the band at ${_gelPosText(p)}`:`every band except the one at ${_gelPosText(p)}`;
   if(L.pickNone) return `Divide by is ${what} of ${w}, but no lane has a band there now${p.kind==='except'?', so every band is summed':''} — pick it again under Divide by in ⫼ Lanes & bands`;
   if(L.pickLost) return `Divide by (${what} of ${w}) was picked by position on its earlier ${'image or crop'} and it has no ladder fit to find that size again — check it, and pick it again under Divide by in ⫼ Lanes & bands (or fit the ladder on ${w})`;
+  // Every band but one, and some lanes still hold bands at two or more other places: they
+  // are divided by a sum the author did not mean (the bait at another size in a deletion
+  // mutant's lane, summed with the IgG chain), while the other lanes are divided by one
+  // band — it read as settled, with no flag (rev6-15).
+  if(p.kind==='except'&&L.sites){ const S=L.sites, near=st=>st.kda>0&&p.kda>0?Math.abs(Math.log(st.kda/p.kda))<=Math.log(1.1):Math.abs(st.rf-p.rf)<=0.03;
+    const k=S.findIndex(near), R=_gelRows(a), T=_gelChartTarget(a), ls=[], at=new Set();
+    L.lanes.forEach((l,i)=>{ if((a.ladder&&a.ladder.lane===i)||(T&&!_gelRowAt(a,R,i,T))||!l.sites) return;
+      const rest=l.sites.filter(q=>q!==k); if(rest.length>1){ ls.push(i+1); rest.forEach(q=>at.add(q)); } });
+    if(ls.length){ const one=ls.length===1;
+      return `Divide by is ${what} of ${w}, but lane${one?'':'s'} ${_gelLaneList(ls)} still hold${one?'s':''} bands at ${[...at].length} other places (at ${_listAnd([...at].sort((x,y)=>x-y).map(q=>S[q]?_gelPosText(S[q]):'?'))}), so ${one?'it is':'they are'} divided by their sum while other lanes are divided by one band — pick the band to divide by under Divide by in ⫼ Lanes & bands`; } }
   return ''; }
 // "lanes 3–5 of the IP FLAG strip hold 2 bands (at Rf 0.34, 0.47 and 0.76) and all are summed"
 function _gelLoadMultiText(a){ const m=_gelLoadMulti(a); if(!m) return '';
@@ -10323,11 +10343,14 @@ function runGelAnalysis(idx,opts){
 // What runGelAnalysis has to say, while it refreshes the charts linked to it (read and
 // cleared by _chartLinksSync, which says it with its own line).
 var _gelRunNotes=null;
-function _gelEdit(idx,fn){
+function _gelEdit(idx,fn,opts){
   const im=images[idx]; if(!im||!im.gelAnalysis){ toast('Analyse the panel first','warn'); return false; }
   if(!_gelFresh(im)){ toast(_gelStaleText(im)+' — press ↻ Re-detect','warn'); return false; }
   const a=JSON.parse(JSON.stringify(im.gelAnalysis));   // never edit an object an undo snapshot may share
-  const ctx=_gelCtx(im,a); if(ctx.error){ toast(ctx.error,'warn'); return false; }
+  // opts.noCtx: an edit that reads no pixels of this panel (Divide by re-reads the other
+  // blot's stored band volumes) is made without them, as after an autosave restore of a
+  // 16-bit strip, whose native samples are not kept (rev6-05).
+  const ctx=opts&&opts.noCtx?null:_gelCtx(im,a); if(ctx&&ctx.error){ toast(ctx.error,'warn'); return false; }
   if(fn(a,ctx)===false) return false;
   _gelApplyLadder(a);
   if(a.refLane!=null&&a.refLane>=a.lanes.length) a.refLane=null;
@@ -10589,16 +10612,24 @@ function gelSetLoadingBand(idx,v){
   v=String(v==null?'':v); let pick=null;
   if(v==='sum') pick={kind:'sum'};
   else if(/^[bx]:/.test(v)){ const rf=+v.slice(2); if(!isFinite(rf)) return false;
-    const st=(a.loading.sites||[]).find(q=>Math.abs(q.rf-rf)<1e-6);
+    const st=_gelLoadSites(a).find(q=>Math.abs(q.rf-rf)<1e-6);
     pick={kind:v[0]==='b'?'band':'except', rf, kda:st&&st.kda>0?st.kda:null}; }
   const li=_gelLoadingIdx(a); if(li<0) return false;
-  return _gelEdit(idx,b=>{
+  // The pick re-reads the other blot's stored analysis only: no pixels of this panel are
+  // needed (when that analysis is current; else it is measured again, which needs them).
+  const lcIm=images[li], noCtx=!!(lcIm&&_gelFresh(lcIm)&&lcIm.gelAnalysis&&lcIm.gelAnalysis.lanes.length);
+  const ok=_gelEdit(idx,b=>{
     const lc=_gelLoadingFrom(li,b.lanes.length,b.loading.mode,pick);
     if(lc.error){ toast(`Divide by: ${lc.error}`,'warn'); return false; }
     if(b.loading.target) lc.target=true;
     if(JSON.stringify(lc.pick||null)===JSON.stringify(b.loading.pick||null)) return false;
     b.loading=lc;
-  });
+  }, {noCtx});
+  // A refused pick leaves the menu on the choice in force (it went on showing the refused one).
+  if(!ok){ const sel=document.getElementById('gel-lc-band'), A=images[idx]&&images[idx].gelAnalysis;
+    if(sel&&A&&A.loading){ const p=_gelLoadPick(A), cur=p.auto?'':p.kind==='sum'?'sum':(p.kind==='band'?'b:':'x:')+p.rf;
+      if([...sel.options].some(o=>o.value===cur)) sel.value=cur; } }
+  return ok;
 }
 function gelSetLadder(idx,li,sizes){
   return _gelEdit(idx,a=>{
@@ -11315,7 +11346,7 @@ function _gelRenderModal(){
   document.getElementById('gel-lc').value=a.loading&&_gelLoadingIdx(a)>=0?String(_gelLoadingIdx(a)):'';
   { const sel=document.getElementById('gel-lc-band'), on=!!(a.loading&&_gelLoadMode(a)!=='total');
     document.querySelectorAll('.gel-lc-band-row').forEach(e=>{ e.style.display=on?'':'none'; });
-    if(sel&&on){ const p=_gelLoadPick(a), S=a.loading.sites||[], cur=p.auto?'':p.kind==='sum'?'sum':(p.kind==='band'?'b:':'x:')+p.rf;
+    if(sel&&on){ const p=_gelLoadPick(a), S=_gelLoadSites(a), cur=p.auto?'':p.kind==='sum'?'sum':(p.kind==='band'?'b:':'x:')+p.rf;
       const ls=st=>`lane${st.lanes.length>1?'s':''} ${_gelLaneList(st.lanes.map(i=>i+1))}`;
       const o=[[ '', `Divide by: auto — ${p.auto&&p.kind==='band'?`the band at ${_gelPosText(p)} (${p.auto} on that blot)`:_gelLoadMulti(a)?'every band summed ⚠ several bands per lane':'every band in the lane'}`],
         ['sum','Divide by every band (summed)'],

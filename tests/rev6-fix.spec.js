@@ -454,3 +454,81 @@ test('rev6-16: a figure with row headings at a set printed width (120 mm) saves 
   }
   expect(errors).toEqual([]);
 });
+
+// ── rev6-05 / rev6-06 / rev6-15: Divide by after an autosave restore, on an older pairing, and an "except" pick that still sums two bands ─
+const { ipHA, ipFLAG, tif, analysePair } = require('./fixtures/rev6/coip');
+const t8 = (name, im) => { const px = im.px; // the same strip as an 8-bit TIFF
+  const W = 760, H = im.H, tags = [[256, 3, 1, W], [257, 3, 1, H], [258, 3, 1, 8], [259, 3, 1, 1], [262, 3, 1, 1], [273, 4, 1, 'DATA'], [277, 3, 1, 1], [278, 3, 1, H], [279, 4, 1, W * H]];
+  const ifd = 8, off = ifd + 2 + tags.length * 12 + 4, buf = Buffer.alloc(off + W * H);
+  buf.write('II', 0, 'latin1'); buf.writeUInt16LE(42, 2); buf.writeUInt32LE(ifd, 4); buf.writeUInt16LE(tags.length, ifd);
+  tags.forEach(([t, ty, c, v], k) => { const o = ifd + 2 + k * 12; buf.writeUInt16LE(t, o); buf.writeUInt16LE(ty, o + 2); buf.writeUInt32LE(c, o + 4); const val = v === 'DATA' ? off : v; if (ty === 3) buf.writeUInt16LE(val, o + 8); else buf.writeUInt32LE(val, o + 8); });
+  for (let i = 0; i < px.length; i++) buf[off + i] = Math.min(255, Math.round(px[i] / 110)); return { name, mimeType: 'image/tiff', buffer: buf }; };
+async function coipPair(page, make) {
+  await page.setInputFiles('#file-input', [make('rep1_IP-antiFLAG_blot-HA.tif', ipHA(1)), make('rep1_IP-antiFLAG_blot-FLAG.tif', ipFLAG(1))]);
+  await page.waitForFunction(() => images.filter(Boolean).length === 2 && images.every(im => im.img && im.img.complete), null, { timeout: 150000 });
+  await analysePair(page, 0, 1);
+  await page.evaluate(() => openGelAnalysis(0));
+  await page.selectOption('#gel-lc-mode', 'target'); await page.selectOption('#gel-lc', '1');
+  await page.evaluate(() => chartFromDensitometry(0));
+}
+const lcMenu = page => page.locator('#gel-lc-band option').evaluateAll(os => os.map(o => [o.value, o.textContent]));
+const densRow = page => page.evaluate(() => { checkCompliance(); const t = [...document.querySelectorAll('.compliance-row')].map(e => e.textContent.replace(/\s+/g, ' ').trim()).find(t => /Charts from densitometry/.test(t)) || '';
+  const m = document.getElementById('info-modal-bg'); if (m) m.remove(); return t; });
+test('rev6-05: a 16-bit co-IP restored from the autosave (pictures, no native samples) takes a Divide by pick; a refused pick leaves the menu on the choice in force', async ({ page }) => {
+  test.setTimeout(240000);
+  const errors = await loadApp(page);
+  await coipPair(page, tif);
+  const S = await page.evaluate(() => JSON.stringify(serializeSession(true)));      // as autosaveNow writes it
+  await page.evaluate(S => applySession(JSON.parse(S), { origin: 'file' }), S);
+  await page.waitForFunction(() => { const P = images.filter(p => p && !p.type); return P.length === 2 && P.every(im => im.img && im.img.complete); });
+  await page.waitForTimeout(500);
+  expect(await page.evaluate(() => images.filter(p => p && !p.type).map(im => !!im.raw))).toEqual([false, false]);
+  expect(await densRow(page)).toMatch(/✗.*pick the band to divide by under Divide by/);
+  await page.evaluate(() => openGelAnalysis(0));
+  const opts = await lcMenu(page), igg = opts.find(([v]) => /^x:0\.7/.test(v));
+  expect(igg).toBeTruthy();
+  await page.selectOption('#gel-lc-band', igg[0]);
+  expect(await page.evaluate(() => images[0].gelAnalysis.loading.pick.kind)).toBe('except');
+  expect(await densRow(page)).not.toMatch(/✗/);
+  const rows = await page.evaluate(() => images.find(p => p && p.type === 'chart').chart.data.rows.map(r => r[1]));
+  // rows: EV, WT (1), ΔPDZ, K212A, IgG — truth 0.12 and 0.55 relative to WT
+  expect(rows[1]).toBe(1);
+  expect(rows[2]).toBeGreaterThan(0.12 * 0.85); expect(rows[2]).toBeLessThan(0.12 * 1.15);
+  expect(rows[3]).toBeGreaterThan(0.55 * 0.85); expect(rows[3]).toBeLessThan(0.55 * 1.15);
+  // a pick the app refuses: the menu goes back to the choice in force
+  await page.evaluate(() => { openGelAnalysis(0); window.__lf = _gelLoadingFrom; _gelLoadingFrom = () => ({ error: 'refused for the test' }); });
+  await page.selectOption('#gel-lc-band', 'sum');
+  expect(await page.locator('#gel-lc-band').inputValue()).toBe(igg[0]);
+  await page.evaluate(() => { _gelLoadingFrom = window.__lf; });
+  expect(errors).toEqual([]);
+});
+test('rev6-06 / rev6-15: an older 8-bit pairing lists the other blot\'s bands under Divide by straight away; "every band except" a band that leaves two others summed in a lane is flagged, the IgG pick is not', async ({ page }) => {
+  test.setTimeout(240000);
+  const errors = await loadApp(page);
+  await coipPair(page, t8);
+  // as an older build saved it: the pairing has no band places
+  const S = await page.evaluate(() => { const s = JSON.parse(JSON.stringify(serializeSession(true))); const L = s.images[0].gelAnalysis.loading;
+    delete L.sites; L.lanes.forEach(l => { delete l.sites; delete l.hit; }); return JSON.stringify(s); });
+  await page.evaluate(S => applySession(JSON.parse(S), { origin: 'file' }), S);
+  await page.waitForFunction(() => { const P = images.filter(p => p && !p.type); return P.length === 2 && P.every(im => im.img && im.img.complete); });
+  await page.waitForTimeout(500);
+  await page.evaluate(() => openGelAnalysis(0));
+  const opts = await lcMenu(page);
+  expect(opts.filter(([v]) => /^b:/.test(v)).length).toBeGreaterThanOrEqual(3);
+  expect(opts.some(([v]) => /^x:0\.7/.test(v))).toBe(true);
+  // every band except the bait at Rf 0.34: lane 4 (ΔPDZ, its bait at another size) still sums two bands
+  const bait = opts.find(([v, t]) => /^x:/.test(v) && /lanes 3 and 5/.test(t));
+  expect(bait).toBeTruthy();
+  await page.selectOption('#gel-lc-band', bait[0]);
+  const warn = await page.evaluate(() => _gelLoadPickWarn(images[0].gelAnalysis));
+  expect(warn).toMatch(/lane 4 still holds bands at 2 other places .* so it is divided by their sum while other lanes are divided by one band/);
+  expect(await page.evaluate(() => _chartSourceState(images.find(p => p && p.type === 'chart')).state)).toBe('check');
+  expect(await densRow(page)).toMatch(/[✗⚠]/);
+  // the IgG heavy chain left out: one band per lane, settled
+  await page.evaluate(() => openGelAnalysis(0));
+  const igg = (await lcMenu(page)).find(([v]) => /^x:0\.7/.test(v));
+  await page.selectOption('#gel-lc-band', igg[0]);
+  expect(await page.evaluate(() => _gelLoadPickWarn(images[0].gelAnalysis))).toBe('');
+  expect(await page.evaluate(() => _chartSourceState(images.find(p => p && p.type === 'chart')).state)).toBe('linked');
+  expect(errors).toEqual([]);
+});
