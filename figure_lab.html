@@ -4176,7 +4176,7 @@ async function addFiles(fileList){
       const sum=added.filter(p=>p.chart.data&&p.chart.data.summaryRows&&p.chart.data.summaryRows.length);
       toast(`${pics.length} image${pics.length>1?'s':''} and ${what} added to the grid as panels — ${said?said+'. ':''}${doubt.length?`Check ${doubt.length>1?'these charts':'this chart'}: ${doubt.map(p=>`${_rtText(formatLabel(p.label))||'?'} — ${_chartGuessDoubt(p.chart)}`).join('; ')}`:'double-click a chart or gene map to edit it'}${sum.map(p=>` — ${_rtText(formatLabel(p.label))||'?'}: ${_csvSummaryNote(p.chart.data.summary)}`).join('')}`, doubt.length?'warn':'ok');
       if(doubt.length) openDataPanelEditor(images.indexOf(doubt[0]));
-      if(sum.length===1) _chartSummaryToastBtn(sum[0]);
+      { const one=added.filter(p=>sum.includes(p)||_chartPaired(p.chart)); if(one.length===1) _chartSummaryToastBtn(one[0]); }
     }
     if(fitEmpty&&gi('cols')===3&&gi('rows')===2){
       const order=_gridOrder(), n=order.length;
@@ -33826,7 +33826,7 @@ function _chartMissingWords(M){
 function _chartIsIdCol(cols, rows, i){
   if(rows.length<3) return false;
   const vs=rows.map(r=>r[i]); if(vs.some(v=>typeof v!=='string'||v.trim()==='')||new Set(vs).size!==vs.length) return false;
-  if(_CH_ID_RE.test(String(cols[i]??'').trim())||_CH_SUBJECT_RE.test(String(cols[i]??'').trim())||/^(sample|samples|sample[\s_]*(name|id)|name|file|file\s*name|filename|well|mouse[\s_]*no|animal[\s_]*no)$/i.test(String(cols[i]??'').trim())) return true;
+  if(_CH_ID_RE.test(String(cols[i]??'').trim())||_CH_SUBJECT_RE.test(String(cols[i]??'').trim())||/^(sample|samples|sample[\s_]*(name|id)|file|file\s*name|filename|well|mouse[\s_]*no|animal[\s_]*no)$/i.test(String(cols[i]??'').trim())) return true;
   const by=new Map(); for(const v of vs){ const m=/^(.*?)[\s_.#-]*\d+(\.[a-z0-9]{2,4})?$/i.exec(v.trim()); if(!m) return false; by.set(m[1],(by.get(m[1])||0)+1); }
   return [...by.values()].every(n=>n>=2);
 }
@@ -35311,13 +35311,28 @@ function _chartKeepSummary(el){
     if(_isDataPanel(el)) _dataPanelRefresh(el, true); scheduleRender(0); }
   toast(`${_listAnd(names)} kept as sample${names.length>1?'s':''}: ${names.length>1?'they are':'it is'} in the table and drawn${onDraft?' — Apply to keep it':''}`,'ok');
 }
-// The import toast's one-click way back for summary rows it left out.
+// The import toast's one-click ways back from what the reading guessed: summary rows it left
+// out (rev6-01), and a table it drew paired — one row per mouse or donor joined across the
+// columns, which may be different animals under each condition (rev6-13).
 function _chartSummaryToastBtn(el){
-  const D=el?el.chart&&el.chart.data:_chartDraft&&_chartDraft.data;
-  if(!D||!D.summaryRows||!D.summaryRows.length) return;
-  const t=document.getElementById('toast'), msg=t?t.textContent:'';
-  if(!msg||!/summary row/.test(msg)) return;
-  toastAction(msg, /\b(warn|err)\b/.test(t.className)?'warn':'ok', `Keep ${_listAnd(D.summary||[])} as samples`, ()=>_chartKeepSummary(el||null));
+  const ch=el?el.chart:_chartDraft, D=ch&&ch.data; if(!D) return;
+  const t=document.getElementById('toast'), msg=t?t.textContent:''; if(!msg) return;
+  const B=[];
+  if(D.summaryRows&&D.summaryRows.length&&/summary row/.test(msg)) B.push([`Keep ${_listAnd(D.summary||[])} as samples`, ()=>_chartKeepSummary(el||null)]);
+  if(_chartPaired(ch)&&/paired|joined/.test(msg)) B.push(['Not paired', ()=>_chartUnpair(el||null)]);
+  if(!B.length) return;
+  toastAction(msg, /\b(warn|err)\b/.test(t.className)?'warn':'ok', B[0][0], B[0][1]);
+  if(B[1]&&t.textContent.startsWith(msg)){ const b=document.createElement('button'); b.className='btn'; b.textContent=B[1][0]; b.style.cssText='margin-left:6px;padding:2px 8px;font-size:11px';
+    b.addEventListener('click',()=>{ t.className=''; B[1][1](); }); t.appendChild(b); }
+}
+// Draw a table guessed as paired as separate groups: in the open dialog, else on the chart
+// (one undo step). "join each row's values" in the Chart dialog puts it back.
+function _chartUnpair(el){
+  const onDraft=!!_chartDraft&&(!el||_selectedChartEl()===el), ch=onDraft?_chartDraft:el&&el.chart;
+  if(!ch||!ch.mapping||!ch.mapping.paired) return;
+  if(onDraft){ ch.mapping.paired=false; sc('chart-paired', false); _chartModalRefresh(); }
+  else { pushUndo(); ch.mapping.paired=false; el._chartKey=''; el._chartStat=null; if(_isDataPanel(el)) _dataPanelRefresh(el, true); scheduleRender(0); }
+  toast(`Drawn as separate groups, the rows not joined${onDraft?' — Apply to keep it':''} (“join each row’s values (paired)” in the Chart dialog joins them again)`,'ok');
 }
 function _csvSkipNote(P){ return (P.summary&&P.summary.length?' — '+_csvSummaryNote(P.summary):'')+(P.comments?` — ${P.comments} comment line${P.comments>1?'s':''} (#) over the table skipped`:'')+(P.cutBlock?`; the “${P.cutBlock}” block below it left out`:'')+(P.instrument?' — '+_csvInstrumentNote(P.instrument):''); }
 // A plate laid out as the plate, in words: why no chart is drawn from it, and what to add instead.

@@ -532,3 +532,36 @@ test('rev6-06 / rev6-15: an older 8-bit pairing lists the other blot\'s bands un
   expect(await page.evaluate(() => _chartSourceState(images.find(p => p && p.type === 'chart')).state)).toBe('linked');
   expect(errors).toEqual([]);
 });
+
+// ── rev6-13: a table guessed as paired has a one-click "Not paired"; a "Name" header alone is not an ID ─
+test('rev6-13: Mouse 1…4 under WT and KO is drawn paired with a "Not paired" button on the import toast (in the dialog, and on a drop with pictures, one undo step); genes under a "Name" header are the groups, not replicate IDs', async ({ page }) => {
+  const errors = await loadApp(page);
+  await page.evaluate(TOASTS);
+  const csv = Buffer.from('Mouse,WT,KO\nMouse 1,10,3\nMouse 2,12,4\nMouse 3,9,2\nMouse 4,11,5\n');
+  await addBytes(page, [[csv, 'mice.csv']]);
+  await expect(modal(page)).toBeVisible();
+  expect(await page.evaluate(() => _chartPaired(_chartDraft))).toBe(true);
+  await page.locator('#toast').getByRole('button', { name: 'Not paired' }).click();
+  expect(await page.evaluate(() => [_chartDraft.mapping.paired, gc('chart-paired')])).toEqual([false, false]);
+  await apply(page);
+  expect(await page.evaluate(() => images.find(p => p && p.type === 'chart').chart.mapping.paired)).toBe(false);
+  // dropped with a picture: no dialog, the toast acts on the chart, one undo step
+  await page.evaluate(() => { images.length = 0; render(); });
+  await addBytes(page, [[null, 'field.png', 'image/png'], [csv, 'mice.csv']]);
+  await page.waitForFunction(() => images.some(p => p && p.type === 'chart'));
+  const isPaired = () => page.evaluate(() => _chartPaired(images.find(p => p && p.type === 'chart').chart));
+  expect(await isPaired()).toBe(true);
+  const u0 = await page.evaluate(() => undoStack.length);
+  await page.locator('#toast').getByRole('button', { name: 'Not paired' }).click();
+  expect(await isPaired()).toBe(false);
+  expect(await page.evaluate(() => undoStack.length)).toBe(u0 + 1);
+  await page.evaluate(() => undo());
+  expect(await isPaired()).toBe(true);
+  // genes under "Name", a pathway column: each gene is its own bar, not averaged per pathway
+  await page.evaluate(() => { images.length = 0; render(); });
+  await addBytes(page, [[Buffer.from('Name,Pathway,log2FC\nrecA,SOS,3.1\nlexA,SOS,2.2\nsulA,SOS,4.0\nompF,porin,-1.2\nompC,porin,0.4\nlamB,porin,-0.3\n'), 'genes.csv']]);
+  await expect(modal(page)).toBeVisible();
+  const g = await page.evaluate(() => { const c = _chartDraft.data.columns, m = _chartDraft.mapping; return { x: c[m.xCol ?? 0], ids: (m.idCols || []).map(i => c[i]) }; });
+  expect(g.ids).not.toContain('Name');
+  expect(errors).toEqual([]);
+});
