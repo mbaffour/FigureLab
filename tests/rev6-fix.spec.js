@@ -244,3 +244,47 @@ test('rev6-02: a scanner\'s black bar on a white box over a dark fluorescence sc
   expect(await page.evaluate(() => images[0].umPerPx || null)).toBe(null);
   expect(errors).toEqual([]);
 });
+
+// ── rev6-07 / rev6-11: a resolution tag alone is print resolution; an ImageJ file with no unit is unitless; unit words are whole words ─
+function tiff8(w, h, desc, xres, resUnit) {
+  const d = desc ? Buffer.concat([Buffer.from(desc, 'latin1'), Buffer.from([0])]) : null;
+  const tags = [[256, 3, 1, w], [257, 3, 1, h], [258, 3, 1, 8], [259, 3, 1, 1], [262, 3, 1, 1]];
+  if (d) tags.push([270, 2, d.length, 'DESC']);
+  tags.push([273, 4, 1, 'DATA'], [277, 3, 1, 1], [278, 3, 1, h], [279, 4, 1, w * h]);
+  if (xres) { tags.push([282, 5, 1, 'RES'], [283, 5, 1, 'RES']); if (resUnit != null) tags.push([296, 3, 1, resUnit]); }
+  const ifd = 8, descOff = ifd + 2 + tags.length * 12 + 4, dl = d ? d.length + (d.length & 1) : 0, resOff = descOff + dl, dataOff = resOff + 8;
+  const buf = Buffer.alloc(dataOff + w * h); buf.fill(90, dataOff);
+  buf.write('II', 0, 'latin1'); buf.writeUInt16LE(42, 2); buf.writeUInt32LE(ifd, 4); buf.writeUInt16LE(tags.length, ifd);
+  tags.forEach(([t, ty, c, v], k) => { const o = ifd + 2 + k * 12; buf.writeUInt16LE(t, o); buf.writeUInt16LE(ty, o + 2); buf.writeUInt32LE(c, o + 4);
+    const val = v === 'DESC' ? descOff : v === 'DATA' ? dataOff : v === 'RES' ? resOff : v; if (ty === 3) buf.writeUInt16LE(val, o + 8); else buf.writeUInt32LE(val, o + 8); });
+  if (d) d.copy(buf, descOff);
+  if (xres) { const den = xres < 4000 ? 1e6 : 1; buf.writeUInt32LE(Math.round(xres * den), resOff); buf.writeUInt32LE(den, resOff + 4); }
+  return buf;
+}
+test('rev6-07/11: a TIFF whose only scale is a resolution in px per cm (Photoshop\'s 300 dpi = 118.11 px/cm) arrives uncalibrated with the value said; an ImageJ description with no unit= line is unitless; "um2", "umol", "microinch" are not µm', async ({ page }) => {
+  const errors = await loadApp(page);
+  const ij = (unit, extra) => 'ImageJ=1.54f\n' + (unit == null ? '' : `unit=${unit}\n`) + (extra || '') + 'min=0.0\nmax=255.0\n';
+  const X = 15.384615;
+  const cases = [
+    ['photoshop 300 dpi in cm', tiff8(32, 24, null, 118.11, 3), 0, /only a resolution tag, 118\.11 px per cm, which print programs write too — if it is the pixel size, 84\.67 µm\/px/],
+    ['72 dpi in cm', tiff8(32, 24, null, 28.3465, 3), 0, /28\.3465 px per cm/],
+    ['ImageJ, no unit line', tiff8(32, 24, ij(null), 300, 2), 0, /the ImageJ description names no unit \(300 px per unit\)/],
+    ['ImageJ, no unit, tifffile default 1/1', tiff8(32, 24, ij(null), 1, 1), 0, /^$/],
+    ['ImageJ um2', tiff8(32, 24, ij('um2'), X, 1), 0, /ImageJ unit “um2”/],
+    ['ImageJ umol', tiff8(32, 24, ij('umol'), X, 1), 0, /ImageJ unit “umol”/],
+    ['ImageJ microinch', tiff8(32, 24, ij('microinch'), 0.1, 1), 0, /ImageJ unit “microinch”/],
+    // still read
+    ['ImageJ um', tiff8(32, 24, ij('um'), X, 1), 0.065, /^$/],
+    ['ImageJ \\u00B5m', tiff8(32, 24, ij('\\u00B5m'), X, 1), 0.065, /^$/],
+    ['ImageJ micron', tiff8(32, 24, ij('micron'), X, 1), 0.065, /^$/],
+    ['ImageJ mm', tiff8(32, 24, ij('mm'), X, 1), 65, /^$/],
+    ['OME', tiff8(32, 24, '<OME><Image><Pixels PhysicalSizeX="0.25" PhysicalSizeXUnit="µm"/></Image></OME>', 118.11, 3), 0.25, /^$/],
+  ];
+  for (const [name, buf, um, unread] of cases) {
+    const r = await page.evaluate(async b => { const d = await decodeTIFF(new Uint8Array(b)); return { um: d.umPerPx || 0, src: d.calibSource || '', unread: d.calibUnread || '' }; }, [...buf]);
+    expect(r.um, name).toBeCloseTo(um, 4);
+    expect(r.unread, name).toMatch(unread);
+    if (!um) expect(r.src, name).toBe('');
+  }
+  expect(errors).toEqual([]);
+});

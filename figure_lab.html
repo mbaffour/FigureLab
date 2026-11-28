@@ -3774,8 +3774,8 @@ async function decodeTIFF(input, page){
   function tagArr(t,id,def){ return t[id] ? t[id].values : def; }
 }
 // Derive physical pixel size (µm/px) from TIFF metadata, if present.
-// Priority: OME-TIFF → ImageJ → Zeiss LSM → cm-resolution. Inch resolution is
-// skipped (it's almost always print DPI, not a microscopy scale).
+// Priority: OME-TIFF → ImageJ → Zeiss LSM. Resolution tags alone (cm or inch) are print
+// resolution, not a microscopy scale: never taken as the pixel size (rev6-07).
 function _tiffCalibration(T, le, page, T0){
   page=page|0; T0=T0||T;
   // UTF-8 first; a description with bytes that are not UTF-8 (a lone 0xB5 µ, as Latin-1
@@ -3804,14 +3804,19 @@ function _tiffCalibration(T, le, page, T0){
   const toUm=(v,u)=>{ if(!(v>0)) return 0; u=unesc(u).replace(/\0/g,'').trim();
     if(/^(\u00c5|\u212b|angstrom|ångström|a)$/i.test(u)) return v*1e-4;
     u=u.toLowerCase().replace(/[µμ]/g,'u');
-    if(U[u]!=null) return v*U[u]; if(u==='u'||u.startsWith('um')||u.startsWith('mic')) return v; return 0; };
+    // whole unit words only: "um2", "umol", "microinch" are not µm (rev6-11)
+    if(U[u]!=null) return v*U[u]; if(/^(u|um|mic|mic\.|micro|microns?|micrometers?|micrometres?)$/.test(u)) return v; return 0; };
   let umPerPx=0, src='', unread='';
   let m=desc.match(/PhysicalSizeX\s*=\s*"([\d.eE+-]+)"/);                    // OME-TIFF
   if(m){ const um=desc.match(/PhysicalSizeXUnit\s*=\s*"([^"]+)"/); const v=toUm(parseFloat(m[1]), um?um[1]:'um'); if(v){ umPerPx=v; src='OME-TIFF'; }
     else unread=`OME-TIFF PhysicalSizeX ${m[1]}${um?' '+unesc(um[1]):''}`; }
   if(!umPerPx && /ImageJ=/.test(desc) && xres>0){                            // ImageJ
     // unit= at the start of a line, so yunit= / zunit= are not read for it
-    const um=desc.match(/(?:^|[\n\r])unit=([^\n\r]*)/); const v=toUm(1/xres, um?um[1]:'um'); if(v){ umPerPx=v; src='ImageJ'; }
+    // No unit= line: ImageJ shows such a file unitless, so it is not taken as µm — a
+    // description with XResolution but no unit (tifffile imagej=True) at 300 dpi read as
+    // 0.0033 µm/px (rev6-11). Its default 1 px per unit is just uncalibrated.
+    const um=desc.match(/(?:^|[\n\r])unit=([^\n\r]*)/); const v=um?toUm(1/xres, um[1]):0; if(v){ umPerPx=v; src='ImageJ'; }
+    else if(!um){ if(Math.abs(xres-1)>1e-9) unread=`the ImageJ description names no unit (${+(+xres).toPrecision(6)} px per unit)`; }
     // A unit the description names but that is not a length FigureLab knows (not "pixel",
     // which ImageJ writes for an uncalibrated image): the file says it is calibrated, so
     // a replace must not keep another file's µm/px for it.
@@ -3819,7 +3824,13 @@ function _tiffCalibration(T, le, page, T0){
   if(!umPerPx && T[34412] && T[34412].values && T[34412].values.length>=20){ // Zeiss LSM VoxelSizeX (metres)
     const b=Uint8Array.from(T[34412].values.slice(12,20)); const vx=new DataView(b.buffer).getFloat64(0, le);
     if(vx>0){ umPerPx=vx*1e6; src='ZeissLSM'; } }
-  if(!umPerPx && xres>0 && resUnit===3){ umPerPx=1e4/xres; src='Resolution'; } // cm resolution
+  // A resolution in px per cm with nothing else is how Photoshop, GIMP and Affinity write a
+  // print resolution in metric units (118.11 px/cm = 300 dpi → it read 84.67 µm/px), not a
+  // microscope's pixel size: left uncalibrated, and the value said, so a same-size Replace
+  // does not carry another file's µm/px for it either (rev6-07). Inch resolutions were
+  // already skipped as print DPI.
+  if(!umPerPx && !unread && xres>0 && resUnit===3){ const v=1e4/xres;
+    unread=`only a resolution tag, ${+(+xres).toPrecision(6)} px per cm, which print programs write too${v>1e-4&&v<1e4?` — if it is the pixel size, ${+v.toPrecision(4)} µm/px`:''}`; }
   if(umPerPx&&!(umPerPx>1e-4 && umPerPx<1e4)){ if(src!=='Resolution') unread=`${src} pixel size ${(+umPerPx).toPrecision(3)} µm/px (outside the microscopy range)`; umPerPx=0; src=''; } // sanity: microscopy range
   if(umPerPx>0) unread='';
   return { umPerPx, calibSource:src, calibUnread:unread, chan:_omeChannel(desc, page), ..._tiffTime(T, T0, page, ascii) };

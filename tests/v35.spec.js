@@ -452,7 +452,7 @@ test('TIFF import: a multi-page TIFF adds every page as a panel', async ({ page 
   expect(r.names).toEqual(['stack.tif (page 1 of 3)', 'stack.tif (page 2 of 3)', 'stack.tif (page 3 of 3)']);
 });
 
-test('scale auto-calibration: reads µm/px from ImageJ/OME/cm-resolution metadata (and ignores print DPI)', async ({ page }) => {
+test('scale auto-calibration: reads µm/px from ImageJ/OME metadata (and ignores print DPI and resolution tags alone)', async ({ page }) => {
   const fs = require('fs'), path = require('path');
   await loadApp(page);
   const fxDir = path.join(__dirname, 'fixtures', 'tiff');
