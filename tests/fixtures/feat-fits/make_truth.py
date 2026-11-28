@@ -143,6 +143,24 @@ def clean(o):          # JSON has no NaN or Infinity: an unbounded value is null
     if isinstance(o, dict): return {k: clean(v) for k, v in o.items()}
     if isinstance(o, (list, tuple)): return [clean(v) for v in o]
     return o
+# two more ways of marking the same plate, each fitted afresh by scipy:
+#  blank_col12 — wells A12-H12 marked as blanks: their mean is taken from every well (a constant shift:
+#                the curve's bottom and top move by it and no concentration changes);
+#  typed_series — the standards typed as 1000 divided by 2 down rows A-G (15.625, where the file says 15.63),
+#                 with H1, H2 marked as blanks instead of 0 standards.
+def read_off(fitd, od_of):
+    def b(y):
+        q = (fitd['top'] - fitd['bottom']) / (y - fitd['bottom']) - 1
+        return fitd['ec50'] * q ** (-1 / fitd['hill']) if (fitd['bottom'] < y < fitd['top']) else None
+    return {w: b(od_of(w)) for w in grid if 3 <= int(w[1:]) <= 6}
+bl = float(np.mean([grid[f'{r}12'] for r in 'ABCDEFGH']))
+f_bl = fit([c for c, _ in std], [o - bl for _, o in std])
+elisa['blank_col12'] = dict(blank=bl, scipy=f_bl, wells=read_off(f_bl, lambda w: grid[w] - bl))
+bl2 = float(np.mean([grid['H1'], grid['H2']]))
+xs2 = [1000 / 2 ** i for i in range(7) for _ in (1, 2)]; ys2 = [grid[f'{r}{c}'] - bl2 for r in 'ABCDEFG' for c in (1, 2)]
+f_ty = fit(xs2, ys2)
+elisa['typed_series'] = dict(blank=bl2, scipy=f_ty, wells=read_off(f_ty, lambda w: grid[w] - bl2), standards_range=[1000 / 64, 1000])
+
 json.dump(clean(dict(made_with=f'scipy {scipy.__version__}, numpy {np.__version__} (scipy.optimize.curve_fit, method lm)',
                model='y = bottom + (top - bottom) / (1 + (x / EC50) ** (-hill)); log10(EC50) fitted; unweighted; every replicate a point; x = 0 kept',
                tolerance=dict(ec50_rel=0.005, ci_rel=0.03, others_rel=0.01, note='relative; FigureLab must agree with scipy within these on every case marked ok'),

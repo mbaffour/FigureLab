@@ -1920,6 +1920,43 @@ code{background:var(--bg);padding:1px 5px;border-radius:3px;font-size:10px;color
   </div>
 </div>
 
+<!-- ── Plate (ELISA standard curve) modal ───────────────────── -->
+<div class="modal-bg" id="elisa-modal">
+  <div class="modal" style="max-width:900px">
+    <button class="modal-close" onclick="closeElisaModal()" aria-label="Close" title="Close without making or changing the charts">×</button>
+    <h3>🧪 Plate — standard curve and concentrations</h3>
+    <div id="elisa-file" style="font-size:10px;color:var(--muted);margin-bottom:6px"></div>
+    <div id="elisa-grid" style="overflow:auto"></div>
+    <div id="elisa-sel" style="font-size:11px;margin-top:5px"></div>
+    <div style="font-size:10px;color:var(--muted)">Click a well, drag across several, or click a row letter or column number; then mark the selection:</div>
+    <div style="display:flex;flex-direction:column;gap:5px;font-size:11px;margin-top:5px">
+      <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+        <button class="btn" id="elisa-btn-std" style="padding:2px 9px;font-size:11px;min-width:86px;justify-content:center" onclick="_elisaMark('std')" title="Mark the selected wells as the standard series: the first concentration in the selection's top row (or left column), divided by the factor at each step; the wells beside it at each step are its replicates">Standards</button>
+        <label>first <input type="number" step="any" id="elisa-std-top" style="width:80px" placeholder="1000" aria-label="First standard concentration"></label>
+        <label>÷ <input type="number" step="any" id="elisa-std-factor" value="2" style="width:54px" aria-label="Dilution factor between standards"> each</label>
+        <select id="elisa-std-dir" aria-label="Which way the standard series runs"><option value="down">row down (replicates side by side)</option><option value="across">column across (replicates stacked)</option></select>
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+        <button class="btn" id="elisa-btn-smp" style="padding:2px 9px;font-size:11px;min-width:86px;justify-content:center" onclick="_elisaMark('smp')" title="Mark the selected wells as samples: one sample per row of the selection (its wells are the replicates), numbered from the name — or type one name per sample, separated by commas">Samples</button>
+        <label>name <input type="text" id="elisa-smp-name" style="width:150px" placeholder="WT unstim" aria-label="Sample name"></label>
+        <label>dilution × <input type="number" step="any" id="elisa-smp-dil" value="1" style="width:54px" aria-label="Sample dilution factor"></label>
+        <select id="elisa-smp-rep" aria-label="How the replicate wells of a sample lie"><option value="side">one sample per row (replicates side by side)</option><option value="stacked">one sample per column (replicates stacked)</option><option value="one">all one sample</option></select>
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+        <button class="btn" id="elisa-btn-blank" style="padding:2px 9px;font-size:11px;min-width:86px;justify-content:center" onclick="_elisaMark('blank')" title="Mark the selected wells as blanks: their mean is subtracted from every other well before the curve is fitted">Blank</button>
+        <button class="btn" id="elisa-btn-clear" style="padding:2px 9px;font-size:11px" onclick="_elisaMark('clear')" title="Take the marking off the selected wells">Clear</button>
+        <label style="margin-left:auto">Concentration unit <input type="text" id="elisa-unit" style="width:80px" placeholder="pg/mL"></label>
+      </div>
+    </div>
+    <div id="elisa-out" style="font-size:11px;margin-top:8px;line-height:1.45"></div>
+    <div style="font-size:10px;color:var(--muted);margin-top:6px">The curve is a four-parameter logistic fitted to every standard well (as Dose–response fit (4PL) in the Chart dialog). A well reading outside the standards, or past one of the curve’s plateaus, is given no concentration: nothing is extrapolated.</div>
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px;position:sticky;bottom:-20px;background:var(--surface);padding:8px 0 4px;border-top:1px solid var(--border);z-index:2">
+      <button class="btn" onclick="closeElisaModal()">Cancel</button>
+      <button class="btn btn-primary" id="elisa-apply" onclick="applyElisaModal()">Make the charts</button>
+    </div>
+  </div>
+</div>
+
 <!-- ── Gene map / genetic circuit editor modal ──────────────── -->
 <div class="modal-bg" id="genemap-modal">
   <div class="modal" style="max-width:660px">
@@ -5425,6 +5462,7 @@ const CMD_REGISTRY=[
   {label:'Add survival curve',       keys:'chart survival kaplan meier km curve clinical', run:()=>addChartElement('survival')},
   {label:'Add gene map (linear)',    keys:'gene map dna construct sbol plasmid cassette genetic circuit feature protein domain map domains lollipop residue site mutation aa', run:()=>addGenemapElement('linear')},
   {label:'Add plasmid map (circular)', keys:'plasmid circular gene map dna vector sbol ori', run:()=>addGenemapElement('circular')},
+  {label:'ELISA: standard curve and concentrations from a plate…', keys:'elisa plate standard curve 4pl concentration interpolate unknowns samples blank wells 96 well gen5 biotek endpoint absorbance od450 pg/ml cytokine layout standards dilution', run:()=>_elisaCommand()},
   {label:'Fit a dose–response curve (EC50 / IC50, 4PL)…', keys:'dose response curve fit ec50 ic50 4pl four parameter logistic hill slope sigmoid sigmoidal potency agonist inhibitor titration prism nonlinear regression', run:()=>_crvCommand()},
   {label:'Edit chart data…',         keys:'chart edit data csv axis axes limit limits range min max log error bars sd sem series group column rename names significance bracket',           run:()=>openChartModal()},
   {label:'Sample colours (one colour per strain in every chart)…', keys:'sample colour color colours colors strain series group legend palette rename lab style paper_style', run:()=>{ _openLookFor('sample-colours-list'); }},
@@ -9700,7 +9738,7 @@ function _gelApplyLadder(a){
   const f=gelMWFit(bands.map((b,i)=>({rf:_gelRf(a,b), kda:sizes[i]})));
   if(f.error){ Ld.error=f.error; return; }
   if(!(f.slope<0)){ Ld.error=`The fit has log(kDa) rising with migration (slope ${f.slope.toFixed(3)}) — the sizes or the ladder bands are mis-assigned`; return; }
-  if(!(f.r2>=GEL_MIN_R2)){ Ld.error=`The markers do not lie on one log-linear curve (R² = ${f.r2.toFixed(3)}, below ${GEL_MIN_R2}) — check the sizes and the ladder lane's bands; no molecular weights are estimated`; return; }
+  if(!(f.r2>=GEL_MIN_R2)){ Ld.error=`The markers do not lie on one log-linear curve (R² = ${_crvR2(f.r2)}, below ${GEL_MIN_R2}) — check the sizes and the ladder lane's bands; no molecular weights are estimated`; return; }
   Ld.fit=f;
 }
 
@@ -23462,6 +23500,7 @@ async function exportSubmissionPackage(opts){
       const q=v=>_csvCell(v);
       const head=[]; head.push('# Source data for '+(el.label||('chart '+(ci+1)))+' ('+el.chart.kind+')');
       if(el.chart.error&&el.chart.error!=='none') head.push('# Error bars: '+(el.chart.error==='sd'?'SD, sample (n-1 denominator)':el.chart.error==='sem'?'SEM = SD/sqrt(n), SD with n-1':'taken from a data column'));
+      try{ _elisaCSVHead(el).forEach(t=>head.push(t)); }catch(e){}
       { const wt=_chartWellsText(el.chart); if(wt) head.push('# Plate wells: '+wt+' (the raw table below is as read; the plotted values are after this)'); }
       { const mw=_chartMissingWords(_chartMissing(el.chart)); if(mw) head.push('# Missing: '+mw+'; every mean and n below counts only the values given'); }
       if(_chartPaired(el.chart)) head.push(`# Paired: each row is one ${_chartColName(D.columns, el.chart.mapping.xCol??0)}; its values in the ${el.chart.mapping.yCols.length} group columns are joined by a line`);
@@ -25825,7 +25864,7 @@ function _genBox(kind){ return kind==='alt' ? (_figAltText||'') : gv(kind==='cap
 // caption is brought up to date first (the sync runs them in this order).
 function _genFresh(kind){
   if(kind==='caption') return _captionText();
-  if(kind==='methods') return _methodsPanels().length||_crvMethodsSentences().length?generateMethodsParagraph():'';
+  if(kind==='methods') return _methodsPanels().length||_crvMethodsSentences().length||_elisaMethodsSentences().length?generateMethodsParagraph():'';
   return _buildStructuralAltText();
 }
 // What the box's text is compared against to tell whether the figure has changed under
@@ -26088,7 +26127,7 @@ function _dataCaption(el){
     { const M=_chartMissing(ch); if(M&&pl&&pl.rows.length) bits.push(`${_ucFirst(_chartMissingWords(M))}; n counts only the values given.`); }
     if(_chartPaired(ch)&&pl&&pl.rows.length) bits.push(`Lines join the values of each ${_rtText(_chartColName(cols, m.xCol??0))} (paired).`);
     { const dx=_chartLogXDropped(el); if(dx) bits.push(`${_ucFirst(dx)}.`); }
-    try{ _crvCaption(el).forEach(t=>bits.push(t)); }catch(e){}
+    try{ _crvCaption(el).forEach(t=>bits.push(t)); _elisaCaption(el).forEach(t=>bits.push(t)); }catch(e){}
     if(lf) bits.push(`On the log axis, ${_chartLogFloorWords(lf)} ${lf.means+lf.values>1?'are':'is'} drawn at the axis floor (${_fmtTick(lf.floor)}) as open marks; means and n include them.`);
     // Significance brackets are the author's own: said so, by the groups they join.
     // By the groups they join now (charts5-01); one that cannot be drawn is flagged, not captioned.
@@ -26441,7 +26480,7 @@ function generateMethodsParagraph(){
   // Counts made on the pictures the figure shows (never on one since replaced).
   _measMethodsSentences(P, nm).forEach(x=>S.push(x));
   // Dose–response fits: the model, the weighting, what was fitted.
-  try{ _crvMethodsSentences().forEach(x=>S.push(x)); }catch(e){}
+  try{ _crvMethodsSentences().forEach(x=>S.push(x)); _elisaMethodsSentences().forEach(x=>S.push(x)); }catch(e){}
   // Only what the app knows: it records AI-generated objects, and nothing else.
   S.push(_aiDisclosureSentence()||'FigureLab records no generative-AI content in this figure.');
   _reuseSentences().forEach(t=>S.push(t));
@@ -26462,7 +26501,7 @@ function _methodsBitDepth(P, nm){
 }
 function writeMethodsParagraph(opts){
   const n=_methodsPanels().length;
-  if(!n&&!_crvMethodsSentences().length){ toast('No image panels to describe','warn'); return; }   // a figure of charts alone has Methods when a curve was fitted
+  if(!n&&!_crvMethodsSentences().length&&!_elisaMethodsSentences().length){ toast('No image panels to describe','warn'); return; }   // a figure of charts alone has Methods when a curve was fitted
   if(opts&&opts.ask){ _genAskReplace('methods','Methods paragraph',()=>writeMethodsParagraph()); return; }
   render();                     // the resolution sentence reads this frame's panel cells
   _setGeneratedText('methods', generateMethodsParagraph());
@@ -31390,7 +31429,7 @@ function _crvFit4(xs0, ys0, opt){
     if(!r||!isFinite(r.ssr)) continue;
     if(!best||(r.conv&&!best.conv)||(r.conv===best.conv&&r.ssr<best.ssr*(1-1e-12))) best=r;
   }
-  if(!best||!best.conv) return none('noconv','the fit did not converge on these values');
+  if(!best||!best.conv) return none('noconv','the fit did not settle on a curve: these values do not define its two plateaus and its midpoint (often a curve still rising or falling at the last dose)');
   let [bottom, top, le, hill]=best.th;
   // the covariance s²(JᵀJ)⁻¹ over the free parameters, inverted on columns scaled to unit length
   const J=best.J, sc=free.map((_,a)=>Math.sqrt(J.reduce((s,r)=>s+r[a]*r[a],0)));
@@ -31477,6 +31516,8 @@ function _crvUnit(ch){
   return '';
 }
 const _crvMinus=t=>String(t).replace(/-/g,'−');
+// R² to three decimals, four when three would round a fit that is not perfect up to 1.000.
+const _crvR2=v=>v<1&&v>=0.9995?(Math.floor(v*1e4)/1e4).toFixed(4):v.toFixed(3);
 // "EC50 = 1.28 nM (95 % CI 1.04–1.57)"
 function _crvMid(f, u){ return `${f.what} = ${_crvNum(f.ec50)}${u?' '+u:''} (95 % CI ${_crvNum(f.ciLo)}–${_crvNum(f.ciHi)})`; }
 // "four-parameter logistic", and what was fixed.
@@ -31492,7 +31533,7 @@ function _crvCaption(el){
   const ch=el.chart, u=_crvUnit(ch), many=R.length>1, bits=[];
   const ok=R.filter(r=>r.fit.status==='ok'), drawn=R.filter(r=>_crvDrawn(r.fit));
   const reps=R.some(r=>r.fit.n>r.fit.nDoses), n0=R.reduce((s,r)=>s+(r.fit.n0||0),0), xlog=!!(ch.axes&&ch.axes.x&&ch.axes.x.log);
-  const one=r=>{ const f=r.fit; return `${_crvMid(f,u)}, Hill slope ${_crvMinus(_crvNum(f.hill))}, R² = ${f.r2.toFixed(3)}, n = ${f.n}`; };
+  const one=r=>{ const f=r.fit; return `${_crvMid(f,u)}, Hill slope ${_crvMinus(_crvNum(f.hill))}, R² = ${_crvR2(f.r2)}, n = ${f.n}`; };
   const nm=r=>_rtText(r.name);
   if(drawn.length){
     let s=`${drawn.length>1?'Curves':'Curve'}: ${_crvModelWords(ch.fit)} fit${drawn.length>1?'s':''} to ${reps?'the individual values (replicates are not averaged)':'the values'}`;
@@ -31545,14 +31586,15 @@ function _crvCSV(el){
 }
 // Compliance: every chart with a curve fit — each series fitted, given no midpoint, or not fitted.
 function _crvComplianceRow(){
-  const L=_figureCharts().map(el=>({el, R:_crvFits(el)})).filter(q=>q.R&&q.R.length);
-  if(!L.length) return null;
-  let bad=false;
+  const L=_figureCharts().map(el=>({el, R:_crvFits(el)})).filter(q=>q.R&&q.R.length), PN=_elisaComplianceNotes();
+  if(!L.length&&!PN.notes.length) return null;
+  let bad=PN.bad;
   const notes=L.map(({el,R})=>{ const u=_crvUnit(el.chart), many=R.length>1;
     return `${esc(_crvChartName(el))}: `+R.map(r=>{ const f=r.fit, n=many?esc(_rtText(r.name))+' — ':'';
       if(f.status==='ok') return `${n}${f.what} ${_crvNum(f.ec50)}${u?' '+esc(u):''} (95 % CI ${_crvNum(f.ciLo)}–${_crvNum(f.ciHi)}) ✓`;
       bad=true; return f.status==='flag'?`${n}no ${f.what} is given: ${esc(f.why)} (the caption says so)`:`${n}not fitted: ${esc(f.why)} (no curve is drawn; the caption says so)`; }).join('; '); });
-  return {label:'Curve fits', ok:!bad, warn:bad, note:notes.join(' · ')+(bad?' — add doses that reach both plateaus; or, in the Chart dialog, fix a plateau the data are normalised to (bottom = 0, top = 100) or untick the fit':'')};
+  const fitBad=bad&&L.some(q=>q.R.some(r=>r.fit.status!=='ok'));
+  return {label:'Curve fits', ok:!bad, warn:bad, note:notes.concat(PN.notes).join(' · ')+(fitBad?' — add doses that reach both plateaus; or, in the Chart dialog, fix a plateau the data are normalised to (bottom = 0, top = 100) or untick the fit':'')};
 }
 // The Chart dialog's table of the draft's fits, under the fit's options.
 function _crvDialogHtml(el){
@@ -31562,7 +31604,7 @@ function _crvDialogHtml(el){
   const reps=R.some(r=>r.fit.n>r.fit.nDoses), n0=R.reduce((s,r)=>s+(r.fit.n0||0),0), neg=R.reduce((s,r)=>s+(r.fit.nNeg||0),0);
   let h='';
   R.forEach(r=>{ const f=r.fit, sw=`<span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${esc(r.color)};margin-right:4px"></span>`, nm=`${sw}${esc(_rtText(r.name))}`;
-    if(f.status==='ok') h+=`<div data-crv="ok" style="margin:2px 0">${nm} — <b>${f.what} = ${_crvNum(f.ec50)}${u?' '+esc(u):''}</b> (95 % CI ${_crvNum(f.ciLo)}–${_crvNum(f.ciHi)})<br><span style="margin-left:12px;color:var(--muted)">Hill slope ${_crvMinus(_crvNum(f.hill))} · top ${_crvMinus(_crvNum(f.top))} · bottom ${_crvMinus(_crvNum(f.bottom))} · R² ${f.r2.toFixed(3)} · n = ${f.n}</span></div>`;
+    if(f.status==='ok') h+=`<div data-crv="ok" style="margin:2px 0">${nm} — <b>${f.what} = ${_crvNum(f.ec50)}${u?' '+esc(u):''}</b> (95 % CI ${_crvNum(f.ciLo)}–${_crvNum(f.ciHi)})<br><span style="margin-left:12px;color:var(--muted)">Hill slope ${_crvMinus(_crvNum(f.hill))} · top ${_crvMinus(_crvNum(f.top))} · bottom ${_crvMinus(_crvNum(f.bottom))} · R² ${_crvR2(f.r2)} · n = ${f.n}</span></div>`;
     else h+=`<div data-crv="${f.status}" style="margin:2px 0">${nm} — <span style="color:var(--warn)">⚠ ${f.status==='flag'?`no ${f.what} is given: ${esc(f.why)}. The curve is drawn as fitted; the caption and the compliance check say so.`:`not fitted: ${esc(f.why)}. No curve is drawn.`}</span></div>`; });
   const say=[`y = bottom + (top − bottom) / (1 + (x / EC50)^(−Hill slope)), unweighted, fitted to ${reps?'every replicate value, not the means':'the values as given'}`];
   if(n0) say.push(`the ${n0===1?'value':n0+' values'} at dose 0 ${n0===1?'is':'are'} in the fit${ch.axes&&ch.axes.x&&ch.axes.x.log?' (a log X cannot show them)':''}`);
@@ -31615,6 +31657,281 @@ function _crvCommand(){
   if(!gc('chart-crv')){ sc('chart-crv', true); sc('chart-fit', false); _chartReadControls(); _chartModalRefresh(); }
   toast('Dose–response fit (4PL) ticked in the Chart dialog — the table under it gives each EC50 or IC50; Apply keeps it','ok');
 }
+
+// ── ELISA from a plate: a standard curve and the concentrations read off it ──────────────
+// An endpoint plate as the reader wrote it (BioTek Gen5 "Results": ",1,2 … 12" over rows
+// A … H) is no table to chart: its wells are standards, blanks and samples, which only the
+// author can say. The Plate dialog takes the grid, lets the wells be marked (standards with
+// their concentrations — read from the file's "Standard Curve" block when it has one —
+// blanks, samples with a name and a dilution factor), fits the same four-parameter logistic
+// as a dose–response chart to the standard wells (_crvFit4: every well a point, a 0 standard
+// kept in the fit) and reads each sample well's concentration off the curve × its dilution.
+// A well reading outside the standards' range, or past one of the curve's plateaus, is given
+// no concentration and says why: nothing is extrapolated. It makes two ordinary charts — the
+// standard curve and the samples (mean ± SD of each sample's wells, points shown) — that
+// both carry the plate (ch.plate, with ch.plateRole 'std' or 'smp'), so marking the wells
+// again rewrites both in one undo step.
+function _elisaParse(text, name){
+  const lines=String(text||'').replace(/^﻿/,'').split(/\r\n|\n|\r/);
+  const dl=[',','\t',';'].map(d=>({d, n:lines.reduce((s,l)=>s+l.split(d).length-1,0)})).sort((a,b)=>b.n-a.n)[0].d;
+  const split=l=>{ const o=[]; let cur='', q=false;
+    for(let i=0;i<l.length;i++){ const c=l[i]; if(q){ if(c==='"'){ if(l[i+1]==='"'){ cur+='"'; i++; } else q=false; } else cur+=c; } else if(c==='"') q=true; else if(c===dl){ o.push(cur); cur=''; } else cur+=c; }
+    o.push(cur); return o.map(v=>v.trim()); };
+  const R=lines.map(split), num=v=>{ v=String(v??''); return /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(v)?parseFloat(v):(dl!==','&&/^[+-]?\d+,\d+$/.test(v)?parseFloat(v.replace(',','.')):NaN); };
+  let g=-1, n=0;
+  for(let i=0;i<R.length&&g<0;i++){ const r=R[i]; if(r[0]!==''||r[1]!=='1') continue; let k=1; while(r[k+1]===String(k+1)) k++; if(k>=6){ g=i; n=k; } }
+  if(g<0) return null;
+  const od={}, reads=[]; let rows=0;
+  const note=v=>{ if(v&&!reads.includes(v)) reads.push(v); };
+  for(let i=g+1;i<R.length;i++){ const r=R[i], L=String(r[0]||'').toUpperCase();
+    if(L===String.fromCharCode(65+rows)){ for(let c=1;c<=n;c++){ const v=num(r[c]); if(isFinite(v)) od[L+c]=v; } note(r[n+1]); rows++; }
+    else if(L===''&&rows>0&&r.slice(1,n+1).some(v=>isFinite(num(v)))) note(r[n+1]);   // another read of the same plate row (a second wavelength): named, not used
+    else if(rows>0) break; }
+  if(rows<2||!Object.keys(od).length) return null;
+  // the reader's own list of standards: "Standard Curve" / "Well, Conc/Dil, 450" / "A1,1000,2.808" …
+  const std={}, sc=R.findIndex(r=>/^standard\s*curve/i.test(r[0]||''));
+  if(sc>=0){ let h=sc+1; while(h<R.length&&h<sc+4&&!/^well/i.test(R[h][0]||'')) h++;
+    if(h<R.length&&/^well/i.test(R[h][0]||'')){ const ci=R[h].findIndex(v=>/^conc/i.test(v));
+      for(let i=h+1;i<R.length;i++){ const w=/^([A-Pa-p])0?(\d{1,2})$/.exec(R[i][0]||''); if(!w) break; const c=num(R[i][ci>0?ci:1]); if(isFinite(c)&&c>=0) std[w[1].toUpperCase()+(+w[2])]=c; } } }
+  const gen5=R.slice(0,g).some(r=>/^(software version|reader type|reader serial number)/i.test(r[0]||''));
+  return {name:String(name||''), rows, cols:n, od, read:reads[0]||'', otherReads:reads.slice(1), std, reader:gen5?'BioTek Gen5':''};
+}
+// A new plate from a parsed file: the file's own standards marked, nothing else.
+function _elisaNew(P){
+  const wells={}; Object.keys(P.std||{}).forEach(w=>{ if(P.od[w]!=null) wells[w]={r:'std', c:P.std[w]}; });
+  return {id:'pl'+Date.now().toString(36)+Math.floor(Math.random()*1e4), name:P.name, rows:P.rows, cols:P.cols, od:P.od, read:P.read, otherReads:P.otherReads, reader:P.reader,
+    wells, unit:'', stdFromFile:Object.keys(wells).length};
+}
+const _elisaOrder=(a,b)=>a.charCodeAt(0)-b.charCodeAt(0)||(+a.slice(1))-(+b.slice(1));
+// "A1, A2, B1" → "A1–B2" when the wells fill a rectangle, else the list.
+function _elisaWellsWords(ws){
+  ws=ws.slice().sort(_elisaOrder); if(ws.length<3) return ws.join(', ');
+  const rs=[...new Set(ws.map(w=>w[0]))].sort(), cs=[...new Set(ws.map(w=>+w.slice(1)))].sort((a,b)=>a-b);
+  const full=rs.length*cs.length===ws.length&&rs.every((r,i)=>!i||r.charCodeAt(0)===rs[i-1].charCodeAt(0)+1)&&cs.every((c,i)=>!i||c===cs[i-1]+1);
+  return full?`${rs[0]}${cs[0]}–${rs[rs.length-1]}${cs[cs.length-1]}`:ws.join(', ');
+}
+// Everything the plate gives: the blank, the standards and their fit, each sample.
+function _elisaCompute(pl){
+  const W=pl.wells||{}, od=pl.od||{}, ws=Object.keys(W).filter(w=>od[w]!=null&&isFinite(od[w])).sort(_elisaOrder), u=pl.unit?' '+pl.unit:'';
+  const bl=ws.filter(w=>W[w].r==='blank'), blank=bl.length?bl.reduce((s,w)=>s+od[w],0)/bl.length:0;
+  const std=ws.filter(w=>W[w].r==='std'&&isFinite(+W[w].c)&&+W[w].c>=0).map(w=>({well:w, conc:+W[w].c, od:od[w]-blank}));
+  const fit=std.length?_crvFit4(std.map(s=>s.conc), std.map(s=>s.od), {}):{status:'none', code:'few', why:'no standard wells are marked'};
+  const pos=std.filter(s=>s.conc>0).map(s=>s.conc), lo=pos.length?Math.min(...pos):NaN, hi=pos.length?Math.max(...pos):NaN, can=_crvDrawn(fit);
+  const rec=can?std.filter(s=>s.conc>0).map(s=>{ const x=_crvX(fit,s.od); return x==null?NaN:100*x/s.conc; }).filter(isFinite):[];
+  const by=new Map(), f=v=>_crvNum(v);
+  // (samples in the order they were marked — the wells' own order in the plate object — each one's wells in plate order)
+  Object.keys(W).filter(w=>ws.includes(w)&&W[w].r==='smp').forEach(w=>{
+    const nm=String(W[w].n||'Sample'), d=+W[w].d>0?+W[w].d:1, y=od[w]-blank; let conc=null, flag='';
+    if(!can) flag='no standard curve';
+    else { const x=_crvX(fit,y);
+      if(x==null){ const high=fit.rising?y>=Math.max(fit.top,fit.bottom):y<=Math.min(fit.top,fit.bottom);
+        flag=high?`past the curve’s upper plateau (> ${f(hi*d)}${u})`:`at or past the curve’s lower plateau (< ${f(lo*d)}${u})`; }
+      else if(x>hi*(1+1e-9)) flag=`above the highest standard (> ${f(hi*d)}${u})`;
+      else if(x<lo*(1-1e-9)) flag=`below the lowest standard (< ${f(lo*d)}${u})`;
+      else conc=x*d; }
+    if(!by.has(nm)) by.set(nm,{name:nm, wells:[]}); by.get(nm).wells.push({well:w, od:y, raw:od[w], d, conc, flag}); });
+  const samples=[...by.values()].map(s=>{ s.wells.sort((a,b)=>_elisaOrder(a.well,b.well)); const v=s.wells.filter(q=>q.conc!=null).map(q=>q.conc); return Object.assign(s,{n:v.length, mean:v.length?_mean(v):null, sd:v.length>1?_sd(v):null, out:s.wells.length-v.length}); });
+  return {blank, nBlank:bl.length, blankWells:bl, std, fit, lo, hi, can, rec, samples, nOut:samples.reduce((s,q)=>s+q.out,0), nSmp:samples.reduce((s,q)=>s+q.wells.length,0)};
+}
+// The two charts' tables, from the plate.
+function _elisaTables(pl, C){
+  const u=pl.unit?` (${pl.unit})`:'', a=`Absorbance${/^\d{3}$/.test(pl.read||'')?` (${pl.read} nm)`:''}`;
+  return {
+    std:{columns:[`Concentration${u}`, 'Standards'], rows:C.std.map(s=>[s.conc, +s.od.toFixed(6)])},
+    smp:{columns:['Sample', 'Well', a+(C.nBlank?', blank subtracted':''), 'Dilution', `Concentration${u}`, 'Out of range'],
+      rows:C.samples.flatMap(s=>s.wells.map(q=>[s.name, q.well, +q.od.toFixed(6), q.d, q.conc==null?'':+q.conc.toPrecision(6), q.flag]))},
+    yTitle:a+(C.nBlank?', blank subtracted':''), xTitle:`Concentration${u}` };
+}
+// The charts a plate has made, wherever they are.
+function _elisaCharts(id){ const L=_allCharts().filter(e=>e.chart.plate&&e.chart.plate.id===id); return {std:L.find(e=>e.chart.plateRole==='std')||null, smp:L.find(e=>e.chart.plateRole==='smp')||null}; }
+let _elisa=null;      // the Plate dialog's state: {plate, sel:Set, anchor, existing}
+function _elisaOpen(plate){
+  const m=document.getElementById('elisa-modal'); if(!m) return;
+  const ex=_elisaCharts(plate.id);
+  _elisa={plate:JSON.parse(JSON.stringify(plate)), sel:new Set(), anchor:null, existing:!!(ex.std||ex.smp)};
+  sv('elisa-unit', _elisa.plate.unit||'');
+  document.getElementById('elisa-apply').textContent=_elisa.existing?'Update the charts':'Make the charts';
+  m.classList.add('open'); _elisaRender();
+}
+function closeElisaModal(){ const m=document.getElementById('elisa-modal'); if(m) m.classList.remove('open'); _elisa=null; }
+function _elisaFromFile(){
+  const inp=document.createElement('input'); inp.type='file'; inp.accept='.csv,.tsv,.txt,text/csv,text/plain';
+  inp.onchange=()=>{ const f=inp.files&&inp.files[0]; if(!f) return;
+    _readTextFile(f).then(r=>{ const P=_elisaParse(r.text, f.name);
+      if(!P){ toast(`${f.name} holds no plate grid FigureLab can find: it looks for a row “,1,2,3 …” over rows A, B, C … (a plate reader’s endpoint export, such as BioTek Gen5’s Results block)`,'err'); return; }
+      _elisaOpen(_elisaNew(P)); toast(_elisaOpenWords(P),'ok'); }, ()=>toast(`Could not read ${f.name}`,'err')); };
+  inp.click();
+}
+function _elisaOpenWords(P){
+  const n=Object.keys(P.std||{}).length;
+  return `${P.name?`“${P.name}”`:'This'} is a plate${P.reader?` from ${P.reader}`:''} (rows A–${String.fromCharCode(64+P.rows)} × columns 1–${P.cols}${P.read?`, read ${P.read}`:''}) — ${n?`its Standard Curve block gave ${n} standard wells and their concentrations; `:''}mark the ${n?'':'standards, '}blanks and samples in the Plate dialog to fit the standard curve and read the concentrations`;
+}
+// ⌘K "ELISA": the plate of the selected (or only) plate chart again, else a file to read.
+function _elisaCommand(){
+  const L=_allCharts().filter(e=>e.chart.plate); let el=_selectedChartEl();
+  if(!el&&layoutMode!=='freeform'){ const p=images[selectedPanel]; if(p&&p.type==='chart') el=p; }
+  const pick=el&&el.chart.plate?el:(new Set(L.map(e=>e.chart.plate.id)).size===1?L[0]:null);
+  if(pick){ _elisaOpen(pick.chart.plate); return; }
+  _elisaFromFile();
+}
+function _elisaWellAt(r,c){ return String.fromCharCode(65+r)+(c+1); }
+function _elisaSelWords(){ const E=_elisa; return E&&E.sel.size?`${_elisaWellsWords([...E.sel])} (${E.sel.size} well${E.sel.size>1?'s':''})`:'no wells'; }
+function _elisaRender(){
+  const E=_elisa; if(!E) return; const pl=E.plate, W=pl.wells, box=document.getElementById('elisa-grid');
+  const col={std:'rgba(0,114,178,.28)', blank:'rgba(128,128,128,.35)', smp:'rgba(0,158,115,.26)'};
+  let h='<table style="border-collapse:collapse;font-size:10px;user-select:none" id="elisa-table"><tr><th></th>'+Array.from({length:pl.cols},(_,c)=>`<th data-col="${c}" style="cursor:pointer;padding:1px 3px;color:var(--muted)" title="Select column ${c+1}">${c+1}</th>`).join('')+'</tr>';
+  for(let r=0;r<pl.rows;r++){ h+=`<tr><th data-row="${r}" style="cursor:pointer;padding:0 4px;color:var(--muted)" title="Select row ${String.fromCharCode(65+r)}">${String.fromCharCode(65+r)}</th>`;
+    for(let c=0;c<pl.cols;c++){ const w=_elisaWellAt(r,c), q=W[w], v=pl.od[w], sel=E.sel.has(w);
+      const tag=!q?'':q.r==='std'?`S ${_crvNum(+q.c)}`:q.r==='blank'?'blank':esc(String(q.n||'Sample'))+(+q.d>1?` ×${q.d}`:'');
+      h+=`<td data-well="${w}" data-role="${q?q.r:''}" title="${w}${v==null?': no value':`: ${v}`}${q?` — ${q.r==='std'?`standard, ${q.c}${pl.unit?' '+esc(pl.unit):''}`:q.r==='blank'?'blank':`sample ${esc(String(q.n||''))}, dilution × ${q.d||1}`}`:''}" style="border:1px solid var(--border);${sel?'outline:2px solid var(--accent);outline-offset:-2px;':''}background:${q?col[q.r]:'transparent'};padding:1px 3px;min-width:44px;max-width:60px;height:26px;text-align:center;cursor:pointer;line-height:1.15;overflow:hidden"><div>${v==null?'—':(+v).toFixed(3)}</div><div style="font-size:8px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${tag||'&nbsp;'}</div></td>`; }
+    h+='</tr>'; }
+  box.innerHTML=h+'</table>';
+  document.getElementById('elisa-sel').textContent=`Selected: ${_elisaSelWords()}`;
+  document.getElementById('elisa-file').textContent=[pl.name, pl.reader, pl.read?`read ${pl.read}`:'', `${pl.rows} × ${pl.cols} wells`, pl.otherReads&&pl.otherReads.length?`⚠ only the first read is used — ${pl.otherReads.join(', ')} left out`:'', pl.stdFromFile?`${pl.stdFromFile} standard wells and their concentrations read from the file’s Standard Curve block`:''].filter(Boolean).join(' · ');
+  _elisaResult();
+}
+function _elisaPaintSel(){
+  const E=_elisa; if(!E) return;
+  document.querySelectorAll('#elisa-grid td[data-well]').forEach(td=>{ const on=E.sel.has(td.dataset.well); td.style.outline=on?'2px solid var(--accent)':''; td.style.outlineOffset=on?'-2px':''; });
+  document.getElementById('elisa-sel').textContent=`Selected: ${_elisaSelWords()}`;
+}
+// The dialog's result: the standard curve's fit, the blank, each sample.
+function _elisaResult(){
+  const E=_elisa, o=document.getElementById('elisa-out'); if(!E||!o) return;
+  const pl=E.plate, C=_elisaCompute(pl), u=pl.unit?' '+esc(pl.unit):'', f=C.fit, warn=t=>`<span style="color:var(--warn)">⚠ ${t}</span>`;
+  let h='';
+  if(!C.std.length) h+=warn('No standards yet: select the standard wells, type the first concentration and the dilution factor, and press Standards.');
+  else if(!C.can) h+=`<div data-elisa="nofit">${warn(`The standard curve is not fitted — ${esc(f.why)}. No concentration is read.`)}</div>`;
+  else { h+=`<div data-elisa="fit"><b>Standard curve</b> (4PL, ${C.std.length} wells, ${_crvNum(C.lo)}–${_crvNum(C.hi)}${u}): midpoint ${_crvNum(f.ec50)}${u} · Hill slope ${_crvMinus(_crvNum(f.hill))} · top ${_crvNum(f.top)} · bottom ${_crvMinus(_crvNum(f.bottom))} · R² ${_crvR2(f.r2)}${C.rec.length?` · standards read back at ${Math.min(...C.rec).toFixed(0)}–${Math.max(...C.rec).toFixed(0)} % of nominal`:''}</div>`;
+    if(f.status==='flag') h+=`<div>${warn(`The curve’s midpoint is not placed by the standards (${esc(f.why)}): concentrations are read only between the lowest and highest standard, where the curve follows the wells.`)}</div>`; }
+  h+=`<div style="color:var(--muted)">${C.nBlank?`Blank: mean of ${C.nBlank} well${C.nBlank>1?'s':''} (${C.blank.toFixed(3)}) subtracted from every well.`:'No blank wells: absorbances are used as read (a 0 standard is a point of the curve).'}</div>`;
+  if(!C.samples.length) h+=`<div style="color:var(--muted)">No samples yet: select their wells, type a name and a dilution factor, and press Samples.</div>`;
+  else { h+='<table style="border-collapse:collapse;margin-top:3px" id="elisa-samples"><tr style="color:var(--muted)"><td style="padding-right:8px">Sample</td><td style="padding-right:8px">wells</td><td style="padding-right:8px">× dil.</td><td>concentration (mean ± SD of the wells)</td></tr>'
+    +C.samples.map(s=>`<tr data-sample="${esc(s.name)}"><td style="padding-right:8px">${esc(s.name)}</td><td style="padding-right:8px">${s.wells.map(q=>q.well).join(', ')}</td><td style="padding-right:8px">${[...new Set(s.wells.map(q=>q.d))].join(', ')}</td><td>${s.n?`${_crvNum(s.mean)}${s.sd!=null?` ± ${_crvNum(s.sd)}`:''}${u} (n = ${s.n})`:''}${s.out?` ${warn(`${s.out===s.wells.length?(s.out>1?'every well':'the well'):`${s.out} of ${s.wells.length} wells`} out of range, not reported: ${esc([...new Set(s.wells.filter(q=>q.flag).map(q=>q.flag))].join('; '))}`)}`:''}</td></tr>`).join('')+'</table>'; }
+  o.innerHTML=h;
+}
+// Selecting wells: click, drag across, shift-click to the far corner; a header selects its row or column.
+(function wireElisa(){
+  const g=document.getElementById('elisa-grid'); if(!g) return;
+  let down=false;
+  const rc=w=>[w.charCodeAt(0)-65, +w.slice(1)-1];
+  const box=(a,b)=>{ const [r1,c1]=rc(a), [r2,c2]=rc(b), s=new Set(); for(let r=Math.min(r1,r2);r<=Math.max(r1,r2);r++) for(let c=Math.min(c1,c2);c<=Math.max(c1,c2);c++) s.add(_elisaWellAt(r,c)); return s; };
+  g.addEventListener('mousedown', e=>{ const E=_elisa; if(!E) return; const td=e.target.closest('[data-well]'), th=e.target.closest('th[data-row], th[data-col]');
+    if(th){ const pl=E.plate; E.sel=th.dataset.row!=null?box(_elisaWellAt(+th.dataset.row,0), _elisaWellAt(+th.dataset.row,pl.cols-1)):box(_elisaWellAt(0,+th.dataset.col), _elisaWellAt(pl.rows-1,+th.dataset.col)); E.anchor=null; _elisaPaintSel(); return; }
+    if(!td) return; e.preventDefault(); const w=td.dataset.well;
+    if(e.shiftKey&&E.anchor) E.sel=box(E.anchor,w); else { E.anchor=w; E.sel=new Set([w]); down=true; }
+    _elisaPaintSel(); });
+  // (the selection is painted on the cells as they are: redrawing the table under the pointer would fire mouseover again)
+  g.addEventListener('mouseover', e=>{ const E=_elisa; if(!E||!down||!E.anchor) return; if(!(e.buttons&1)){ down=false; return; }
+    const td=e.target.closest('[data-well]'); if(!td) return; E.sel=box(E.anchor, td.dataset.well); _elisaPaintSel(); });
+  document.addEventListener('mouseup', ()=>{ down=false; });
+  const u=document.getElementById('elisa-unit'); if(u) u.addEventListener('input', ()=>{ if(_elisa){ _elisa.plate.unit=u.value.trim(); _elisaRender(); } });
+})();
+// Mark the selected wells. Standards: the first concentration at the top row (or the left
+// column) of the selection, divided by the factor at each step; the wells beside it at each
+// step are its replicates. Samples: one name per row of the selection (replicates side by
+// side), per column (stacked), or one sample for all of it.
+function _elisaMark(role){
+  const E=_elisa; if(!E) return; const pl=E.plate, ws=[...E.sel].sort(_elisaOrder);
+  if(!ws.length){ toast('Select wells on the plate first: click one, drag across several, or click a row letter or column number','warn'); return; }
+  const rows=[...new Set(ws.map(w=>w[0]))].sort(), cols=[...new Set(ws.map(w=>+w.slice(1)))].sort((a,b)=>a-b);
+  if(role==='clear'){ ws.forEach(w=>delete pl.wells[w]); toast(`${_elisaSelWords()} cleared`,'ok'); }
+  else if(role==='blank'){ ws.forEach(w=>{ delete pl.wells[w]; pl.wells[w]={r:'blank'}; }); toast(`${_elisaSelWords()} marked as blank — their mean is subtracted from every well`,'ok'); }
+  else if(role==='std'){
+    const c0=parseFloat(gv('elisa-std-top')), k=parseFloat(gv('elisa-std-factor')), down=gv('elisa-std-dir')!=='across';
+    if(!(c0>0)){ toast('Type the first standard’s concentration (the highest, as a number above 0) before pressing Standards','warn'); return; }
+    if(!(k>1)){ toast('Type the dilution factor between standards as a number above 1 (2 for a two-fold series)','warn'); return; }
+    const steps=down?rows:cols;
+    ws.forEach(w=>{ const i=down?rows.indexOf(w[0]):cols.indexOf(+w.slice(1)); delete pl.wells[w]; pl.wells[w]={r:'std', c:+(c0/Math.pow(k,i)).toPrecision(10)}; });
+    pl.stdFromFile=0;
+    toast(`${_elisaSelWords()} marked as standards: ${_crvNum(c0)} ${down?`in row ${rows[0]}`:`in column ${cols[0]}`}, ÷ ${k} each ${down?'row':'column'} down to ${_crvNum(c0/Math.pow(k,steps.length-1))}${pl.unit?' '+pl.unit:''} (${steps.length} concentrations, ${ws.length/steps.length===Math.round(ws.length/steps.length)?ws.length/steps.length:'up to '+Math.ceil(ws.length/steps.length)} well${ws.length/steps.length>1?'s':''} each)`,'ok'); }
+  else if(role==='smp'){
+    const base=gv('elisa-smp-name').trim(), d=parseFloat(gv('elisa-smp-dil')), how=gv('elisa-smp-rep');
+    if(!base){ toast('Type the sample’s name before pressing Samples (several rows at once are numbered: WT 1, WT 2 …; or type one name per sample, separated by commas)','warn'); return; }
+    if(!(d>0)){ toast('Type the dilution factor as a number above 0 (1 for undiluted samples)','warn'); return; }
+    const groups=how==='one'?[ws]:how==='stacked'?cols.map(c=>ws.filter(w=>+w.slice(1)===c)):rows.map(r=>ws.filter(w=>w[0]===r));
+    const list=base.split(',').map(t=>t.trim()).filter(Boolean), names=groups.map((g,i)=>list.length===groups.length?list[i]:groups.length>1?`${base} ${i+1}`:base);
+    groups.forEach((g,i)=>g.forEach(w=>{ delete pl.wells[w]; pl.wells[w]={r:'smp', n:names[i], d}; }));
+    toast(`${_elisaSelWords()} marked as ${groups.length>1?`${groups.length} samples (${names[0]} … ${names[names.length-1]}), ${ws.length/groups.length===Math.round(ws.length/groups.length)?ws.length/groups.length+' wells each':'their wells '+(how==='stacked'?'stacked':'side by side')}`:`sample ${names[0]} (${ws.length} well${ws.length>1?'s':''})`}, dilution × ${d}`,'ok'); }
+  _elisaRender();
+}
+// Make the two charts, or rewrite them: one undo step.
+function applyElisaModal(){
+  const E=_elisa; if(!E) return; const pl=E.plate; pl.unit=gv('elisa-unit').trim();
+  const C=_elisaCompute(pl), T=_elisaTables(pl, C);
+  if(!C.std.length){ toast('Mark the standard wells first: select them, type the first concentration and the dilution factor, press Standards','warn'); return; }
+  const ex=_elisaCharts(pl.id), src={source:'plate', sourceName:pl.name};
+  const outer=_importStep===null; if(outer) _importStep='pending';
+  try{
+    if(ex.std||ex.smp) _importUndo();
+    const put=(el, role, tab, make)=>{
+      if(!el){ const ch=_defaultChart(role==='std'?'scatter':'bar'); make(ch); ch.data=Object.assign({columns:tab.columns, rows:tab.rows}, src); ch.plate=JSON.parse(JSON.stringify(pl)); ch.plateRole=role;
+        const nm=`${pl.name||'plate'} — ${role==='std'?'standard curve':'samples'}`;
+        if(layoutMode!=='freeform') return _addDataPanel('chart', ch, 380, 280, nm);
+        const Wc=canvasLogicalW||1200, Hc=canvasLogicalH||900; addFreeformElement({type:'chart', x:Math.round(Wc/2-380+(role==='std'?0:400)), y:Math.round(Hc/2-140), w:380, h:280, chart:ch, label:nm});
+        return freeformElements[freeformElements.length-1]; }
+      // the charts keep their names, colours and settings; the table, the titles the plate gave and the plate are rewritten
+      // (an axis title the plate gave follows the plate — its unit, "blank subtracted"; one typed over it stays)
+      const ch=el.chart, T0=ch.plate?_elisaTables(ch.plate, _elisaCompute(ch.plate)):null;
+      if(T0&&role==='std'){ if(ch.axes.x.title===T0.xTitle) ch.axes.x.title=T.xTitle; if(ch.axes.y.title===T0.yTitle) ch.axes.y.title=T.yTitle; }
+      if(T0&&role==='smp'&&ch.axes.y.title===T0.smp.columns[4]) ch.axes.y.title=T.smp.columns[4];
+      ch.data=Object.assign({}, ch.data, {columns:tab.columns, rows:tab.rows}, src); delete ch.data.edited; ch.plate=JSON.parse(JSON.stringify(pl)); ch.plateRole=role;
+      el._chartKey=''; el._chartStat=null; if(_isDataPanel(el)) _dataPanelRefresh(el, true); return el; };
+    put(ex.std, 'std', T.std, ch=>{ ch.mapping.xCol=0; ch.mapping.yCols=[1]; ch.axes.x.log=true; ch.axes.x.title=T.xTitle; ch.axes.y.title=T.yTitle; ch.fit.curve=true; ch.style.showLegend=false; });
+    if(C.samples.length||ex.smp) put(ex.smp, 'smp', T.smp, ch=>{ ch.mapping.xCol=0; ch.mapping.yCols=[4]; ch.mapping.layout='xcol'; ch.error='sd'; ch.style.showPoints=true; ch.axes.y.title=T.smp.columns[4]; ch.style.showLegend=false; });
+  } finally { if(outer) _importStep=null; }
+  logAction('elisaPlate',{standards:C.std.length, samples:C.samples.length, outOfRange:C.nOut});
+  const was=E.existing; closeElisaModal(); _samplePinSync();
+  if(layoutMode==='freeform'){ updateFreeformElemList(); if(typeof drawFreeformOverlay==='function') drawFreeformOverlay(); } else renderImgList();
+  scheduleRender(0);
+  const now=_elisaCharts(pl.id), L=e=>e?(_isDataPanel(e)?`panel ${_rtText(formatLabel(e.label))||'?'}`:`“${e.label}”`):'';
+  toast(`${was?'Plate marked again — both charts updated':'Plate read'}: the standard curve (${C.std.length} wells${C.can?`, R² ${_crvR2(C.fit.r2)}`:', not fitted'}) is ${L(now.std)}${now.smp?` and ${C.samples.length} sample${C.samples.length===1?'':'s'} ${C.samples.length===1?'is':'are'} ${L(now.smp)}`:' — no samples marked yet'}${C.nOut?` — ${C.nOut} of ${C.nSmp} sample wells out of range, not reported`:''}${C.can?'':` — ${C.fit.why}`}`, C.nOut||!C.can?'warn':'ok');
+}
+// What a plate chart adds to its caption.
+function _elisaCaption(el){
+  const ch=el.chart, pl=ch.plate; if(!pl||!ch.plateRole) return [];
+  const C=_elisaCompute(pl), u=pl.unit?' '+pl.unit:'', out=[];
+  if(ch.plateRole==='std'){
+    out.push(`Standards: ${C.std.length} wells (${_elisaWellsWords(C.std.map(s=>s.well))}) of the plate${C.nBlank?`; the mean of ${C.nBlank} blank well${C.nBlank>1?'s':''} (${_elisaWellsWords(C.blankWells)}) was subtracted from every well`:''}.`);
+  } else {
+    const ex=_elisaCharts(pl.id), sn=ex.std&&_isDataPanel(ex.std)&&_rtText(formatLabel(ex.std.label));
+    if(C.can) out.push(`Concentrations were read off the plate’s four-parameter logistic standard curve${sn?` (${sn})`:''}, standards ${_crvNum(C.lo)}–${_crvNum(C.hi)}${u}, and multiplied by each sample’s dilution factor${C.nBlank?', after subtracting the blank':''}; bars are the wells of each sample.`);
+    else out.push(`[⚠ The standard curve is not fitted — ${C.fit.why}: no concentration is read.]`);
+    const bad=C.samples.filter(s=>s.out);
+    if(C.can&&bad.length) out.push(`[⚠ ${C.nOut} of ${C.nSmp} sample wells read outside the standard curve and are given no concentration: ${bad.map(s=>`${s.name} (${s.wells.filter(q=>q.flag).map(q=>`${q.well} ${q.flag}`).join('; ')})`).join('; ')}. Nothing is extrapolated — dilute or concentrate these samples and run them again.]`);
+  }
+  return out;
+}
+function _elisaMethodsSentences(){
+  const L=_figureCharts().filter(e=>e.chart.plate&&e.chart.plateRole==='smp'), S=[];
+  L.forEach(el=>{ const pl=el.chart.plate, C=_elisaCompute(pl), u=pl.unit?' '+pl.unit:''; if(!C.can) return;
+    const ex=_elisaCharts(pl.id), shown=ex.std&&_figureCharts().includes(ex.std);
+    S.push(`Concentrations in chart ${_crvChartName(el)} were read off a four-parameter logistic standard curve${shown?` (chart ${_crvChartName(ex.std)})`:''} fitted${shown?' as above':` in FigureLab v${APP_VERSION} by unweighted least squares`} to the ${C.std.length} standard wells of ${pl.name||'the plate'}${pl.reader?` (${pl.reader}${pl.read?`, ${pl.read}`:''})`:''} (${_crvNum(C.lo)}–${_crvNum(C.hi)}${u}${C.std.some(s=>s.conc===0)?', with the 0 standard':''}; R² = ${_crvR2(C.fit.r2)})${C.nBlank?`, after subtracting the mean of ${C.nBlank} blank well${C.nBlank>1?'s':''} from every well`:''}, each well on its own, and multiplied by the sample’s dilution factor; wells reading outside the range of the standards were given no concentration${C.nOut?` (${C.nOut} of ${C.nSmp} wells)`:''}.`); });
+  return S;
+}
+// The source data's header lines for a plate chart.
+function _elisaCSVHead(el){
+  const ch=el.chart, pl=ch.plate; if(!pl||!ch.plateRole) return [];
+  const C=_elisaCompute(pl), u=pl.unit?' '+pl.unit:'';
+  const L=[`# Plate: ${pl.name||'(unnamed)'}${pl.reader?` (${pl.reader}${pl.read?`, read ${pl.read}`:''})`:''}; ${C.std.length} standard wells${C.nBlank?`; blank = mean of ${C.nBlank} wells (${_elisaWellsWords(C.blankWells)}) = ${+C.blank.toFixed(6)}, subtracted from every well`:'; no blank subtracted'}`];
+  if(ch.plateRole==='smp') L.push(C.can?`# Concentration = the dose at which the standard curve (4PL: bottom ${+C.fit.bottom.toPrecision(7)}, top ${+C.fit.top.toPrecision(7)}, midpoint ${+C.fit.ec50.toPrecision(7)}, Hill slope ${+C.fit.hill.toPrecision(7)}) takes the well's absorbance, x dilution; a well outside the standards (${_crvNum(C.lo)}-${_crvNum(C.hi)}${u}) or past a plateau has no concentration and says why under "Out of range" (${C.nOut} of ${C.nSmp} wells)`:`# WARNING: the standard curve is not fitted (${C.fit.why}): no concentration is read`);
+  return L;
+}
+// For the Curve fits compliance row: the sample wells a plate could not place.
+function _elisaComplianceNotes(){
+  const out=[]; let bad=false;
+  _figureCharts().filter(e=>e.chart.plate&&e.chart.plateRole==='smp').forEach(el=>{ const C=_elisaCompute(el.chart.plate), n=esc(_crvChartName(el));
+    if(!C.can){ bad=true; out.push(`${n}: the plate’s standard curve is not fitted (${esc(C.fit.why)}) — no concentration is read`); }
+    else if(C.nOut){ bad=true; out.push(`${n}: ${C.nOut} of ${C.nSmp} sample wells read outside the standard curve and are not reported (the caption names them) — dilute or concentrate and re-run, or mark the wells again (⌘K › ELISA)`); }
+    else out.push(`${n}: ${C.nSmp} sample wells inside the standards (${_crvNum(C.lo)}–${_crvNum(C.hi)}${el.chart.plate.unit?' '+esc(el.chart.plate.unit):''}) ✓`); });
+  return {notes:out, bad};
+}
+// The Chart dialog's line for a chart a plate made.
+function _elisaLinkNoteHtml(ch){
+  if(!ch||!ch.plate||!ch.plateRole) return '';
+  return `From the plate ${esc(ch.plate.name||'')} (${ch.plateRole==='std'?'its standard wells':'its sample wells, read off the standard curve'}): marking the wells again rewrites this table and its partner chart. <button class="btn" style="padding:0 6px;font-size:10px" onclick="_elisaReopenFromChart()" title="Close this dialog and open the plate: mark standards, blanks and samples again">✎ Plate layout…</button>`;
+}
+function _elisaReopenFromChart(){ const ch=_chartDraft; if(!ch||!ch.plate) return; const pl=ch.plate; cancelChartModal(); _elisaOpen(pl); }
 
 // ── Colour scales for heatmaps ──────────────────────────────────
 // Sequential defaults are perceptually ordered so darker = higher unambiguously.
@@ -31898,6 +32215,7 @@ function _chartTempLeftOut(ch){
 function _chartMissing(ch){
   if(!ch||['heatmap','survival'].includes(ch.kind)) return null;
   if(ch.link||ch.unlinked||(ch.data&&ch.data.source==='densitometry')) return null;   // n.d. lanes: the densitometry's own words
+  if(ch.plate&&ch.plateRole==='smp') return null;   // out-of-range wells: the plate's own words (_elisaCaption)
   const D=ch.data||{}, cols=D.columns||[], rows=D.rows||[], m=ch.mapping||{};
   const wide=!_chartNumericX(ch.kind)&&m.layout==='columns', xc=m.xCol??0, ec=new Set(Object.values(m.errCols||{}).map(Number));
   const yc=(m.yCols||[]).filter(i=>i<cols.length&&!ec.has(i)); if(!yc.length) return null;
@@ -33367,7 +33685,7 @@ function _csvSummaryNote(L){ return L&&L.length?`${L.length} summary row${L.leng
 function _csvSkipNote(P){ return (P.summary&&P.summary.length?' — '+_csvSummaryNote(P.summary):'')+(P.comments?` — ${P.comments} comment line${P.comments>1?'s':''} (#) over the table skipped`:'')+(P.cutBlock?`; the “${P.cutBlock}” block below it left out`:'')+(P.instrument?' — '+_csvInstrumentNote(P.instrument):''); }
 // A plate laid out as the plate, in words: why no chart is drawn from it, and what to add instead.
 function _csvPlateGridWhy(G, name){
-  return `${name?`“${name}” is`:'This is'} a plate layout${G.gen5?' from BioTek Gen5':''} (an endpoint read: rows A–${String.fromCharCode(64+G.rows)} × columns 1–${G.cols}${G.curve?', with a standard curve':''}), not a table FigureLab can chart — FigureLab does not fit standard curves. Compute the concentrations in your reader software (or Prism, Excel) and add that table: one row per sample, a group column and a value column`;
+  return `${name?`“${name}” is`:'This is'} a plate layout${G.gen5?' from BioTek Gen5':''} (an endpoint read: rows A–${String.fromCharCode(64+G.rows)} × columns 1–${G.cols}${G.curve?', with a standard curve':''}), not a table this chart can take — drop the file on the window (or ⌘K › ELISA) to mark its standards, blanks and samples, fit the standard curve and chart the concentrations`;
 }
 // What reading a plate reader's export skipped or turned (_parseDelimited), in words.
 function _csvInstrumentNote(I){
@@ -33400,7 +33718,11 @@ function _loadDataFile(f, fail, opts){
     try{
     const parsed=_parseDelimited(text);
     if(!parsed.columns.length || !parsed.rows.length){ (fail||toast)('That file had no readable rows','err'); return; }
-    if(parsed.plateGrid&&!parsed.instrument){ (fail||toast)(_csvPlateGridWhy(parsed.plateGrid, f.name),'err'); return; }
+    // A plate laid out as the plate: its wells are marked in the Plate dialog, which fits the
+    // standard curve and reads the samples (it used to be named and turned away, charts6-02).
+    if(parsed.plateGrid&&!parsed.instrument){ const PL=_elisaParse(text, f.name);
+      if(PL){ _elisaOpen(_elisaNew(PL)); toast(_elisaOpenWords(PL),'ok'); return; }
+      (fail||toast)(_csvPlateGridWhy(parsed.plateGrid, f.name),'err'); return; }
     const W=canvasLogicalW||parseInt((document.getElementById('fm-canvas-w')||{}).value)||1200;
     const H=canvasLogicalH||parseInt((document.getElementById('fm-canvas-h')||{}).value)||900;
     const w=380,h=280, ch=_defaultChart('bar');
@@ -34275,6 +34597,10 @@ function _chartModalRefresh(){
   const cat=_chartCategorical(k), numX=_chartNumericX(k), wide=cat&&ch.mapping.layout==='columns';
   show('chart-fit-wrap', numX, 'flex');
   show('chart-crv-wrap', numX, 'block'); show('chart-crv-opts', numX&&_crvOn(ch), 'inline-flex');
+  // A plate's standard curve is the curve its samples are read off: all four parameters free.
+  ['chart-crv-b0','chart-crv-t100','chart-crv-s1'].forEach(id=>{ const b=document.getElementById(id), lock=ch.plateRole==='std'; if(!b) return;
+    if(lock&&b.checked){ b.checked=false; delete ch.fit[{'chart-crv-b0':'bottom0','chart-crv-t100':'top100','chart-crv-s1':'slope1'}[id]]; }
+    b.disabled=lock; b.parentElement.style.opacity=lock?'0.5':''; if(lock) b.parentElement.dataset.t0=b.parentElement.dataset.t0||b.parentElement.title, b.parentElement.title='A plate’s standard curve is fitted with all four parameters free: the samples are read off this curve'; else if(b.parentElement.dataset.t0) b.parentElement.title=b.parentElement.dataset.t0; });
   show('chart-surv-wrap', k==='survival', 'flex');
   show('chart-heat-wrap', k==='heatmap', 'flex');
   show('chart-layout-wrap', cat, 'block');
@@ -34328,7 +34654,7 @@ function _chartModalRefresh(){
   const di=document.getElementById('chart-delim-info'); di.textContent=bits.join(' · ');
   di.style.color=/⚠/.test(di.textContent)?'var(--warn)':'';
   const ln=document.getElementById('chart-link-note');
-  if(ln) ln.innerHTML=_chartLinkNoteHtml(ch), ln.style.display=ln.innerHTML?'block':'none';
+  if(ln) ln.innerHTML=_chartLinkNoteHtml(ch)||_elisaLinkNoteHtml(ch), ln.style.display=ln.innerHTML?'block':'none';
   _chartRenderNames(); _chartMergeNote(); _chartRenderSigList(); _chartRenderRefList();
   _chartPreview();
 }

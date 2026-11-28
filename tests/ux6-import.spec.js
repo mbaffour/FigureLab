@@ -277,8 +277,11 @@ test('charts6-02: a BioTek Gen5 endpoint export (96-well grid + standard curve) 
   await page.waitForTimeout(300);
   expect(await page.evaluate(() => images.filter(p => p && p.type === 'chart').length)).toBe(0);
   const t = await lastToast(page);
-  expect(t).toContain('is a plate layout from BioTek Gen5 (an endpoint read: rows A–H × columns 1–12, with a standard curve)');
-  expect(t).toContain('Compute the concentrations in your reader software');
+  // (feat-fits: the plate is no longer turned away — the Plate dialog opens on it, and still
+  // nothing is charted from the header lines; tests/feat-fits.spec.js follows it from there)
+  expect(t).toContain('is a plate from BioTek Gen5 (rows A–H × columns 1–12, read 450)');
+  expect(t).toContain('mark the blanks and samples in the Plate dialog');
+  await expect(page.locator('#elisa-modal')).toBeVisible();
   expect(errors).toEqual([]);
 });
 
