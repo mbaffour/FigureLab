@@ -28593,6 +28593,7 @@ function _resetFigureState(opts){
   if(!opts.keepImages){ _lastExportFmt=null; _ckExports=[]; }
   _nameBeforeJournal=null;            // the name a journal replaced belongs to the figure that had it
   _lettersBeforeJournal=null;         // so do the letters (rev6-08)
+  _ckFixDead={};                      // fixes tried on the figure being replaced (rev6-09)
   _applyFigControls(null);
   _annColorTouched=false; sv('ann-color','#ffffff');   // the next figure's marks take their ink by what is under them again (freeform6-02)
   if(!opts.keepImages) images=[];
@@ -32811,8 +32812,8 @@ function _parseDelimited(text, opts){
   // Summary rows under the samples (FlowJo's table editor ends in "Mean" and "SD" rows):
   // not samples, so left out and said — FigureLab computes its own from the samples. They
   // were drawn as two more bars, "Mean" and "SD" (charts6-01). Only when the table is
-  // recognisably such an export (.fcs sample names, "… | Freq. of Parent" headers) or the
-  // row's numbers ARE that statistic of the rows above: a sample named SE (S. epidermidis),
+  // recognisably such an export (.fcs sample names, "… | Freq. of Parent" headers): in any
+  // other table a sample named SE (S. epidermidis),
   // CV (crystal violet) or Median (a dose) is a sample (rev6-01). opts.keepSummary (the
   // author's "Keep … as samples", or rows the chart already drew) leaves them in; the rows
   // left out come back with their values (summaryRows) so the button can put them back.
@@ -32823,19 +32824,7 @@ function _parseDelimited(text, opts){
     if(e<body.length&&e>=2&&body.slice(0,e).every(r=>!isSum(r))&&body.slice(0,e).some(r=>typeof r[0]==='string'&&r[0].trim()!=='')){
       const above=body.slice(0,e), tail=body.slice(e);
       const flowjo=above.some(r=>typeof r[0]==='string'&&/\.fcs$/i.test(r[0].trim()))||columns.slice(1).some(c=>/\|\s*(freq\.?\s*of\s|count\b|median\b|mean\b|geometric\s*mean|geo\.?\s*mean|cv\b|robust|sd\b|mode\b)/i.test(c));
-      // the row's numbers are that statistic of the column above, to the digits written
-      const isStat=r=>{ const k=r[0].trim().toLowerCase().replace(/\s+/g,' '); let ok=0;
-        for(let ci=1;ci<r.length;ci++){ const v=r[ci]; if(v==='') continue;
-          const a=above.map(q=>q[ci]).filter(x=>typeof x==='number'&&isFinite(x)); if(a.length<3) return false;
-          const n=a.length, m=a.reduce((s,x)=>s+x,0)/n, ss=a.reduce((s,x)=>s+(x-m)*(x-m),0), sd1=Math.sqrt(ss/(n-1)), sd0=Math.sqrt(ss/n);
-          const srt=[...a].sort((p,q)=>p-q), med=n%2?srt[(n-1)/2]:(srt[n/2-1]+srt[n/2])/2;
-          const want=/^(mean|average|avg)$/.test(k)?[m]:k==='median'?[med]:/^(sd|s\.d\.|stdev|std\.? ?dev\.?)$/.test(k)?[sd1,sd0]
-            :/^(sem|s\.e\.m\.|se)$/.test(k)?[sd1/Math.sqrt(n),sd0/Math.sqrt(n)]:/cv/.test(k)&&!/robust/.test(k)&&m?[sd1/m*100,sd0/m*100,sd1/m,sd0/m]
-            :/geo/.test(k)&&a.every(x=>x>0)?[Math.exp(a.reduce((s,x)=>s+Math.log(x),0)/n)]:[];
-          const dp=(String(v).split('.')[1]||'').replace(/e.*$/i,'').length, tol=0.5*Math.pow(10,-dp)+1e-9+Math.abs(v)*0.0005;
-          if(!want.some(w=>Math.abs(w-v)<=tol)) return false; ok++; }
-        return ok>0; };
-      if(flowjo||tail.every(isStat)){ body.splice(e).forEach(r=>{ summary.push(r[0].trim()); summaryRows.push(r); }); } } }
+      if(flowjo){ body.splice(e).forEach(r=>{ summary.push(r[0].trim()); summaryRows.push(r); }); } } }
   return {columns, rows:body, delim, units, decimalComma, comments, cutBlock, durations, instrument, plateGrid, summary, summaryRows};
 }
 
@@ -35243,7 +35232,9 @@ function _readTextFile(f){
     try{ return {text:new TextDecoder('utf-8',{fatal:true}).decode(u8), enc:'utf-8'}; }
     catch(e){ const az=b=>(b>=65&&b<=90)||(b>=97&&b<=122); let mac=0, win=0;
       for(let i=1;i<u8.length-1;i++){ const b=u8[i]; if(b<0x80||!az(u8[i-1])&&!az(u8[i+1])) continue;
-        if(b<=0x9F){ if(az(u8[i-1])&&az(u8[i+1])?b!==0x92:![0x85,0x91,0x92,0x93,0x94,0x96,0x97].includes(b)) mac++; }
+        // inside a word any of them but 1252's ’ € ™; at a word's edge only Mac Roman's common
+        // accented letters (á à ç é è ê ó ò ü ä ö) — 1252's ™ € ‰ • œ there read as symbols (Qubit™)
+        if(b<=0x9F){ if(az(u8[i-1])&&az(u8[i+1])?![0x92,0x80,0x99].includes(b):[0x87,0x88,0x8D,0x8E,0x8F,0x90,0x97,0x98,0x9F,0x8A,0x9A].includes(b)) mac++; }
         else if(b>=0xC0&&b!==0xD7&&b!==0xF7) win++; }
       if(mac>win){ try{ return {text:new TextDecoder('macintosh').decode(u8), enc:'macintosh'}; }catch(e2){} }
       return {text:new TextDecoder('windows-1252').decode(u8), enc:'windows-1252'}; } });

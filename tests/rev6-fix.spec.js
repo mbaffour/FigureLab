@@ -43,8 +43,9 @@ test('rev6-01: samples named SE, CV, Median and Mean stay samples; a FlowJo tabl
     ['stain_od.csv', [['Stain', 'OD590'], ['Safranin', 0.4], ['Congo red', 0.7], ['Crystal', 0.5], ['CV', 1.9]], ['Safranin', 'Congo red', 'Crystal', 'CV']],
     ['dose.csv', [['Dose', 'Response'], ['Low', 1.2], ['High', 3.4], ['Median', 2.3]], ['Low', 'High', 'Median']],
     ['region.csv', [['Region', 'Count'], ['NW', 12], ['NE', 15], ['SW', 9], ['SE', 22]], ['NW', 'NE', 'SW', 'SE']],
-    // a row that IS the column mean, under a plain table: a summary, said, and one click back
-    ['with_mean.csv', [['Strain', 'OD'], ['A', 1.0], ['B', 2.0], ['C', 3.0], ['Mean', 2.0]], ['A', 'B', 'C']],
+    // not a FlowJo export: rows named like statistics are drawn, even when their numbers could be one
+    ['with_mean.csv', [['Strain', 'OD'], ['A', 1.0], ['B', 2.0], ['C', 3.0], ['Mean', 2.0]], ['A', 'B', 'C', 'Mean']],
+    ['counts.csv', [['Species', 'count'], ['SA', 3], ['PA', 5], ['EC', 4], ['SE', 1]], ['SA', 'PA', 'EC', 'SE']],
   ];
   for (const [name, rows, want] of cases) {
     await addBytes(page, [[T(rows), name]]);
@@ -170,6 +171,13 @@ test('rev6-03/12: UTF-16 (LE and BE with a byte-order mark, LE without) .csv/.ts
   await expect(status(page)).toContainText('not UTF-8: read as Windows-1252');
   await expect(status(page)).toContainText('check the accented letters');
   await expect(status(page)).not.toContainText('stay as written');
+  await closeDialog(page);
+  // a Windows-1252 file with ™ and µ but no accented letter is not taken for Mac Roman
+  await addBytes(page, [[Buffer.from([...'Kit,Conc (\xb5g/mL)\nQubit\x99,4.5\nNanoDrop,2.25\nPicoGreen,9\n'].map(c => c.charCodeAt(0))), 'kits.csv']]);
+  await expect(modal(page)).toBeVisible();
+  d = await page.evaluate(() => ({ cols: _chartDraft.data.columns, rows: _chartDraft.data.rows.map(r => r[0]) }));
+  expect(d).toEqual({ cols: ['Kit', 'Conc (µg/mL)'], rows: ['Qubit™', 'NanoDrop', 'PicoGreen'] });
+  await expect(status(page)).toContainText('read as Windows-1252');
   expect(errors).toEqual([]);
 });
 
