@@ -5384,6 +5384,9 @@ const CMD_REGISTRY=[
    run:()=>_cmdpGoto('text-pt','In points at the printed size; letters and headings have their own sizes')},
   {label:'Panel letter size (pt)', keys:'letter size label size panel letters font size pt points bigger smaller lettering', run:()=>_cmdpGoto('label-pt','Panel letters, in points at the printed size')},
   {label:'Figure font (letters, headings, charts, key)', keys:'font family typeface arial helvetica times figure font chart font', run:()=>_cmdpGoto('label-font','One font for the whole figure')},
+  // The PDF embeds the figure's font once FigureLab has it (PDF FONT EMBEDDING).
+  {label:'Embed fonts in the PDF — use installed fonts', keys:'embed fonts embedded font pdf preflight subset installed local fonts truetype journal acrobat', run:()=>_pdfFontsAllow()},
+  {label:'Embed fonts in the PDF — choose font files (.ttf, .ttc)', keys:'embed fonts embedded font pdf font file ttf ttc otf truetype choose load font preflight liberation arial', run:()=>_pdfFontsPick()},
   {label:'Rename a channel in the legend key', keys:'channel name rename legend key DAPI GFP CellMask tag colour', run:()=>_cmdpGoto('key-on-figure','Channel names are listed below this switch')},
   {label:'Letter position on the panel', keys:'label position corner top left right bottom letter placement', run:()=>_cmdpGoto('label-pos','Which corner the letter sits in')},
   // Annotation — the arrow tool was not in the palette at all.
@@ -6297,13 +6300,14 @@ function _refreshPreflight(){
         ? '<b>Layered</b>: every panel is its own layer (its picture, letter, scale bar and labels) for Illustrator, Affinity or Inkscape. '
         : '<b>Flat</b>: one picture of the figure. ')
       +'Labels, scale bars & annotations export as <b>vector</b> — sharp at any zoom.'
+      +(_pdfEmbOn()?' SVG text names its font and carries no font file (an SVG cannot embed one for Illustrator or Inkscape); the PDF embeds the fonts you loaded.':'')
       +(_vp.vector.some(v=>!v.data)?` Imported SVG panel${_vp.vector.filter(v=>!v.data).length>1?'s':''} ${_vp.vector.filter(v=>!v.data).map(v=>esc(_rtText(formatLabel(v.im.label))||'?')).join(', ')} stay <b>vector</b>.`:'')
       +(_vp.vector.some(v=>v.data)?` Chart and gene map panel${_vp.vector.filter(v=>v.data).length>1?'s':''} ${_vp.vector.filter(v=>v.data).map(v=>esc(_rtText(formatLabel(v.im.label))||'?')).join(', ')} ${_vp.vector.filter(v=>v.data).length>1?'are':'is'} written as <b>vector</b>.`:'')
       +_vp.raster.map(r=>` Panel ${esc(_rtText(formatLabel(r.im.label))||'?')} was imported as SVG but is written as <b>pixels</b>: ${esc(r.why.join('; '))}.`).join('')
     : (fmt==='pdf'||fmt==='pdf-lossless')
     // Says what the PDF's text is and is not: real, named fonts, not embedded. The freeform
     // PDF used to have no text at all and nothing here said so.
-    ? `Panel letters, labels, text annotations, text boxes and the words of charts and gene maps are written as <b>real, selectable text</b> in the PDF's standard fonts (Helvetica, Times or Courier, whichever matches the figure's font; Greek letters and signs such as Δ, φ, −, ≥ in the standard Symbol font). The fonts are named in the file, <b>not embedded</b>: every PDF reader supplies them (so the letters look like Helvetica, not Arial), but a journal preflight that requires all fonts embedded will flag them — then send the TIFF (its text is pixels in the figure's own font), or embed them in a PDF editor (Acrobat: Preflight › Embed fonts). Text with characters none of them has (✓, CJK, emoji)${layoutMode==='freeform'?' and text on a turned object':''} stays in the picture. Pictures, lines and shapes are pixels at ${dpi} DPI.`
+    ? _pdfFontNoteHtml(dpi, `Panel letters, labels, text annotations, text boxes and the words of charts and gene maps are written as <b>real, selectable text</b> in the PDF's standard fonts (Helvetica, Times or Courier, whichever matches the figure's font; Greek letters and signs such as Δ, φ, −, ≥ in the standard Symbol font). The fonts are named in the file, <b>not embedded</b>: every PDF reader supplies them (so the letters look like Helvetica, not Arial), but a journal preflight that requires all fonts embedded will flag them — then send the TIFF (its text is pixels in the figure's own font), or embed them in a PDF editor (Acrobat: Preflight › Embed fonts). Text with characters none of them has (✓, CJK, emoji)${layoutMode==='freeform'?' and text on a turned object':''} stays in the picture. Pictures, lines and shapes are pixels at ${dpi} DPI.`)
     : `Text, lines & annotations are <b>rasterised</b> at ${dpi} DPI.`;
   const warns=[];
   if(dpi<300) warns.push({t:'warn',m:`${dpi} DPI is below the 300 DPI most journals require for print.`});
@@ -17215,6 +17219,9 @@ function _auditFix(action){
   const _m0=document.getElementById('info-modal-bg'), as=_m0&&_m0.dataset.asJournal&&JOURNALS[_m0.dataset.asJournal]?_m0.dataset.asJournal:'';
   if(as&&!_ckAsJournal){ _ckAsJournal=as; try{ return _auditFix(action); } finally{ _ckAsJournal=''; } }
   const _rerun=()=>checkCompliance(as?{as}:undefined);
+  // The Font row's "Use installed fonts" / "Choose font files…": a font source, not an edit.
+  if(action==='pdffontslocal'){ _pdfFontsAllow().then(ok=>{ if(ok) _rerun(); }); return; }
+  if(action==='pdffontsfile'){ _pdfFontsPick(()=>_rerun()); return; }
   // The journal rows' fixes, and the colour-accessibility ones: each its own undo step.
   { const r=_journalFix(action); if(r==='done') return; if(r){ _rerun(); return; } }
   const m=document.getElementById('info-modal-bg');
@@ -23135,16 +23142,17 @@ function _journalRows(J, g){
   // fonts
   if(J.fonts){
     const use=_figFontUse(), off=use.filter(u=>!J.fonts.includes(u.name));
+    const _pf=_pdfFontStatus(); _pf.ok=_pf.on&&_pf.emb.length>0&&!_pf.not.length&&!_pf.miss.length;
     // Scale-bar and intensity-bar text follow the label font (_barFontFamily).
-    rows.push({label:'Font', ok:!off.length, src,
+    rows.push({label:'Font', ok:!off.length&&(!_pf.on||_pf.ok), src,
       note:(off.length?`${off.map(u=>`${esc(u.where)} in ${esc(u.name)}`).join('; ')} — `:`${esc(use.map(u=>u.name).filter((v,i,a)=>a.indexOf(v)===i).join(', '))} ✓ — `)
-        +`${nm}: ${J.fontNote}. In FigureLab's PDF the text names the standard Helvetica, Times or Courier (and Symbol for Greek) and does not embed them, so a preflight that asks for embedded fonts flags it: send the TIFF, or embed them in a PDF editor (Acrobat: Preflight › Embed fonts); the TIFF, PNG and SVG keep this font`,
-      fix:off.length?{a:'jfont',t:`Use ${_fontName(_journalFontValue(J))}`}:null});
+        +`${nm}: ${J.fontNote}. `+_pdfFontRowNote(_pf, !off.length),
+      warn:!off.length&&_pf.on&&!_pf.ok, fix:off.length?{a:'jfont',t:`Use ${_fontName(_journalFontValue(J))}`}:null});
   }
   if(J.letters){
     const L=J.letters, bad=_jLettersBad(J, pf.ptPerPx);
     rows.push({label:'Panel letters', ok:!bad.length, src,
-      note:(bad.length?bad.join(', '):(L.note?'as asked':'upper-case bold Helvetica')+' ✓')+` — ${nm}: ${L.note||J.fontNote}`+(L.font?'. Font embedding is not checked and not done: FigureLab’s PDF names the base-14 Helvetica without embedding it, and TIFF and PNG hold no fonts':''),
+      note:(bad.length?bad.join(', '):(L.note?'as asked':'upper-case bold Helvetica')+' ✓')+` — ${nm}: ${L.note||J.fontNote}`+(L.font?(_pdfLettersEmbedded()?'. The PDF embeds the letters’ font (subset) — see the Font row':'. Font embedding is not checked and not done: FigureLab’s PDF names the base-14 Helvetica without embedding it, and TIFF and PNG hold no fonts'):''),
       fix:bad.length?{a:'jletters',t:'Fix letters'}:null});
   }
   // resolution
@@ -23548,6 +23556,12 @@ async function doExport(fmt, opts){
     // compliance check (if run) said so (fluor2-12). Said here, with the way to fix it.
     else if(!_svgWarned&&fmt!=='jpeg'&&layoutMode!=='freeform'&&_lastPresetName!=='poster'&&!getTargetWidthMm()&&!_targetJournal()&&_physFacts().wMm>190)
       toastAction(`Saved ${name}.${_ext} — it prints ${Math.round(_physFacts().wMm)} mm wide, because no printed width or journal is chosen; journals print figures at most about 180 mm wide`,'warn','Choose the journal',()=>_cmdpGoto('target-journal','Pick the journal: it sets the printed width, the fonts and the DPI (or choose Export › Printed width)'));
+    else if((fmt==='pdf'||fmt==='pdf-lossless')&&_pdfEmbOn()){
+      // What the file holds, said as it is saved: the faces embedded and their size, or what was not.
+      const d=_pdfFontReg.lastDoc||[], st=_pdfFontStatus(), kb=d.reduce((s,x)=>s+x.bytes,0)/1024;
+      const bad=st.not.length||st.miss.length;
+      toast(`Saved ${name}.pdf — ${d.length?`fonts embedded (subset, ${kb.toFixed(1)} KB): ${_listAnd(d.map(x=>x.label))}`:'no font embedded'}${bad?`; ${_pdfFontSummary({...st, emb:[]})}`:''}`, bad||!d.length?'warn':'ok');
+    }
     else if(!_svgWarned) toast(`Saved ${name}.${_ext}`, 'ok');
   } catch(err){
     console.error('Export failed',err);
@@ -26485,8 +26499,7 @@ function _pdfPickFace(cands, wt, ital){
   else if(wt<400) pick=below[0]||above[0];
   else pick=pool.filter(f=>W(f)>=wt&&W(f)<=500).sort((a,b)=>W(a)-W(b))[0]||below[0]||above[0];
   if(wt>=600&&W(pick)<600) return {why:'no bold face'};
-  if(pool!==cands&&!ital&&pick.italic) return {face:pick};
-  return {face:pick};
+  return {face:pick};      // an upright request with only italic faces loaded: CSS draws the italic too
 }
 // The canvas must draw this face's widths: each character of a probe, measured alone,
 // against the font's own advance (within 0.5 %). A family name the browser maps to some
@@ -26526,7 +26539,7 @@ function _pdfEmbResolve(stack, wt, ital, fontStr){
     const L=_pdfFontReg.local, localHas=!!(L&&L.list.some(d=>String(d.family).toLowerCase()===lc));
     if(!cands.length&&!localHas&&!_fontInstalled(fam)){ tried.push(fam); continue; }
     // This is the family the canvas drew.
-    if(localHas&&!L.loaded.has(lc)){ _pdfFontReg.pending.add(lc); return {face:null, base, fam, sty, pending:true, why:'its installed font has not been read yet'}; }
+    if(localHas&&!L.loaded.has(lc)){ _pdfFontReg.pending.add(lc); return {face:null, base, fam, sty, pending:true, why:'it is being read from your installed fonts (a moment)'}; }
     const p=_pdfPickFace(cands, wt, ital);
     if(!p){ const ref=_pdfFontReg.refused.find(r=>r.family&&r.family.toLowerCase()===lc);
       return {face:null, base, fam, sty, why:ref?`${ref.name}: ${ref.why}`
@@ -26779,6 +26792,17 @@ async function _pdfFontsWarm(){
   for(const lc of want) await _pdfLocalLoad(lc);
   return want.size>0;
 }
+// A status that met a face not read yet reads it in the background, then refreshes the Save
+// dialog or the compliance report that showed "being read".
+let _pdfKickP=null;
+function _pdfFontsKick(){
+  if(_pdfKickP) return;
+  _pdfKickP=Promise.resolve().then(_pdfFontsLoadPending).then(did=>{ _pdfKickP=null; if(!did) return;
+    const pm=document.getElementById('preflight-modal'); if(pm&&pm.classList.contains('open')) _refreshPreflight();
+    const m=document.getElementById('info-modal-bg');
+    if(m&&m.querySelector('.compliance-row')){ const as=m.dataset.asJournal&&JOURNALS[m.dataset.asJournal]?m.dataset.asJournal:''; checkCompliance(as?{as}:undefined); }
+  }).catch(()=>{ _pdfKickP=null; });
+}
 // After a render: a face it asked for that was not read yet. → true when one was read.
 async function _pdfFontsLoadPending(){
   const R=_pdfFontReg; if(!R.pending.size) return false;
@@ -26820,6 +26844,7 @@ function _pdfFontStatus(items){
   R.missing.forEach(m=>{ const k=m.face.key; if(!miss.has(k)) miss.set(k,{face:m.face, chars:[], strs:[]});
     const e=miss.get(k); m.chars.forEach(c=>{ if(!e.chars.includes(c)) e.chars.push(c); }); if(!e.strs.includes(m.str)) e.strs.push(m.str); });
   R.missing=keep;
+  if(R.pending.size) _pdfFontsKick();
   const order=f=>(f.family+' '+String(f.weight||400).padStart(3,'0')+(f.italic?1:0));
   return {on:true, emb:[...emb.values()].sort((a,b)=>order(a)<order(b)?-1:1), not:[...not.values()], miss:[...miss.values()]};
 }
@@ -26839,7 +26864,31 @@ function _pdfFontSummary(st){
   if(st.not.length) parts.push(`not embedded: ${st.not.map(n=>`${n.base} for ${n.fam||'the'} ${n.sty.toLowerCase()} text — ${n.why}`).join('; ')}`);
   if(st.miss.length) parts.push(`left in the picture (the face has no glyph for ${_listAnd(st.miss.flatMap(m=>m.chars).filter((c,i,a)=>a.indexOf(c)===i).map(c=>`“${c}” U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4,'0')}`))}): ${st.miss.map(m=>`${_listAnd(m.strs.slice(0,4).map(s=>`“${s}”`))}${m.strs.length>4?` and ${m.strs.length-4} more`:''} in ${m.face.label}`).join('; ')}`);
   if(!parts.length) parts.push('the figure has no text to embed');
-  return parts.join('. ');
+  return parts.map((p,i)=>i?p[0].toUpperCase()+p.slice(1):p).join('. ');
+}
+
+// Whether the panel letters' text goes into the PDF in an embedded face.
+function _pdfLettersEmbedded(){
+  if(!_pdfEmbOn()) return false;
+  const L=(figTextItems||[]).filter(t=>t&&t.kind==='panel'&&String(t.str||'').trim());
+  return L.length>0&&L.every(t=>{ const ep=_pdfEmbPlan(t); return ep&&ep!=='raster'&&ep.runs.every(r=>r.face); });
+}
+// The Font row's sentence about the PDF: what is embedded, what is not and why, and how to
+// give FigureLab the font. Nothing loaded: the base-14 sentence it always had, then the ways.
+// `ways`: offer the two buttons (not while the row's own fix, the journal's font, comes first).
+function _pdfFontRowNote(st, offer){
+  const btn=(a,t)=>`<button class="btn" style="padding:0 6px;font-size:10px" onclick="_auditFix('${a}')"${a==='pdffontslocal'?` title="${esc(_PDF_FONT_WHY[0].toUpperCase()+_PDF_FONT_WHY.slice(1))}."`:''}>${t}</button>`;
+  const ways=offer?(typeof window.queryLocalFonts==='function'?btn('pdffontslocal','Use installed fonts')+' ':'')+btn('pdffontsfile','Choose font files…'):'';
+  if(!st||!st.on) return `In FigureLab's PDF the text names the standard Helvetica, Times or Courier (and Symbol for Greek) and does not embed them, so a preflight that asks for embedded fonts flags it: send the TIFF, or embed them in a PDF editor (Acrobat: Preflight › Embed fonts); the TIFF, PNG and SVG keep this font. ${offer?`Or let FigureLab embed the figure's own font: ${ways}`:'Once the font is one the journal takes, FigureLab can embed it'}`;
+  return `PDF: ${esc(_pdfFontSummary(st))}${st.ok?' ✓':ways?` ${ways}`:''}; the TIFF and PNG hold no fonts, and SVG and PowerPoint name the font without embedding it`;
+}
+// The export dialog's PDF paragraph. Nothing loaded: the base-14 paragraph (`plain`) and the
+// two ways to embed the font. Loaded: which faces are embedded, which are not and why.
+function _pdfFontNoteHtml(dpi, plain){
+  const after='_refreshPreflight()';
+  if(!_pdfEmbOn()) return plain+` <span id="pf-fonts" style="display:block;margin-top:5px">To embed the figure's font instead: ${_pdfFontButtons(after)}${typeof window.queryLocalFonts==='function'?` <span style="opacity:.85">(for installed fonts, ${_PDF_FONT_WHY})</span>`:''}</span>`;
+  const st=_pdfFontStatus(); st.ok=st.emb.length>0&&!st.not.length&&!st.miss.length;
+  return `Panel letters, labels, text annotations, text boxes and the words of charts and gene maps are written as <b>real, selectable text</b>. <span id="pf-fonts">Fonts — ${st.ok?'<b>all embedded</b>, ':''}${esc(_pdfFontSummary(st)).replace(/^embedded \(subset\)/,'<b>embedded (subset)</b>').replace(/not embedded:/,'<b>not embedded</b>:')}. ${st.ok?'':_pdfFontButtons(after)}</span> Text with characters no font here has${layoutMode==='freeform'?' and text on a turned object':''} stays in the picture. Pictures, lines and shapes are pixels at ${dpi} DPI.`;
 }
 
 // ═══════════════════════════════════════════════════════════════
