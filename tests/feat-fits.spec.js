@@ -795,3 +795,20 @@ test('a plate\'s standard curve and samples share the figure\'s key: the standar
   expect(r.rows2).toEqual(r.rows);
   expect(errors).toEqual([]);
 });
+
+// Where the fit cannot apply, it says so: no chart at all, or a chart whose X is categories.
+test('⌘K › dose–response fit with no chart says what to drop; on a bar chart of categories the fit box is not offered and ⌘K says a numeric X is needed', async ({ page }) => {
+  const errors = await loadApp(page);
+  await page.evaluate(ZIP);
+  await page.evaluate(() => _crvCommand());
+  expect(await page.evaluate(() => __toasts[__toasts.length - 1])).toBe('No chart to fit yet: drop a table with a dose column and its replicate columns (CSV) on the window, then tick Dose–response fit (4PL) in its dialog');
+  await add(page, 'ux6-import/ELISA_IL6_concentrations.csv');
+  expect(await page.evaluate(() => _chartDraft.kind)).toBe('groupedBar');
+  await expect(modal(page).locator('#chart-crv')).toBeHidden();
+  await apply(page);
+  expect(await page.evaluate(() => images.filter(p => p && p.type === 'chart').length)).toBe(1);
+  await page.evaluate(() => _crvCommand());
+  expect(await page.evaluate(() => __toasts[__toasts.length - 1])).toBe('A dose–response fit needs doses on a numeric X: set Chart type to Scatter (or Line) with the dose column as X, then tick Dose–response fit (4PL)');
+  expect(await page.evaluate(() => !!(_chartDraft && _chartDraft.fit && _chartDraft.fit.curve))).toBe(false);
+  expect(errors).toEqual([]);
+});
