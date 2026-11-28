@@ -1787,6 +1787,7 @@ code{background:var(--bg);padding:1px 5px;border-radius:3px;font-size:10px;color
         <div class="sec-lbl">Data <span style="font-weight:normal;color:var(--muted)">— paste from Excel or edit here (tab/comma/semicolon)</span></div>
         <textarea id="chart-data-ta" spellcheck="false" style="width:100%;height:140px;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:11px;white-space:pre;overflow:auto" title="The chart's data, re-read as you type: the column lists, the status line and the preview follow at once. A second header row of units (CFU/mL, µg/mL) is read as units, and a semicolon or tab file may use decimal commas (0,25)."></textarea>
         <div id="chart-delim-info" style="font-size:10px;color:var(--muted);margin-top:2px"></div>
+        <div id="chart-summary-keep" style="margin-top:2px;display:none"></div>
         <div style="display:flex;gap:6px;align-items:center;margin-top:4px;flex-wrap:wrap">
           <span id="chart-kind-hint" style="font-size:10px;color:var(--muted);flex:1;min-width:180px"></span>
           <button class="btn" style="padding:1px 8px;font-size:10px" onclick="_chartReplaceFromFile()" title="Read a new data file (CSV, TSV) into this chart: with the same columns its settings, names and brackets stay, and the caption and source data name the new file">⇄ Replace from file…</button>
@@ -4160,8 +4161,11 @@ async function addFiles(fileList){
       const added=images.filter(p=>p&&p.type==='chart'&&!had.has(p.id));
       const doubt=added.filter(p=>typeof _chartGuessDoubt==='function'&&_chartGuessDoubt(p.chart));
       const said=added.map(p=>_chartGuessWords(p)).join('; ');
-      toast(`${pics.length} image${pics.length>1?'s':''} and ${what} added to the grid as panels — ${said?said+'. ':''}${doubt.length?`Check ${doubt.length>1?'these charts':'this chart'}: ${doubt.map(p=>`${_rtText(formatLabel(p.label))||'?'} — ${_chartGuessDoubt(p.chart)}`).join('; ')}`:'double-click a chart or gene map to edit it'}`, doubt.length?'warn':'ok');
+      // summary rows a table's reading left out are said here too, with the way back (rev6-01)
+      const sum=added.filter(p=>p.chart.data&&p.chart.data.summaryRows&&p.chart.data.summaryRows.length);
+      toast(`${pics.length} image${pics.length>1?'s':''} and ${what} added to the grid as panels — ${said?said+'. ':''}${doubt.length?`Check ${doubt.length>1?'these charts':'this chart'}: ${doubt.map(p=>`${_rtText(formatLabel(p.label))||'?'} — ${_chartGuessDoubt(p.chart)}`).join('; ')}`:'double-click a chart or gene map to edit it'}${sum.map(p=>` — ${_rtText(formatLabel(p.label))||'?'}: ${_csvSummaryNote(p.chart.data.summary)}`).join('')}`, doubt.length?'warn':'ok');
       if(doubt.length) openDataPanelEditor(images.indexOf(doubt[0]));
+      if(sum.length===1) _chartSummaryToastBtn(sum[0]);
     }
     if(fitEmpty&&gi('cols')===3&&gi('rows')===2){
       const order=_gridOrder(), n=order.length;
@@ -32500,7 +32504,7 @@ function _hmsLabel(s){
 // Parse delimited text (CSV/TSV) → {columns:[...], rows:[[...]], delim}.
 // RFC4180-ish: quoted fields, embedded newlines/delimiters, doubled "" escapes.
 // Numeric coercion only on a strict number match; everything else stays a string.
-function _parseDelimited(text){
+function _parseDelimited(text, opts){
   let s=String(text||'').replace(/^﻿/,'');          // strip BOM
   if(!s.trim()) return {columns:[],rows:[],delim:','};
   // Comment lines ("# Source data for A (bar)", "# Error bars: SD") over the table are
@@ -32701,14 +32705,33 @@ function _parseDelimited(text){
   });
   // Summary rows under the samples (FlowJo's table editor ends in "Mean" and "SD" rows):
   // not samples, so left out and said — FigureLab computes its own from the samples. They
-  // were drawn as two more bars, "Mean" and "SD" (charts6-01).
-  const summary=[];
-  { const sRe=/^(mean|average|avg|sd|s\.d\.|std\.?\s*dev\.?|stdev|median|cv|%\s*cv|cv\s*%|sem|s\.e\.m\.|se|geo\.?\s*mean|robust\s*cv|robust\s*sd)$/i;
+  // were drawn as two more bars, "Mean" and "SD" (charts6-01). Only when the table is
+  // recognisably such an export (.fcs sample names, "… | Freq. of Parent" headers) or the
+  // row's numbers ARE that statistic of the rows above: a sample named SE (S. epidermidis),
+  // CV (crystal violet) or Median (a dose) is a sample (rev6-01). opts.keepSummary (the
+  // author's "Keep … as samples", or rows the chart already drew) leaves them in; the rows
+  // left out come back with their values (summaryRows) so the button can put them back.
+  const summary=[], summaryRows=[];
+  if(!(opts&&opts.keepSummary)){ const sRe=/^(mean|average|avg|sd|s\.d\.|std\.?\s*dev\.?|stdev|median|cv|%\s*cv|cv\s*%|sem|s\.e\.m\.|se|geo\.?\s*mean|robust\s*cv|robust\s*sd)$/i;
     const isSum=r=>typeof r[0]==='string'&&sRe.test(r[0].trim())&&r.slice(1).every(v=>v===''||typeof v==='number')&&r.slice(1).some(v=>typeof v==='number');
     let e=body.length; while(e>0&&isSum(body[e-1])) e--;
     if(e<body.length&&e>=2&&body.slice(0,e).every(r=>!isSum(r))&&body.slice(0,e).some(r=>typeof r[0]==='string'&&r[0].trim()!=='')){
-      body.splice(e).forEach(r=>summary.push(r[0].trim())); } }
-  return {columns, rows:body, delim, units, decimalComma, comments, cutBlock, durations, instrument, plateGrid, summary};
+      const above=body.slice(0,e), tail=body.slice(e);
+      const flowjo=above.some(r=>typeof r[0]==='string'&&/\.fcs$/i.test(r[0].trim()))||columns.slice(1).some(c=>/\|\s*(freq\.?\s*of\s|count\b|median\b|mean\b|geometric\s*mean|geo\.?\s*mean|cv\b|robust|sd\b|mode\b)/i.test(c));
+      // the row's numbers are that statistic of the column above, to the digits written
+      const isStat=r=>{ const k=r[0].trim().toLowerCase().replace(/\s+/g,' '); let ok=0;
+        for(let ci=1;ci<r.length;ci++){ const v=r[ci]; if(v==='') continue;
+          const a=above.map(q=>q[ci]).filter(x=>typeof x==='number'&&isFinite(x)); if(a.length<3) return false;
+          const n=a.length, m=a.reduce((s,x)=>s+x,0)/n, ss=a.reduce((s,x)=>s+(x-m)*(x-m),0), sd1=Math.sqrt(ss/(n-1)), sd0=Math.sqrt(ss/n);
+          const srt=[...a].sort((p,q)=>p-q), med=n%2?srt[(n-1)/2]:(srt[n/2-1]+srt[n/2])/2;
+          const want=/^(mean|average|avg)$/.test(k)?[m]:k==='median'?[med]:/^(sd|s\.d\.|stdev|std\.? ?dev\.?)$/.test(k)?[sd1,sd0]
+            :/^(sem|s\.e\.m\.|se)$/.test(k)?[sd1/Math.sqrt(n),sd0/Math.sqrt(n)]:/cv/.test(k)&&!/robust/.test(k)&&m?[sd1/m*100,sd0/m*100,sd1/m,sd0/m]
+            :/geo/.test(k)&&a.every(x=>x>0)?[Math.exp(a.reduce((s,x)=>s+Math.log(x),0)/n)]:[];
+          const dp=(String(v).split('.')[1]||'').replace(/e.*$/i,'').length, tol=0.5*Math.pow(10,-dp)+1e-9+Math.abs(v)*0.0005;
+          if(!want.some(w=>Math.abs(w-v)<=tol)) return false; ok++; }
+        return ok>0; };
+      if(flowjo||tail.every(isStat)){ body.splice(e).forEach(r=>{ summary.push(r[0].trim()); summaryRows.push(r); }); } } }
+  return {columns, rows:body, delim, units, decimalComma, comments, cutBlock, durations, instrument, plateGrid, summary, summaryRows};
 }
 
 // Min/max via reduce — spreading a big array into Math.min(...) throws RangeError
@@ -35098,12 +35121,32 @@ function addChartElement(kind){
 // A text file's characters: UTF-8, else Windows-1252 — what Excel's plain "CSV" is in
 // western locales (é, µ, ñ). Read as UTF-8, every accent became the replacement mark (U+FFFD) in the axis titles,
 // the names and the source data, with no word (newcomer6-02). → {text, enc}
+// UTF-16 with its byte-order mark (Excel's "Unicode Text", NanoDrop, PowerShell) is read
+// as UTF-16 — the UTF-8-else-1252 reader made it NULs and garbage (rev6-03); without a mark,
+// a zero in every other byte of the first 200 is UTF-16 too. A file that is not UTF-8 is
+// Mac Roman when its bytes 0x80–0x9F sit inside words (é, ñ, ü in Excel for Mac's "CSV
+// (Macintosh)") more than 1252's letters do; else Windows-1252. The note says which it was
+// and asks the author to look at the accents — it cannot know them (rev6-12).
 function _readTextFile(f){
   return f.arrayBuffer().then(buf=>{ const u8=new Uint8Array(buf);
+    if(u8[0]===0xFF&&u8[1]===0xFE) return {text:new TextDecoder('utf-16le').decode(u8), enc:'utf-16le'};
+    if(u8[0]===0xFE&&u8[1]===0xFF) return {text:new TextDecoder('utf-16be').decode(u8), enc:'utf-16be'};
+    { const n=Math.min(u8.length,200)&~1; let z0=0, z1=0;
+      for(let i=0;i<n;i+=2){ if(!u8[i]) z0++; if(!u8[i+1]) z1++; }
+      if(n>=8){ const h=n/2; if(z1>=0.9*h&&z0<=0.1*h) return {text:new TextDecoder('utf-16le').decode(u8), enc:'utf-16le'};
+        if(z0>=0.9*h&&z1<=0.1*h) return {text:new TextDecoder('utf-16be').decode(u8), enc:'utf-16be'}; } }
     try{ return {text:new TextDecoder('utf-8',{fatal:true}).decode(u8), enc:'utf-8'}; }
-    catch(e){ return {text:new TextDecoder('windows-1252').decode(u8), enc:'windows-1252'}; } });
+    catch(e){ const az=b=>(b>=65&&b<=90)||(b>=97&&b<=122); let mac=0, win=0;
+      for(let i=1;i<u8.length-1;i++){ const b=u8[i]; if(b<0x80||!az(u8[i-1])&&!az(u8[i+1])) continue;
+        if(b<=0x9F){ if(az(u8[i-1])&&az(u8[i+1])?b!==0x92:![0x85,0x91,0x92,0x93,0x94,0x96,0x97].includes(b)) mac++; }
+        else if(b>=0xC0&&b!==0xD7&&b!==0xF7) win++; }
+      if(mac>win){ try{ return {text:new TextDecoder('macintosh').decode(u8), enc:'macintosh'}; }catch(e2){} }
+      return {text:new TextDecoder('windows-1252').decode(u8), enc:'windows-1252'}; } });
 }
-const _CP1252_NOTE='not UTF-8: read as Windows-1252 (Excel’s plain “CSV”), so é, µ, ñ stay as written';
+const _CP1252_NOTE='not UTF-8: read as Windows-1252 (Excel’s plain “CSV”) — check the accented letters (é, µ, ñ)';
+// What a file's encoding needs said: nothing for UTF-8 or UTF-16 (read as written).
+function _csvEncWords(enc){ return enc==='windows-1252'?_CP1252_NOTE:enc==='macintosh'?'not UTF-8: read as Mac Roman (Excel for Mac’s “CSV (Macintosh)”) — check the accented letters (é, µ, ñ)':''; }
+function _csvEncNote(enc){ const w=_csvEncWords(enc); return w?' — '+w:''; }
 function _chartReplaceFromFile(){
   const inp=document.createElement('input'); inp.type='file'; inp.accept='.csv,.tsv,.txt,text/csv,text/tab-separated-values,text/plain';
   inp.onchange=()=>{ const f=inp.files&&inp.files[0]; if(f) _chartReplaceFile(f); }; inp.click();
@@ -35111,14 +35154,16 @@ function _chartReplaceFromFile(){
 function _chartReplaceFile(f){
   return new Promise(res=>{
     const onText=(text, enc)=>{ const ch=_chartDraft; if(!ch){ res(false); return; }
-      const P=_parseDelimited(text);
+      let P=_parseDelimited(text);
+      // the same table again: rows the author kept as samples stay samples (rev6-01)
+      if(ch.data.keepSummary&&P.summary&&P.summary.length&&JSON.stringify(P.columns)===JSON.stringify(ch.data.columns||[])) P=_parseDelimited(text, {keepSummary:true});
       if(P.plateGrid&&!P.instrument){ toast(_csvPlateGridWhy(P.plateGrid, f.name)+' — the chart\'s data are as they were','err'); res(false); return; }
       if(!P.columns.length||!P.rows.length){ toast(`${f.name} had no readable rows — the chart's data are as they were`,'err'); res(false); return; }
       const sameHead=JSON.stringify(P.columns)===JSON.stringify(ch.data.columns||[]), was=ch.data.sourceName||'';
       ch.data=Object.assign({}, ch.data, {columns:P.columns, rows:P.rows, units:P.units||null, durations:P.durations&&P.durations.length?P.durations:null, sourceName:f.name, source:'file'});
       delete ch.data.edited; if(P.instrument) ch.data.instrument=P.instrument; else delete ch.data.instrument;
-      if(enc==='windows-1252') ch.data.encoding=enc; else delete ch.data.encoding;
-      if(P.summary&&P.summary.length) ch.data.summary=P.summary; else delete ch.data.summary;
+      if(_csvEncWords(enc)) ch.data.encoding=enc; else delete ch.data.encoding;
+      _chartSummarySet(ch.data, P);
       ch._fileRows=JSON.stringify([P.columns,P.rows]);
       document.getElementById('chart-data-ta').value=_chartDataToText(ch.data);
       ch._parseNote={decimalComma:P.decimalComma||0, units:P.units||null, empty:false, skip:_csvSkipNote(P)};   // (a plate grid never gets here)
@@ -35130,7 +35175,8 @@ function _chartReplaceFile(f){
         if(ax.y.autoTitle!=null&&ax.y.title===ax.y.autoTitle) ax.y.title='';
         _chartApplyGuess(ch, _chartGuess(P), false); sv('chart-kind', ch.kind); _chartModalPickers(); sv('chart-xtitle', ch.axes.x.title||''); sv('chart-ytitle', ch.axes.y.title||''); }
       _chartModalRefresh();
-      toast(`Data read from ${f.name}${was&&was!==f.name?` in place of ${was}`:''}${sameHead?' — same columns: the settings, names and brackets stay':` — new columns: guessed afresh as a ${_chartGuessWords({label:'', chart:ch}).replace(/^[^:]*:\s*/,'')}`}${enc==='windows-1252'?' — '+_CP1252_NOTE:''}${_csvSkipNote(P)}; Apply to keep it`,'ok');
+      toast(`Data read from ${f.name}${was&&was!==f.name?` in place of ${was}`:''}${sameHead?' — same columns: the settings, names and brackets stay':` — new columns: guessed afresh as a ${_chartGuessWords({label:'', chart:ch}).replace(/^[^:]*:\s*/,'')}`}${_csvEncNote(enc)}${_csvSkipNote(P)}; Apply to keep it`,'ok');
+      _chartSummaryToastBtn(null);
       res(true); };
     _readTextFile(f).then(r=>onText(r.text, r.enc), ()=>{ toast(`Could not read ${f.name}`,'err'); res(false); }); });
 }
@@ -35140,6 +35186,34 @@ function _chartReplaceFile(f){
 // opening the editor over the figure.
 // What reading a table left out: the comment lines over it, a commented block below it.
 function _csvSummaryNote(L){ return L&&L.length?`${L.length} summary row${L.length>1?'s':''} below the samples (${L.join(', ')}) left out: the chart computes its own from the samples`:''; }
+// The summary rows a table's reading left out, with their values, on the chart's data —
+// so "Keep … as samples" can put them back (rev6-01).
+function _chartSummarySet(D, P){ if(P.summary&&P.summary.length){ D.summary=P.summary; D.summaryRows=P.summaryRows||null; } else { delete D.summary; delete D.summaryRows; } }
+// Put the left-out summary rows back as samples: in the open dialog's table, else on a
+// chart added without opening it (one undo step). The choice stays with the chart.
+function _chartKeepSummary(el){
+  const onDraft=!!_chartDraft&&(!el||_selectedChartEl()===el), D=onDraft?_chartDraft.data:el&&el.chart&&el.chart.data;
+  if(!D||!D.summaryRows||!D.summaryRows.length){ toast('No rows were left out of this table','info'); return; }
+  const names=(D.summary||[]).slice();
+  if(!onDraft) pushUndo();
+  const was=JSON.stringify([D.columns,D.rows]);
+  D.rows=D.rows.concat(D.summaryRows); D.keepSummary=true; delete D.summary; delete D.summaryRows;
+  if(onDraft){ const ch=_chartDraft;
+    if(D.source==='file'&&!D.edited&&(!ch._fileRows||ch._fileRows===was)) ch._fileRows=JSON.stringify([D.columns,D.rows]);
+    if(ch._parseNote&&ch._parseNote.skip) ch._parseNote.skip=ch._parseNote.skip.replace(' — '+_csvSummaryNote(names),'');
+    document.getElementById('chart-data-ta').value=_chartDataToText(D); _chartModalRefresh(); }
+  else { el._chartKey=''; el._chartStat=null; logAction('chartImport',{rows:D.rows.length, cols:(D.columns||[]).length, source:'file'});
+    if(_isDataPanel(el)) _dataPanelRefresh(el, true); scheduleRender(0); }
+  toast(`${_listAnd(names)} kept as sample${names.length>1?'s':''}: ${names.length>1?'they are':'it is'} in the table and drawn${onDraft?' — Apply to keep it':''}`,'ok');
+}
+// The import toast's one-click way back for summary rows it left out.
+function _chartSummaryToastBtn(el){
+  const D=el?el.chart&&el.chart.data:_chartDraft&&_chartDraft.data;
+  if(!D||!D.summaryRows||!D.summaryRows.length) return;
+  const t=document.getElementById('toast'), msg=t?t.textContent:'';
+  if(!msg||!/summary row/.test(msg)) return;
+  toastAction(msg, /\b(warn|err)\b/.test(t.className)?'warn':'ok', `Keep ${_listAnd(D.summary||[])} as samples`, ()=>_chartKeepSummary(el||null));
+}
 function _csvSkipNote(P){ return (P.summary&&P.summary.length?' — '+_csvSummaryNote(P.summary):'')+(P.comments?` — ${P.comments} comment line${P.comments>1?'s':''} (#) over the table skipped`:'')+(P.cutBlock?`; the “${P.cutBlock}” block below it left out`:'')+(P.instrument?' — '+_csvInstrumentNote(P.instrument):''); }
 // A plate laid out as the plate, in words: why no chart is drawn from it, and what to add instead.
 function _csvPlateGridWhy(G, name){
@@ -35184,7 +35258,7 @@ function _loadDataFile(f, fail, opts){
     const W=canvasLogicalW||parseInt((document.getElementById('fm-canvas-w')||{}).value)||1200;
     const H=canvasLogicalH||parseInt((document.getElementById('fm-canvas-h')||{}).value)||900;
     const w=380,h=280, ch=_defaultChart('bar');
-    ch.data={columns:parsed.columns, rows:parsed.rows, source:'file', sourceName:f.name, repName:String(f.name||'').replace(/\.[a-z0-9]{1,5}$/i,'').trim()||null, units:parsed.units||null, durations:parsed.durations&&parsed.durations.length?parsed.durations:null, ...(parsed.instrument?{instrument:parsed.instrument}:{}), ...(enc==='windows-1252'?{encoding:enc}:{}), ...(parsed.summary&&parsed.summary.length?{summary:parsed.summary}:{})};
+    ch.data={columns:parsed.columns, rows:parsed.rows, source:'file', sourceName:f.name, repName:String(f.name||'').replace(/\.[a-z0-9]{1,5}$/i,'').trim()||null, units:parsed.units||null, durations:parsed.durations&&parsed.durations.length?parsed.durations:null, ...(parsed.instrument?{instrument:parsed.instrument}:{}), ...(_csvEncWords(enc)?{encoding:enc}:{}), ...(parsed.summary&&parsed.summary.length?{summary:parsed.summary, summaryRows:parsed.summaryRows}:{})};
     // A first guess from the table's shape — X, values, error columns, layout, series,
     // chart type — every part of it a control in the dialog that opens next.
     _chartApplyGuess(ch, _chartGuess(parsed), false);
@@ -35196,10 +35270,11 @@ function _loadDataFile(f, fail, opts){
       const im=_addDataPanel('chart', ch, w, h, f.name||'chart');
       logAction('chartImport',{rows:parsed.rows.length, cols:parsed.columns.length, source:'file'});
       // what it drew, as the toast of a drop with pictures says it (newcomer6-07)
-      toast(`Imported ${parsed.rows.length} rows from ${f.name} — chart panel ${_rtText(formatLabel(im.label))||'?'} in the grid: ${_chartGuessWords(im).replace(/^[^:]*:\s*/,'')}${(()=>{ const w=_chartMissingWords(_chartMissing(ch)); return w?' — '+w:''; })()}${enc==='windows-1252'?' — '+_CP1252_NOTE:''}${parsed.units?' (a units row under the header went into the axis titles)':''}${parsed.decimalComma?` — ${parsed.decimalComma} decimal comma${parsed.decimalComma>1?'s':''} read as points`:''}${_csvSkipNote(parsed)}`,'ok');
+      toast(`Imported ${parsed.rows.length} rows from ${f.name} — chart panel ${_rtText(formatLabel(im.label))||'?'} in the grid: ${_chartGuessWords(im).replace(/^[^:]*:\s*/,'')}${(()=>{ const w=_chartMissingWords(_chartMissing(ch)); return w?' — '+w:''; })()}${_csvEncNote(enc)}${parsed.units?' (a units row under the header went into the axis titles)':''}${parsed.decimalComma?` — ${parsed.decimalComma} decimal comma${parsed.decimalComma>1?'s':''} read as points`:''}${_csvSkipNote(parsed)}`,'ok');
       _samplePinSync();
       // Cancel on this first opening takes the import back (as for a chart added from the menu).
       if(!hold){ openDataPanelEditor(images.indexOf(im)); _chartFreshId=im.id; _chartFreshSnap=undoStack[undoStack.length-1]||null; }
+      _chartSummaryToastBtn(im);
       added=true; return;
     }
     addFreeformElement({type:'chart', x:Math.round(W/2-w/2), y:Math.round(H/2-h/2), w, h, chart:ch, label:(f.name||'chart')});
@@ -35207,8 +35282,9 @@ function _loadDataFile(f, fail, opts){
     logAction('chartImport',{rows:parsed.rows.length, cols:parsed.columns.length, source:'file'});
     _samplePinSync();
     updateFreeformElemList(); if(!hold) drawFreeformOverlay(); scheduleRender(0);
-    toast(`Imported ${parsed.rows.length} rows from ${f.name}: ${_chartGuessWords({label:'', chart:ch}).replace(/^[^:]*:\s*/,'')}${enc==='windows-1252'?' — '+_CP1252_NOTE:''}${parsed.units?' (a units row under the header went into the axis titles)':''}${parsed.decimalComma?` — ${parsed.decimalComma} decimal comma${parsed.decimalComma>1?'s':''} read as points`:''}${_csvSkipNote(parsed)}`,'ok');
+    toast(`Imported ${parsed.rows.length} rows from ${f.name}: ${_chartGuessWords({label:'', chart:ch}).replace(/^[^:]*:\s*/,'')}${_csvEncNote(enc)}${parsed.units?' (a units row under the header went into the axis titles)':''}${parsed.decimalComma?` — ${parsed.decimalComma} decimal comma${parsed.decimalComma>1?'s':''} read as points`:''}${_csvSkipNote(parsed)}`,'ok');
     if(!hold){ openChartModal(); _chartFreshId=freeformElements[ni]&&freeformElements[ni].id; _chartFreshSnap=undoStack[undoStack.length-1]||null; }
+    _chartSummaryToastBtn(freeformElements[ni]);
     added=true;
     } finally { settle(added); }
   };
@@ -36028,14 +36104,22 @@ function _chartReadControls(){
 function _chartReparse(force){
   clearTimeout(_chartParseT);
   const ch=_chartDraft; if(!ch) return;
-  const parsed=_parseDelimited(document.getElementById('chart-data-ta').value);
+  const text=document.getElementById('chart-data-ta').value;
+  let parsed=_parseDelimited(text, {keepSummary:!!ch.data.keepSummary});
+  // A row the chart already drew is never newly left out as a summary row: a chart from an
+  // older session lost its "SE" bar when another cell was corrected (rev6-01).
+  if(parsed.summary&&parsed.summary.length){ const had=new Set((ch.data.rows||[]).map(r=>String(r[0]??'').trim()));
+    if(parsed.summary.some(n=>had.has(n))){ parsed=_parseDelimited(text, {keepSummary:true}); parsed._kept=true; } }
+  else if(ch.data.keepSummary&&JSON.stringify(parsed.columns)!==JSON.stringify(ch.data.columns||[])){ parsed=_parseDelimited(text); delete ch.data.keepSummary; }
   ch._parseNote={decimalComma:parsed.decimalComma||0, units:parsed.units||null, empty:!(parsed.columns.length&&parsed.rows.length), skip:_csvSkipNote(parsed), grid:parsed.plateGrid&&!parsed.instrument?parsed.plateGrid:null};
   if(!parsed.columns.length||!parsed.rows.length){ _chartModalRefresh(); return; }
   const sameHead=JSON.stringify(parsed.columns)===JSON.stringify(ch.data.columns||[]);
   ch.data=Object.assign({}, ch.data, {columns:parsed.columns, rows:parsed.rows, units:parsed.units||null, durations:parsed.durations&&parsed.durations.length?parsed.durations:(sameHead?ch.data.durations||null:null)});
   // what reading the export skipped stays said while the table is the one it gave
   if(parsed.instrument) ch.data.instrument=parsed.instrument; else if(!sameHead) delete ch.data.instrument;
-  if(parsed.summary&&parsed.summary.length) ch.data.summary=parsed.summary; else if(!sameHead) delete ch.data.summary;
+  if(parsed.summary&&parsed.summary.length) _chartSummarySet(ch.data, parsed);
+  else if(!sameHead||parsed._kept||ch.data.keepSummary){ delete ch.data.summary; delete ch.data.summaryRows; }
+  if(parsed._kept&&sameHead) ch.data.keepSummary=true;
   if(!sameHead) delete ch.data.encoding;   // a new table typed or pasted is not the file's
   if(!sameHead||force){
     _chartReadControls();
@@ -36101,7 +36185,7 @@ function _chartModalRefresh(){
   if(pn.skip) bits.push(pn.skip.replace(/^ — /,''));
   if(pn.empty) bits.push('⚠ no rows read yet — a header row and at least one data row');
   if(pn.grid) bits.push('⚠ '+_csvPlateGridWhy(pn.grid));
-  if(D.encoding==='windows-1252') bits.push(_CP1252_NOTE);
+  if(_csvEncWords(D.encoding)) bits.push(_csvEncWords(D.encoding));
   if(D.summary&&D.summary.length&&!String(pn.skip||'').includes('summary row')) bits.push(_csvSummaryNote(D.summary));
   if(D.instrument&&!String(pn.skip||'').includes(_csvInstrumentNote(D.instrument))) bits.push(_csvInstrumentNote(D.instrument));
   if(D.durations&&D.durations.length) bits.push(_csvDurationsNote(D.durations));
@@ -36111,6 +36195,8 @@ function _chartModalRefresh(){
   { const tl=_chartTempLeftOut(ch); if(tl) bits.push(tl); }
   const di=document.getElementById('chart-delim-info'); di.textContent=bits.join(' · ');
   di.style.color=/⚠/.test(di.textContent)?'var(--warn)':'';
+  { const sk=document.getElementById('chart-summary-keep'), L=D.summaryRows&&D.summaryRows.length?D.summary||[]:[];
+    if(sk){ sk.innerHTML=L.length?`<button class="btn" style="padding:0 6px;font-size:10px" onclick="_chartKeepSummary()" title="Put the rows left out back into the table and draw them as samples">Keep ${esc(_listAnd(L))} as sample${L.length>1?'s':''}</button>`:''; sk.style.display=L.length?'block':'none'; } }
   const ln=document.getElementById('chart-link-note');
   if(ln) ln.innerHTML=_chartLinkNoteHtml(ch)||_elisaLinkNoteHtml(ch), ln.style.display=ln.innerHTML?'block':'none';
   _chartRenderNames(); _chartMergeNote(); _chartRenderSigList(); _chartRenderRefList();
@@ -36420,7 +36506,10 @@ function applyChartModal(){
   if(_isDataPanel(el)) _dataPanelRefresh(el, true);
   closeChartModal(); updateElemPropsBar(); scheduleRender(0);
   if(_isDataPanel(el)) renderImgList();
-  toast(renamedIn.length?`Chart updated — the new name${Object.keys(_chartDraftNames).length>1?'s':''} also show${Object.keys(_chartDraftNames).length>1?'':'s'} in ${_listAnd(renamedIn)}`:'Chart updated','ok');
+  // summary rows newly left out of the table are said here too, not only in the dialog (rev6-01)
+  const sumNote=changed&&ch.data.summary&&ch.data.summary.length&&JSON.stringify(ch.data.summary)!==JSON.stringify((old.data||{}).summary||null)?' — '+_csvSummaryNote(ch.data.summary):'';
+  toast((renamedIn.length?`Chart updated — the new name${Object.keys(_chartDraftNames).length>1?'s':''} also show${Object.keys(_chartDraftNames).length>1?'':'s'} in ${_listAnd(renamedIn)}`:'Chart updated')+sumNote,'ok');
+  if(sumNote) _chartSummaryToastBtn(el);
   _chartDraftNames={};
 }
 // Significance annotations (user-entered marks — never computed).
