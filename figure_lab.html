@@ -43334,7 +43334,35 @@ function _findBurnedBar(img){
     if(b.xb-b.xa<minLen||backing(b)) return;
     if(!best||b.len>best.len+2||(Math.abs(b.len-best.len)<=2&&(th(b)>th(best)||(th(b)===th(best)&&b.y0>best.y0)))) best=b;
   });
+  _findBurnedBar.why='';
   if(!best) return null;
+  // A bar close to the picture's own tone — a scanner's black bar on its white box over a
+  // dark fluorescence scan, a white bar on a black box over a light picture — is no run
+  // against the row median, so the box's strip under (or over) it won, as long as the bar
+  // plus the box's side padding (+2 to +27 %, rev6-02). A winner whose next rows hold, inside
+  // its span and flanked by its own value, a run of another value is one side of a box: the
+  // bar is that run, read against the box — thin, of one value, lined up row after row, and
+  // with the box again past it. When the rows say "box" but no such bar lines up, nothing is
+  // returned, and why (autoDetectScaleBar says so): never the box.
+  { const b=best, like=(o,x)=>Math.abs(G[o+x]-b.v)<T*0.6;
+    const inner=y=>{ if(y<0||y>=RH) return null; const o=y*W; let k=b.xa; while(k<b.xb&&like(o,k)) k++; let z=b.xb-1; while(z>=k&&like(o,z)) z--;
+      if(k-b.xa<2||b.xb-1-z<2||z-k+1<minLen) return null;
+      const vals=[]; for(let x=k;x<=z;x++) vals.push(G[o+x]); const srt=[...vals].sort((p,q)=>p-q), m=srt[srt.length>>1];
+      if(Math.abs(m-b.v)<T) return null;
+      const tol=Math.max(40,Math.abs(m-b.v)*0.45), bad=vals.filter(v=>Math.abs(v-m)>tol).length;
+      return {x0:k, x1:z+1, v:m, even:bad<=Math.max(2,vals.length*0.02)}; };
+    let boxSide=false, found=null;
+    for(const dir of [-1,1]){
+      const y1=dir<0?b.y0-1:b.y1, f=inner(y1); if(!f) continue;
+      const cap=Math.max(3,(f.x1-f.x0)*0.3); let y=y1, n=0, even=true;
+      while(n<=cap+1){ const r=inner(y); if(!r||Math.abs(r.x0-f.x0)>2||Math.abs(r.x1-f.x1)>2) break; even=even&&r.even; n++; y+=dir; }
+      // the box goes on past the run (end ticks of a bar on the picture do not: picture past them)
+      if(!near(y+dir,f.x0,f.x1,b.v)) continue;
+      boxSide=true;
+      if(!even||n<minH||n>cap) continue;
+      found={xa:f.x0, xb:f.x1, len:f.x1-f.x0, y0:dir<0?y+1:y1, y1:dir<0?y1+1:y, v:f.v, sign:f.v>b.v?1:-1}; break; }
+    if(found) best=found;
+    else if(boxSide){ _findBurnedBar.why='box'; return null; } }
   // Measure on the full-resolution rows inside the box (its edge rows left out when it
   // is thick enough), the end pixels counted by how far they are from bar to background.
   const fy0=Math.ceil((y0+best.y0)/sc), fy1=Math.floor((y0+best.y1)/sc);
@@ -43480,6 +43508,7 @@ function _sbCropOffPct(im){
 function autoDetectScaleBar(imgIdx){
   const im=images[imgIdx]; if(!im||!im.img) return;
   const bar=_findBurnedBar(im.img);
+  if(!bar&&_findBurnedBar.why==='box'){ toast('A label box was found in the bottom half of the image, but not a bar inside it that could be measured — it is not taken for the bar. Use 🔬 Calibrate from image and click the bar’s ends, or Objective if you know the lens','warn'); return; }
   if(!bar){ toast('No scale bar found in the bottom half of the image (a solid bar, lighter or darker than what is around it) — use 🔬 Calibrate from image and click its ends, or Objective if you know the lens','warn'); return; }
   const pid=_pidOf(imgIdx);
   const pick=[['nm',[10,20,50,100,200,500]],['µm',[1,2,5,10,20,50,100,200,500]],['mm',[1,2,5,10]]];

@@ -205,3 +205,42 @@ test('rev6-04: "Row labels horizontal" and the intensity-bar numbers are right-a
   }
   expect(errors).toEqual([]);
 });
+
+// ── rev6-02 (hard): Auto-detect on a bar close to the picture's tone, on a backing box: the bar, or nothing and why — never the box ─
+async function scanPicture(page, kind) {
+  await page.evaluate(async (kind) => {
+    const W = 2000, H = 1400, cv = document.createElement('canvas'); cv.width = W; cv.height = H; const x = cv.getContext('2d');
+    let seed = 4242; const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+    const dark = /fluor/.test(kind);
+    x.fillStyle = dark ? 'rgb(8,8,8)' : 'rgb(238,232,238)'; x.fillRect(0, 0, W, H);
+    for (let k = 0; k < 2600; k++) { x.fillStyle = dark ? `rgb(0,${60 + rnd() * 190 | 0},${rnd() * 40 | 0})` : `rgb(${150 + rnd() * 60 | 0},${60 + rnd() * 60 | 0},${140 + rnd() * 50 | 0})`;
+      x.beginPath(); x.ellipse(rnd() * W, rnd() * H, 5 + rnd() * 14, 4 + rnd() * 9, rnd() * 3, 0, 6.3); x.fill(); }
+    const len = 300, bh = 10, pad = 24, bx = W - 120 - len, by = H - 110;
+    const black = /blackbox/.test(kind), boxC = black ? '#000' : '#fff', ink = black ? '#fff' : '#000';
+    x.fillStyle = boxC; x.fillRect(bx - pad, by - 46, len + 2 * pad, 46 + bh + 14);
+    if (/striped/.test(kind)) for (let i = 0; i < len; i += 8) { x.fillStyle = '#000'; x.fillRect(bx + i, by, 4, bh); x.fillStyle = '#b4b4b4'; x.fillRect(bx + i + 4, by, 4, bh); }
+    else { x.fillStyle = ink; x.fillRect(bx, by, len, bh); }
+    x.font = 'bold 30px Arial'; x.textAlign = 'center'; x.fillStyle = ink; x.fillText('100 µm', bx + len / 2, by - 10);
+    const url = cv.toDataURL('image/png'), img = new Image(); await new Promise(r => { img.onload = r; img.src = url; });
+    images.length = 0; _commitImage(img, url, 'scan_' + kind + '.png'); render();
+  }, kind);
+}
+test('rev6-02: a scanner\'s black bar on a white box over a dark fluorescence scan, and a white bar on a black box over a light picture, measure 300 px (not the box\'s 348); a box with no measurable bar is refused and said', async ({ page }) => {
+  const errors = await loadApp(page);
+  await page.evaluate(TOASTS);
+  for (const kind of ['fluor-whitebox', 'he-blackbox', 'he-whitebox']) {
+    await scanPicture(page, kind);
+    await page.evaluate(() => autoDetectScaleBar(0));
+    const m = page.locator('#sbdetect-modal');
+    await expect(m, kind).toContainText('300 px long');
+    await m.locator('.sbd-pick', { hasText: /^100 µm$/ }).click();
+    expect(await page.evaluate(() => images[0].umPerPx), kind).toBeCloseTo(100 / 300, 3);
+    await page.evaluate(() => { const d = document.getElementById('sbdetect-modal'); if (d) d.remove(); });
+  }
+  await scanPicture(page, 'fluor-whitebox-striped');
+  await page.evaluate(() => autoDetectScaleBar(0));
+  await expect(page.locator('#sbdetect-modal')).toHaveCount(0);
+  expect(await lastToast(page)).toContain('A label box was found in the bottom half of the image, but not a bar inside it that could be measured');
+  expect(await page.evaluate(() => images[0].umPerPx || null)).toBe(null);
+  expect(errors).toEqual([]);
+});
