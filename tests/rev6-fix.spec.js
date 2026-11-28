@@ -328,3 +328,129 @@ test('rev6-08: after Nature (a b c, 8 pt), PLOS, ASM, JBC and None give the auth
   expect((await letters()).fmt).toBe('ABC');
   expect(errors).toEqual([]);
 });
+
+// ── rev6-09 / rev6-14: a fix the guard always takes back, or that can do nothing, is not offered again unchanged ─
+const reportRow = (page, label) => page.evaluate((label) => { checkCompliance(); const r = [...document.querySelectorAll('#info-modal-bg .compliance-row')].find(r => r.querySelector('.c-label').textContent.trim() === label);
+  const out = r ? { text: r.textContent.replace(/\s+/g, ' '), fixes: [...r.querySelectorAll('button')].map(b => b.textContent.trim()) } : null; const m = document.getElementById('info-modal-bg'); if (m) m.remove(); return out; }, label);
+const pressFix = (page, label, btn) => page.evaluate(([label, btn]) => { checkCompliance(); const r = [...document.querySelectorAll('#info-modal-bg .compliance-row')].find(r => r.querySelector('.c-label').textContent.trim() === label);
+  const b = r && [...r.querySelectorAll('button')].find(b => b.textContent.trim() === btn); if (!b) return false; b.click(); const m = document.getElementById('info-modal-bg'); if (m) m.remove(); render(); return true; }, [label, btn]);
+test('rev6-09: at Nature\'s fixed width "Row labels horizontal" is taken back once, then the report offers "Row labels horizontal anyway" with its cost; pressing it writes them across in one undo step', async ({ page }) => {
+  const errors = await loadApp(page);
+  await page.evaluate(TOASTS);
+  await page.evaluate(async () => {
+    for (let i = 0; i < 3; i++) { const c = document.createElement('canvas'); c.width = 600; c.height = 120; const x = c.getContext('2d'); x.fillStyle = '#ddd'; x.fillRect(0, 0, 600, 120); x.fillStyle = '#333'; for (let k = 0; k < 5; k++) x.fillRect(60 + k * 100, 50, 60, 12);
+      const src = c.toDataURL('image/png'); await new Promise(res => { const img = new Image(); img.onload = () => { _commitImage(img, src, `strip${i + 1}.png`); res(); }; img.src = src; }); }
+    sv('cols', '1'); sv('panel-w', '400'); sv('panel-h', '80'); sc('show-row-labels', true); onLayoutChange(); setAxisLabels('row', ['IP: FLAG / blot: HA', 'IP: FLAG / blot: FLAG', 'Input / blot: tubulin']);
+    applyPreset('nature'); sv('export-width-mm', '89'); _syncJournalFromControl(); render(); });
+  let r = await reportRow(page, 'Text over text');
+  expect(r.fixes).toEqual(['Row labels horizontal']);
+  const u0 = await page.evaluate(() => undoStack.length);
+  expect(await pressFix(page, 'Text over text', 'Row labels horizontal')).toBe(true);
+  expect(await lastToast(page)).toContain('Not changed: “Row labels horizontal” would have left the figure worse — the pictures printed smaller');
+  expect(await lastToast(page)).toContain('tick Arrange › Row labels horizontal yourself');
+  expect(await page.evaluate(() => [gc('row-labels-horiz'), undoStack.length])).toEqual([false, u0]);
+  r = await reportRow(page, 'Text over text');
+  expect(r.fixes).toEqual(['Row labels horizontal anyway']);
+  expect(r.text).toContain('written across, the row labels would leave the pictures printed smaller');
+  expect(await pressFix(page, 'Text over text', 'Row labels horizontal anyway')).toBe(true);
+  expect(await page.evaluate(() => [gc('row-labels-horiz'), undoStack.length])).toEqual([true, u0 + 1]);
+  expect(await lastToast(page)).toMatch(/Row labels are written across now.* — the pictures print smaller \(.* → .* mm\)/);
+  expect(await reportRow(page, 'Text over text')).toBe(null);
+  // an edit offers the plain fix again
+  await page.evaluate(() => undo());
+  await page.evaluate(() => { pushUndo(); sv('panel-h', '82'); onLayoutChange(); render(); });
+  expect((await reportRow(page, 'Text over text')).fixes).toEqual(['Row labels horizontal']);
+  expect(errors).toEqual([]);
+});
+test('rev6-14: "Move tags to a clear corner" that finds no better corner is not offered again; the row says why and what to do', async ({ page }) => {
+  const errors = await loadApp(page);
+  await page.evaluate(TOASTS);
+  await page.evaluate(async () => {
+    for (let i = 0; i < 4; i++) { const c = document.createElement('canvas'); c.width = 400; c.height = 300; const x = c.getContext('2d'); x.fillStyle = `rgb(${20 + i * 10},${20 + i * 12},${30 + i * 8})`; x.fillRect(0, 0, 400, 300);
+      const src = c.toDataURL('image/png'); await new Promise(res => { const img = new Image(); img.onload = () => { _commitImage(img, src, `GFP_field${i + 1}.png`); res(); }; img.src = src; }); }
+    sv('cols', '2'); sv('panel-w', '220'); sv('panel-h', '110'); onLayoutChange();
+    images.forEach(im => { im.umPerPx = 0.2; im.sbOn = true; im.sbUm = 10; im.tag = 'membrane dye FM4-64 + DAPI overlay'; });
+    sc('sb-text', true); onLayoutChange(); render(); });
+  let r = await reportRow(page, 'Text over text');
+  expect(r.fixes).toEqual(['Move tags to a clear corner']);
+  // the first press moves them to the best corner; the next finds none better
+  expect(await pressFix(page, 'Text over text', 'Move tags to a clear corner')).toBe(true);
+  expect(await lastToast(page)).toContain('Tags moved to the');
+  expect((await reportRow(page, 'Text over text')).fixes).toEqual(['Move tags to a clear corner']);
+  const u0 = await page.evaluate(() => undoStack.length);
+  expect(await pressFix(page, 'Text over text', 'Move tags to a clear corner')).toBe(true);
+  expect(await lastToast(page)).toContain('The tags stay where they are');
+  expect(await page.evaluate(() => undoStack.length)).toBe(u0);
+  r = await reportRow(page, 'Text over text');
+  expect(r.fixes).toEqual([]);
+  expect(r.text).toContain('“Move tags to a clear corner” found no corner with fewer overlaps that covers no scale bar: type a shorter tag');
+  expect(errors).toEqual([]);
+});
+
+// ── rev6-10: two Auto insets on one picture take different corners; adding one never moves the first ─
+test('rev6-10: two magnified insets on Auto take different corners, both clear of the scale bar; the first keeps its corner when the second is added, the same on every render', async ({ page }) => {
+  const errors = await loadApp(page);
+  const r = await page.evaluate(async () => {
+    const c = document.createElement('canvas'); c.width = 800; c.height = 600; const x = c.getContext('2d'); x.fillStyle = '#182028'; x.fillRect(0, 0, 800, 600); x.fillStyle = '#7c7'; x.fillRect(150, 150, 60, 40); x.fillStyle = '#c77'; x.fillRect(500, 200, 60, 40);
+    const src = c.toDataURL(); await new Promise(res => { const img = new Image(); img.onload = () => { _commitImage(img, src, 'field.png'); res(); }; img.src = src; });
+    const im = images[0]; im.umPerPx = 0.1; im.sbOn = true; im.sbUm = 10; sc('sb-text', true); sv('panel-w', '500'); sv('panel-h', '375'); onLayoutChange(); render();
+    const pb = panelBounds[0], W = canvasLogicalW, H = canvasLogicalH;
+    const box = (fx, fy) => ({ type: 'inset', xf: (pb.x + pb.w * fx) / W, yf: (pb.y + pb.h * fy) / H, x2f: (pb.x + pb.w * (fx + 0.1)) / W, y2f: (pb.y + pb.h * (fy + 0.08)) / H, color: '#fff', width: 2, insetCorner: 'auto' });
+    const g = a => { const G = _insetGeom(a, W, H); return { corner: G.corner, x: G.x, y: G.y, w: G.w, h: G.h }; };
+    annotations.push(box(0.18, 0.24)); render(); const first = g(annotations[0]);
+    annotations.push(box(0.62, 0.32)); render(); render();
+    const both = annotations.map(g), again = []; for (let k = 0; k < 3; k++) { render(); again.push(annotations.map(a => _insetGeom(a, W, H).corner).join('/')); }
+    return { first, both, again, sbDrawn: _scaleBarsNotDrawn().length };
+  });
+  const [a, b] = r.both;
+  expect(a.corner).toBe(r.first.corner);
+  expect(a.corner).not.toBe(b.corner);
+  expect(a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y).toBe(false);
+  expect(new Set(r.again).size).toBe(1);
+  expect(r.sbDrawn).toBe(0);
+  expect(errors).toEqual([]);
+});
+
+// ── rev6-20: an inset from a session older than the corner field stays bottom right ─
+test('rev6-20: an inset saved with no corner field (builds before v3.6.1 drew it bottom right) opens bottom right, not on Auto', async ({ page }) => {
+  const errors = await loadApp(page);
+  const r = await page.evaluate(async () => {
+    const c = document.createElement('canvas'); c.width = 800; c.height = 600; c.getContext('2d').fillRect(0, 0, 800, 600);
+    const src = c.toDataURL(); await new Promise(res => { const img = new Image(); img.onload = () => { _commitImage(img, src, 'field.png'); res(); }; img.src = src; });
+    images[0].umPerPx = 0.1; images[0].sbOn = true; images[0].sbUm = 10; render();
+    const pb = panelBounds[0], W = canvasLogicalW, H = canvasLogicalH;
+    annotations.push({ type: 'inset', xf: (pb.x + pb.w * 0.2) / W, yf: (pb.y + pb.h * 0.2) / H, x2f: (pb.x + pb.w * 0.3) / W, y2f: (pb.y + pb.h * 0.3) / H, color: '#fff', width: 2 });
+    const S = JSON.parse(JSON.stringify(serializeSession(true))); S.annotations.forEach(a => delete a.insetCorner);
+    applySession(S, { origin: 'file' }); render();
+    return { stored: annotations[0].insetCorner, corner: _insetGeom(annotations[0], canvasLogicalW, canvasLogicalH).corner };
+  });
+  expect(r).toEqual({ stored: 'br', corner: 'br' });
+  expect(errors).toEqual([]);
+});
+
+// ── rev6-16: the heading size does not drift on save → open → save at a set printed width ─
+test('rev6-16: a figure with row headings at a set printed width (120 mm) saves the same session after one and two round trips — the heading px size does not drift', async ({ page }) => {
+  const errors = await loadApp(page);
+  await page.evaluate(async () => {
+    for (let i = 0; i < 4; i++) { const c = document.createElement('canvas'); c.width = 400; c.height = 300; c.getContext('2d').fillRect(0, 0, 400, 300);
+      const src = c.toDataURL(); await new Promise(res => { const img = new Image(); img.onload = () => { _commitImage(img, src, `f${i}.png`); res(); }; img.src = src; }); }
+    sv('cols', '2'); sc('show-row-labels', true); sc('row-labels-horiz', true); onLayoutChange(); setAxisLabels('row', ['IP: FLAG', 'Input']);
+    const w = document.getElementById('export-width-mm'); w.value = '120'; w.dispatchEvent(new Event('change', { bubbles: true }));
+    const d = document.getElementById('export-dpi'); if (![...d.options].some(o => o.value === '150')) { const o = document.createElement('option'); o.value = '150'; o.textContent = '150'; d.appendChild(o); } d.value = '150';
+    render(); });
+  const save = () => page.evaluate(() => { render(); const s = JSON.parse(JSON.stringify(_withRawSave(() => serializeSession(true))));
+    delete s.genTexts; delete s.captionText; delete s.methodsText; delete s.altText; delete s.savedAt; if (s.imageReuse) delete s.imageReuse.figUid; return JSON.stringify(s); });
+  const open = s => page.evaluate(async s => { applySession(JSON.parse(s), { origin: 'file' }); await new Promise(r => setTimeout(r, 600)); render(); }, s);
+  const s1 = await save(); await open(s1); const s2 = await save(); await open(s2); const s3 = await save();
+  expect(s2).toBe(s1);
+  expect(s3).toBe(s1);
+  // a heading size typed in px (as a lab style or an older file sets it): its points follow it, and reopening keeps the px
+  const ax = s => JSON.parse(s).style.axisFs;
+  for (const px of ['31.88', '27.13', '19.37', '23.41', '17.07']) {
+    await page.evaluate(px => { const e = document.getElementById('axis-fs'); e.value = px; e.dispatchEvent(new Event('input', { bubbles: true })); render(); render(); }, px);
+    const a = await save(); expect(ax(a), px).toBe(px);
+    await open(a); const b = await save(); expect(ax(b), px).toBe(px);
+    await open(b); expect(await save(), px).toBe(b);
+  }
+  expect(errors).toEqual([]);
+});

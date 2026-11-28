@@ -17259,7 +17259,7 @@ function _auditFix(action){
     }
   }
   else if(action==='ckkeycolours'){ _ckKeyColoursFix(); }
-  else if(_CK_LAYOUT_FIX[action]){ _ckFix(action); }
+  else if(_CK_LAYOUT_FIX[action]||action==='ckrowhorizany'){ _ckFix(action); }
   else if(action==='sboffuncal'){ scaleBarsOffUncalibrated(); }
   else if(action==='twobarskeep'||action==='twobarscrop'){
     const L=_figurePanels().filter(_ckTwoBars);
@@ -17382,7 +17382,15 @@ function _ckFixWorse(a, b, self){
   if(b.chart>a.chart) out.push('a chart squeezed that was not');
   return out;
 }
+// A fix that was taken back, or found nothing to do, on the figure as it is now: the report
+// does not offer it again unchanged — it offers the next option or says there is none
+// (rev6-09: "Row labels horizontal" refused at every press at a fixed printed width; rev6-14:
+// "Move tags" offered after it had said no corner is better). Keyed on the undo history, so
+// any edit offers it again.
+var _ckFixDead={};
+function _ckFixDeadNow(a){ const d=_ckFixDead[a]; return d&&d.n===undoStack.length&&d.top===undoStack[undoStack.length-1]?d:null; }
 function _ckFix(action){
+  if(action==='ckrowhorizany'){ _ckRowLabelsHoriz(true); return; }
   const F=_CK_LAYOUT_FIX[action]; if(!F) return;
   const label=_ckFixLabel(action);
   _ckSettle(true); const a=_ckFixState(), n0=undoStack.length, top0=undoStack[n0-1], ed0=_ckEdits, log0=reproLog.length, redo0=redoStack.slice();
@@ -17390,7 +17398,7 @@ function _ckFix(action){
   if(action==='ckchartroom'){ const r=_chartFitRow(); self=r&&r._room&&r._room[0]?r._room[0].el:null; }
   F.fn();
   const stepped=undoStack.length>n0||(undoStack.length===n0&&undoStack[n0-1]!==top0);
-  if(!stepped) return;
+  if(!stepped){ _ckFixDead[action]={n:undoStack.length, top:undoStack[undoStack.length-1], bad:null}; return; }
   const keyMsg=_ckSettle(true), b=_ckFixState();
   const top=undoStack[undoStack.length-1];
   const bad=_ckFixWorse(a, b, self);
@@ -17402,6 +17410,7 @@ function _ckFix(action){
   // Taken back, as if never pressed: the step, the redo history, the edit count and the log.
   restoreState(undoStack.pop()); redoStack=redo0; _ckEdits=ed0; reproLog.length=log0;
   _ckSettle(true);
+  _ckFixDead[action]={n:undoStack.length, top:undoStack[undoStack.length-1], bad};
   const why=_ckFixWhy[action]?_ckFixWhy[action](a,b):'';
   toast(`Not changed: ${label} would have left the figure worse — ${bad.join('; ')}.${why?' '+why:''}`,'warn');
   return bad;
@@ -17418,6 +17427,7 @@ const _ckFixWhy={
   ckbalance:()=>'Set Arrange › Margins by hand.',
   ckkeyfree:()=>'Choose a place in Export › Legend key › Where (Below shrinks nothing at a fixed printed width).',
   cktextedge:()=>'Make that text shorter or smaller.',
+  ckrowhoriz:()=>'The label band beside the strips is what makes them narrower: tick Arrange › Row labels horizontal yourself (or “Row labels horizontal anyway” in the report) if the smaller strips are acceptable, or shorten the row labels.',
 };
 function showInfoModal(title, bodyHtml){
   let m=document.getElementById('info-modal-bg');
@@ -20987,8 +20997,17 @@ function _insetGeom(a, W, H, o){
   let corner=auto?'br':a.insetCorner;
   if(auto){
     const furn=o.furn||_insetFurn(pb), C=['br','bl','tr','tl'];
-    const clear=(cn,list)=>!list.some(r=>_rectsHit(at(cn), r, 2));
-    corner=C.find(cn=>clear(cn,furn)&&!_rectsHit(at(cn),src))||C.find(cn=>clear(cn,furn))
+    // the insets before it on the same picture are kept clear of too: two Auto insets took
+    // the same corner, the second covering the first (rev6-10). Earlier ones only, so adding
+    // an inset never moves one already placed.
+    const others=[], ia=annotations.indexOf(a), same=q=>q&&(pb.el?q===pb.el:q.idx!=null&&q.idx===pb.idx);
+    if(ia>0&&(o.depth||0)<8) annotations.slice(0,ia).forEach(b=>{ if(!b||b.type!=='inset'||b.hidden) return;
+      const cx=(Math.min(b.xf,b.x2f)+Math.abs(b.x2f-b.xf)/2)*W, cy=(Math.min(b.yf,b.y2f)+Math.abs(b.y2f-b.yf)/2)*H;
+      if(!(cx>=pb.x&&cx<=pb.x+pb.w&&cy>=pb.y&&cy<=pb.y+pb.h)) return;
+      const G=_insetGeom(b, W, H, {pb, furn:o.furn, depth:(o.depth||0)+1}); if(G&&same(G.pb)) others.push({x:G.x, y:G.y, w:G.w, h:G.h}); });
+    const clear=(cn,list)=>!list.some(r=>_rectsHit(at(cn), r, 2)), all=furn.concat(others);
+    corner=C.find(cn=>clear(cn,all)&&!_rectsHit(at(cn),src))||C.find(cn=>clear(cn,all))
+      ||C.find(cn=>clear(cn,furn)&&!_rectsHit(at(cn),src))||C.find(cn=>clear(cn,furn))
       ||C.find(cn=>clear(cn,furn.filter(r=>r.sb)))||'br';
   }
   const d=at(corner);
@@ -21542,8 +21561,13 @@ function _typeSync(){
     const ptCh=pt!=null&&pt!==last.pt, pxCh=px!==last.px;
     let k;
     if(pt!=null&&(ptCh||!pxCh)){
-      let v=px; for(let i=0;i<4;i++){ k=kOf(v); v=pt/k; }
-      v=r2(v); if(v!==num(pxId)) sv(pxId, v);
+      // a px size that already prints at these points (to the 1/100 pt shown) stays: an
+      // opened file re-solved it from a different start and the heading size drifted
+      // 31.88 → 31.87 px on every save → open → save (rev6-16)
+      k=kOf(px);
+      if(!(Math.abs(px*k-pt)<=0.005+1e-9)){
+        let v=px; for(let i=0;i<4;i++){ k=kOf(v); v=pt/k; }
+        v=r2(v); if(v!==num(pxId)) sv(pxId, v); }
     } else { k=kOf(px); const p=r2(px*k); if(p!==pt) sv(ptId, p); }
     _ty[slot]={pt:num(ptId), px:num(pxId)};
     return k;
@@ -22882,14 +22906,23 @@ function _ckTextOverRow(){
   const fitNote=fitted.length?`Tags fitted to clear their letters: ${fitted.map(im=>`${_rtText(formatLabel(im.label))||_sourceName(im)||'?'} ${im._tagFit==='merge'?'shown as “Merge” (its channels did not fit beside the letter; they are in the key and caption)':'wrapped to more lines'}`).join('; ')} — type a tag in ⚙ › Tag for your own wording.`:'';
   const tagOver=pairs.some(({a,b})=>a.kind==='tag'||b.kind==='tag');
   if(!pairs.length) return {label:'Text over text', ok:true, info:true, uncounted:true, note:esc(fitNote)};
+  // a fix already tried on the figure as it is: the next option, or why there is none (rev6-09, rev6-14)
+  const tagDead=tagOver&&_ckFixDeadNow('cktextover'), rowOver=!tagOver&&pairs.some(({a,b})=>a.kind==='row'&&b.kind==='row')&&!gc('row-labels-horiz');
+  const rowDead=rowOver&&_ckFixDeadNow('ckrowhoriz'), rowDeadBad=rowDead&&rowDead.bad&&rowDead.bad.length?rowDead.bad:null;
+  const tried=tagDead?' — “Move tags to a clear corner” found no corner with fewer overlaps that covers no scale bar: type a shorter tag in the panel’s ⚙ › Tag (a merge can say “Merge”)'
+    :rowDeadBad?` — written across, the row labels would leave ${rowDeadBad.join('; ')}: “Row labels horizontal anyway” does it all the same, or shorten the row labels`:'';
   return {label:'Text over text', ok:false, warn:true,
-    note:`${list.length} overlap${list.length>1?'s':''}: ${esc(list.slice(0,6).join('; '))}${list.length>6?` and ${list.length-6} more`:''} — one hides the other in the export${pairs.some(({a,b})=>a.kind==='gridlabel'&&b.kind==='gridlabel')?'. A picture’s row or column names overprint each other: it has more rows or columns than there is room to name at this text size — make the panel larger, leave some names blank in ▦ Label rows &amp; columns…, or set a smaller text size':''}${fitNote?'. '+esc(fitNote):''}${gmc.length?'. '+esc(gmc.join('; ')):''}`,
-    fix:tagOver?{a:'cktextover', t:'Move tags to a clear corner', fn:'_ckTextOverFix'}
-      :pairs.some(({a,b})=>a.kind==='row'&&b.kind==='row')&&!gc('row-labels-horiz')?{a:'ckrowhoriz', t:'Row labels horizontal', fn:'_ckRowLabelsHoriz'}:null};
+    note:`${list.length} overlap${list.length>1?'s':''}: ${esc(list.slice(0,6).join('; '))}${list.length>6?` and ${list.length-6} more`:''} — one hides the other in the export${pairs.some(({a,b})=>a.kind==='gridlabel'&&b.kind==='gridlabel')?'. A picture’s row or column names overprint each other: it has more rows or columns than there is room to name at this text size — make the panel larger, leave some names blank in ▦ Label rows &amp; columns…, or set a smaller text size':''}${fitNote?'. '+esc(fitNote):''}${gmc.length?'. '+esc(gmc.join('; ')):''}${esc(tried)}`,
+    fix:tagOver?(tagDead?null:{a:'cktextover', t:'Move tags to a clear corner', fn:'_ckTextOverFix'})
+      :rowOver?(rowDead?{a:'ckrowhorizany', t:'Row labels horizontal anyway', fn:'_ckRowLabelsHoriz'}:{a:'ckrowhoriz', t:'Row labels horizontal', fn:'_ckRowLabelsHoriz'}):null};
 }
 // Row labels written across, beside their strips, one undo step.
-function _ckRowLabelsHoriz(){ if(gc('row-labels-horiz')) return false; pushUndo(); sc('row-labels-horiz',true); onLayoutChange(); render();
-  toast('Row labels are written across now, beside their rows (Arrange › Row labels horizontal) — Ctrl+Z undoes it','ok'); return true; }
+// "anyway": the report's next option after the guard took it back — done all the same, with
+// what it costs said.
+function _ckRowLabelsHoriz(anyway){ if(gc('row-labels-horiz')) return false; const a=anyway?_ckFixState():null;
+  pushUndo(); sc('row-labels-horiz',true); onLayoutChange(); render();
+  const b=anyway?_ckFixState():null, cost=a&&b&&isFinite(a.minMm)&&isFinite(b.minMm)&&b.minMm<a.minMm*0.97?` — the pictures print smaller (${b.minName} ${a.minMm.toFixed(1)} → ${b.minMm.toFixed(1)} mm)`:'';
+  toast(`Row labels are written across now, beside their rows (Arrange › Row labels horizontal)${cost} — Ctrl+Z undoes it`,cost?'warn':'ok'); return true; }
 // Tags over letters: the tags go to the corner where they cover the least — each corner is
 // tried on the figure as drawn, counting words over words and the scale bars a tag would
 // hide (a bar under a tag is not drawn). Moved only when that is fewer than now: the other
@@ -28709,6 +28742,9 @@ function applySession(s,_opts){
       { const asEl=document.getElementById('advanced-spacing'); if(asEl) asEl.checked=advancedSpacing; }
       if(Array.isArray(T.figGroups)) figGroups=T.figGroups;
       if(Array.isArray(s.annotations)) annotations=s.annotations;
+      // An inset saved before insets had a corner field was drawn bottom right: it stays
+      // there (a missing corner now means Auto, which could move it) (rev6-20).
+      annotations.forEach(a=>{ if(a&&a.type==='inset'&&!a.insetCorner) a.insetCorner='br'; });
       { const nt=document.getElementById('fig-notes'); if(nt) nt.value=s.notes||''; }
       sv('caption-out', s.captionText||''); sv('methods-out', s.methodsText||'');
       _setAltText(s.altText||'');
