@@ -187,7 +187,7 @@ test('picked .ttf files: the PDF embeds every face it uses as a subset Type 0 fo
 test('a .ttc collection gives each of its faces; a CFF .otf and a no-embedding font are refused with the reason; a missing glyph leaves its label in the picture and is named', async ({ page }) => {
   const errors = await loadApp(page);
   await seedPanels(page, 3);
-  await page.evaluate(() => { sv('export-dpi', '300'); sv('show-labels', true); sv('label-format', 'custom');
+  await page.evaluate(() => { sv('export-dpi', '300'); sv('export-width-mm', '170'); _syncWidthOptions(); sv('show-labels', true); sv('label-format', 'custom');
     images[0].label = '10⁵ cells'; images[1].label = 'Ωmega'; images[2].label = 'Bold café'; render(); });
   const t = await pickInDialog(page, ['FLTestColl.ttc', 'FLTestCFF-Regular.otf', 'FLTestLocked-Regular.ttf'].map(f => path.join(FX, f)));
   expect(t).toMatch(/FLTest Coll Regular and Bold — PDFs embed it \(subset\)/);
@@ -206,8 +206,8 @@ test('a .ttc collection gives each of its faces; a CFF .otf and a no-embedding f
   expect(P.texts.join('|')).not.toContain('cells');
   for (const [cid, w] of Object.entries(P.fonts[0].W)) expect(w).toBe(truthFace('FLTestColl-Bold').chars[String.fromCharCode(+cid)].w);
   // the journal Font row says the same (its own font rule fails FLTest Coll, as it should)
-  await page.selectOption('#target-journal', 'nature');
-  const row = await page.evaluate(() => { const m = document.getElementById('info-modal-bg'); if (m) m.remove(); checkCompliance();
+  // (checked as Nature, not set to Nature: the preset would set its own font, Arial)
+  const row = await page.evaluate(() => { const m = document.getElementById('info-modal-bg'); if (m) m.remove(); checkCompliance({ as: 'nature' });
     const r = [...document.querySelectorAll('#info-modal-bg .compliance-row')].find(e => e.querySelector('.c-label').textContent.trim() === 'Font');
     return r.textContent.replace(/\s+/g, ' '); });
   expect(row).toMatch(/PDF: embedded \(subset\): FLTest Coll Bold \(FLTestColl\.ttc\)\. Left in the picture \(the face has no glyph for “⁵” U\+2075\): “10⁵ cells”/);
@@ -228,7 +228,7 @@ test('installed fonts: the permission is explained, the face is taken from the c
       blob: async () => new Blob([u8]) })); };
   }, ttc);
   await seedPanels(page, 2);
-  await page.evaluate(() => { sv('export-dpi', '300'); sv('show-labels', true); sv('label-format', 'custom'); _ensureFontOption("'FLTest Coll', sans-serif"); sv('label-font', "'FLTest Coll', sans-serif");
+  await page.evaluate(() => { sv('export-dpi', '300'); sv('show-labels', true); sv('label-format', 'custom'); sc('label-bold', false); _ensureFontOption("'FLTest Coll', sans-serif"); sv('label-font', "'FLTest Coll', sans-serif");
     images[0].label = 'Bold label'; images[1].label = 'Δ 37 °C'; sv('fig-title', 'A regular title'); render();
     doExportPreflight('pdf-lossless'); });
   // the one sentence on why, before anything is asked
@@ -244,7 +244,8 @@ test('installed fonts: the permission is explained, the face is taken from the c
   // Italic labels: the collection has no italic face. The browser slants the upright one, so the
   // PDF names the base-14 face and says why — never the upright face passed off as italic.
   const st = await page.evaluate(() => { sc('label-italic', true); render(); return _pdfFontSummary(_pdfFontStatus()); });
-  expect(st).toMatch(/not embedded: Helvetica-BoldOblique for FLTest Coll bold italic text — FLTest Coll has no italic face loaded \(the browser slants the upright one\)/);
+  expect(st).toMatch(/^not embedded: /);
+  expect(st).toMatch(/Helvetica-Oblique for FLTest Coll italic text — FLTest Coll has no italic face loaded \(the browser slants the upright one\)/);
   expect(errors).toEqual([]);
 });
 
@@ -286,6 +287,7 @@ test('with no font given, the PDF is the base-14 file it always was, and the Sav
   expect(/FontFile/.test(P.s)).toBe(false);
   expect(P.fonts.every(f => f.subtype === 'Type1')).toBe(true);
   expect(P.fonts.map(f => f.base)).toEqual(expect.arrayContaining(['Helvetica-Bold', 'Symbol']));
-  await expect(page.locator('#toast')).toHaveText('Saved figure.pdf');
+  await expect(page.locator('#toast')).toContainText('Saved figure.pdf');
+  await expect(page.locator('#toast')).not.toContainText('embedded');
   expect(errors).toEqual([]);
 });
