@@ -18495,6 +18495,7 @@ async function _exportKeyFile(fmt, dpi, name){
   const fn=name+'-key';
   if(fmt==='svg'){ dl(blobUrl(_keySVG(dpi)), fn+'.svg'); return; }
   if(fmt==='pdf'||fmt==='pdf-lossless'){
+    await _pdfFontsWarm();
     const c=_keyCanvas(dpi, _pdfCanTypeset);
     await exportPDF(fn, c._effDpi, c, {lossless:fmt==='pdf-lossless', textItems:c._keyItems, ptPerUnit:(c.width*72/c._effDpi)/c._keyW});
     return;
@@ -25910,6 +25911,8 @@ function _winAnsiBytes(str){
   return out;
 }
 function _pdfCanTypeset(it){
+  // An embedded face, when one is loaded for this text, decides first (_pdfEmbPlan).
+  const ep=_pdfEmbPlan(it); if(ep==='raster') return false; if(ep) return true;
   if(it && it.runs) return it.runs.every(r=>!!_pdfSegs(r.t));   // the characters drawn, not the marks
   return !!(it && it.str && _pdfSegs(it.str));
 }
@@ -25990,7 +25993,12 @@ function _pdfTextOps(items, k, hPt){
     const t=-it.rotDeg*Math.PI/180, c=Math.cos(t), sn=Math.sin(t), f=v=>(Math.abs(v)<1e-9?0:v).toFixed(5);
     return `${f(c)} ${f(sn)} ${f(-sn)} ${f(c)}`; };
   let ops='';
+  const used=new Map();                   // embedded face key → the code points it sets
   for(const it of items){
+    // Text in a face the PDF embeds (see PDF FONT EMBEDDING); none loaded → null, as before.
+    const ep=_pdfEmbPlan(it);
+    if(ep==='raster') continue;
+    if(ep){ ops+=_pdfEmbItemOps(it, ep, k, hPt, mc, fkey, gs, used, rotM); continue; }
     const bytes=it.runs?null:_pdfSegs(it.str);
     const runBytes=it.runs?it.runs.map(r=>_pdfSegs(r.t)):null;
     if(it.runs?runBytes.some(b=>!b):!bytes) continue;   // left in the raster by _pdfCanTypeset
@@ -26058,14 +26066,16 @@ function _pdfTextOps(items, k, hPt){
     }
     ops+=show(bytes, face, size, isBold(it.font), 0, null, true)+`ET${tgs?' Q':''}\n`;
   }
-  return {ops, fonts, gstates};
+  return {ops, fonts, gstates, used};
 }
 
 // Render the figure with every typesettable label held OUT of the raster, then
 // hand those labels to exportPDF to lay down as real text. Anything the embedded
 // font can't represent is painted normally, so nothing is ever lost.
 async function _exportPDFWithText(name, dpi, opts){
-  const pc=renderExportCanvas(dpi, {skipLabels:_pdfCanTypeset, dataText:_pdfCanTypeset});
+  await _pdfFontsWarm();                 // installed faces the figure's text needs (none asked: no-op)
+  let pc=renderExportCanvas(dpi, {skipLabels:_pdfCanTypeset, dataText:_pdfCanTypeset});
+  if(await _pdfFontsLoadPending()){ _annTextSkip=null; _keySkipText=null; pc=renderExportCanvas(dpi, {skipLabels:_pdfCanTypeset, dataText:_pdfCanTypeset}); }
   // The placed legend key's names are typeset like the labels (_drawLegend left them off
   // the raster under the same rule).
   const items=figTextItems.concat(_keyTextItems);
@@ -26147,7 +26157,14 @@ function _pdfInfoStr(s){
 // info: {Title, Subject} for the document Info dictionary. The alt text goes in Subject:
 // document metadata a reader can see in the file's properties — not the /Alt of a
 // tagged-PDF figure, which needs a structure tree this writer does not build.
-function _pdfAssemble(pages, info){
+// Async since fonts are embedded: their streams are deflated first (_pdfEmbBuild). With no
+// embedded face the bytes are exactly what the base-14 writer always wrote.
+async function _pdfAssemble(pages, info){
+  const emb=pages.some(pg=>pg.text&&pg.text.used&&pg.text.used.size)?await _pdfEmbBuild(pages):null;
+  _pdfFontReg.lastDoc=emb?emb.doc:null;
+  return _pdfWrite(pages, info, emb&&emb.objs);
+}
+function _pdfWrite(pages, info, emb){
   const enc=s=>new TextEncoder().encode(s);
   const chunks=[]; const offs={};
   const push=d=>chunks.push(typeof d==='string'?enc(d):d);
@@ -26157,6 +26174,9 @@ function _pdfAssemble(pages, info){
   const fontIdByBase=new Map(); let nextObj=3+n*3;
   for(const pg of pages) pg.text.fonts.forEach((key,base)=>{ if(!fontIdByBase.has(base)) fontIdByBase.set(base, nextObj++); });
   const symUId=fontIdByBase.has('Symbol')?nextObj++:0;    // Symbol's ToUnicode map
+  // An embedded face's descendant CIDFont, descriptor, font file, ToUnicode and CIDToGIDMap.
+  const embIds=new Map();
+  if(emb) fontIdByBase.forEach((id,base)=>{ if(emb.has(base)) embIds.set(base,{CID:nextObj++, FD:nextObj++, FF:nextObj++, TU:nextObj++, MAP:nextObj++}); });
   const infoEntries=Object.entries(info||{}).filter(([,v])=>String(v||'').trim());
   const infoId=infoEntries.length?nextObj++:0;
   const lastObj=nextObj-1;
@@ -26182,6 +26202,17 @@ function _pdfAssemble(pages, info){
   // Base-14 font objects — no font file is embedded, so nothing is bundled.
   fontIdByBase.forEach((id,base)=>{
     offs[id]=sz();
+    if(embIds.has(base)){
+      const E=emb.get(base), I=embIds.get(base), R=d=>d.replace(/@(CID|FD|FF|TU|MAP)\b/g,(m,k)=>I[k]);
+      const strm=(oid,dict,bytes)=>{ offs[oid]=sz(); push(`${oid} 0 obj\n<< ${dict}/Length ${bytes.length} >>\nstream\n`); push(bytes); push('\nendstream\nendobj\n'); };
+      push(`${id} 0 obj\n${R(E.type0)}\nendobj\n`);
+      offs[I.CID]=sz(); push(`${I.CID} 0 obj\n${R(E.cid)}\nendobj\n`);
+      offs[I.FD]=sz(); push(`${I.FD} 0 obj\n${R(E.fd)}\nendobj\n`);
+      strm(I.FF, `/Filter /FlateDecode /Length1 ${E.ffLen1} `, E.ff);
+      strm(I.TU, '/Filter /FlateDecode ', E.tu);
+      strm(I.MAP, '/Filter /FlateDecode ', E.map);
+      return;
+    }
     // Symbol keeps its own built-in encoding (a WinAnsi /Encoding would remap its Greek).
     if(base==='Symbol') push(`${id} 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Symbol /ToUnicode ${symUId} 0 R >>\nendobj\n`);
     else push(`${id} 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /${base} /Encoding /WinAnsiEncoding >>\nendobj\n`);
@@ -26203,8 +26234,612 @@ function _pdfAssemble(pages, info){
 }
 
 async function exportPDF(name, dpi, canvas, opts){
-  const out=_pdfAssemble([await _pdfPageFor(canvas, dpi, opts||{})], (opts&&opts.info)||null);
+  const out=await _pdfAssemble([await _pdfPageFor(canvas, dpi, opts||{})], (opts&&opts.info)||null);
   dl(URL.createObjectURL(new Blob([out],{type:'application/pdf'})), name+'.pdf');
+}
+
+// ═══════════════════════════════════════════════════════════════
+// PDF FONT EMBEDDING
+//
+// Journals' preflight rejects or warns on a PDF whose fonts are named but not embedded,
+// which is what the base-14 path above writes. When the figure's own font is at hand — an
+// installed font the browser lets FigureLab read (Local Font Access, asked once), or a
+// .ttf / .ttc file picked once this session — the PDF carries a subset of it: a Type 0
+// font over a CIDFontType2 (TrueType outlines), Identity-H, one CID per Unicode code point
+// (so /ToUnicode is exact and µ and μ stay two characters even where they share a
+// glyph), a CIDToGIDMap into the subset, /W from the font's own advance widths, and the
+// glyphs placed where the canvas measured them (TJ adjustments carry the canvas's kerning).
+//
+// Only the face the canvas actually drew is embedded: the family must be the one the
+// browser picks from the CSS stack, the weight and slant must be a real face (not one the
+// browser thickens or slants), and the face's advance widths must agree with the canvas's
+// own measurements. Anything else stays on the base-14 path and is named, with the reason,
+// in the export dialog and the compliance Font row. A character the embedded face has no
+// glyph for leaves that label in the picture (drawn as the canvas drew it) and is named
+// too. PostScript-outline (.otf/CFF) fonts, variable fonts, bitmap-only fonts and fonts
+// whose licence forbids embedding (OS/2 fsType) are refused with a plain reason.
+// Nothing here runs unless a font source was given: the PDF is then byte-for-byte what
+// the base-14 writer wrote before.
+// ═══════════════════════════════════════════════════════════════
+
+const _pdfFontReg={faces:[], refused:[], local:null, pending:new Set(), cache:new Map(), inst:new Map(), files:[], lastDoc:null};
+
+// ── Reading a TrueType face ──
+function _ttTag(u8,o){ return String.fromCharCode(u8[o],u8[o+1],u8[o+2],u8[o+3]); }
+function _ttU16(u8,o){ return (u8[o]<<8)|u8[o+1]; }
+function _ttI16(u8,o){ const v=(u8[o]<<8)|u8[o+1]; return v&0x8000?v-0x10000:v; }
+function _ttU32(u8,o){ return ((u8[o]<<24)>>>0)+((u8[o+1]<<16)|(u8[o+2]<<8)|u8[o+3]); }
+// Every face in a font file: one for a .ttf/.otf, each member of a .ttc collection.
+// → [{face…} | {err, src}]
+function _ttFaces(u8, src){
+  if(!u8||u8.length<12) return [{err:'it is not a font file', src}];
+  let dirs=[0];
+  if(_ttTag(u8,0)==='ttcf'){ const n=Math.min(64,_ttU32(u8,8)); dirs=[]; for(let i=0;i<n;i++) dirs.push(_ttU32(u8,12+4*i)); }
+  return dirs.map((d,i)=>{ try{ return _ttFace(u8,d,src,i); }catch(e){ return {err:String(e&&e.message||e), src}; } });
+}
+function _ttNames(u8, t){
+  const out={}; if(!t) return out;
+  const b=t.off, n=_ttU16(u8,b+2), so=b+_ttU16(u8,b+4), rank={};
+  for(let i=0;i<n;i++){
+    const r=b+6+12*i, pid=_ttU16(u8,r), eid=_ttU16(u8,r+2), lid=_ttU16(u8,r+4), nid=_ttU16(u8,r+6), len=_ttU16(u8,r+8), off=so+_ttU16(u8,r+10);
+    if(off+len>u8.length) continue;
+    // Windows English first, then any Windows/Unicode string, then the Mac Roman one.
+    const rk=(pid===3&&(eid===1||eid===10)&&lid===0x409)?3:(pid===3&&(eid===1||eid===10))||pid===0?2:(pid===1&&eid===0)?1:0;
+    if(!rk||(rank[nid]||0)>=rk) continue;
+    let s='';
+    if(rk>=2){ for(let j=0;j+1<len;j+=2) s+=String.fromCharCode(_ttU16(u8,off+j)); }
+    else for(let j=0;j<len;j++) s+=String.fromCharCode(u8[off+j]);
+    out[nid]=s.trim(); rank[nid]=rk;
+  }
+  return out;
+}
+function _ttFace(u8, d, src, idx){
+  const ver=_ttTag(u8,d);
+  if(!(ver==='\0\x01\0\0'||ver==='true'||ver==='OTTO')) throw new Error('it is not a TrueType or OpenType font');
+  const n=_ttU16(u8,d+4), T={};
+  for(let i=0;i<n;i++){ const r=d+12+16*i; const t={off:_ttU32(u8,r+8), len:_ttU32(u8,r+12)};
+    if(t.off+t.len>u8.length) throw new Error('its '+_ttTag(u8,r).trim()+' table runs past the end of the file'); T[_ttTag(u8,r)]=t; }
+  if(!T.head||!T.hhea||!T.maxp) throw new Error('it has no head, hhea or maxp table');
+  const nm=_ttNames(u8,T.name);
+  const f={src, idx, u8, T, names:nm,
+    family:nm[16]||nm[1]||'', family1:nm[1]||nm[16]||'', style:nm[17]||nm[2]||'Regular',
+    full:nm[4]||'', ps:(nm[6]||'').replace(/[^\x21-\x7e]|[\[\](){}<>\/%#]/g,'')};
+  if(!f.ps) f.ps=(f.family+'-'+f.style).replace(/[^A-Za-z0-9-]/g,'')||'Font';
+  f.cff=!!(T['CFF ']||T.CFF2); f.glyf=!!(T.glyf&&T.loca&&T.hmtx); f.variable=!!T.fvar;
+  const h=T.head.off;
+  f.upm=_ttU16(u8,h+18)||1000; f.bbox=[_ttI16(u8,h+36),_ttI16(u8,h+38),_ttI16(u8,h+40),_ttI16(u8,h+42)];
+  f.macStyle=_ttU16(u8,h+44); f.locFmt=_ttI16(u8,h+50);
+  f.ascent=_ttI16(u8,T.hhea.off+4); f.descent=_ttI16(u8,T.hhea.off+6); f.nHM=_ttU16(u8,T.hhea.off+34);
+  f.numGlyphs=_ttU16(u8,T.maxp.off+4);
+  const os=T['OS/2'];
+  if(os&&os.len>=68){ const o=os.off, v=_ttU16(u8,o);
+    f.weight=_ttU16(u8,o+4); f.fsType=_ttU16(u8,o+8); f.familyClass=_ttI16(u8,o+30)>>8; f.fsSelection=_ttU16(u8,o+62);
+    f.capHeight=(v>=2&&os.len>=90)?_ttI16(u8,o+88):0; }
+  else { f.weight=(f.macStyle&1)?700:400; f.fsType=0; f.familyClass=0; f.fsSelection=0; f.capHeight=0; }
+  f.italic=!!((f.fsSelection&1)||(f.fsSelection&0x200)||(f.macStyle&2));
+  if(T.post&&T.post.len>=16){ const p=T.post.off; f.italicAngle=_ttI16(u8,p+4)+_ttU16(u8,p+6)/65536; f.fixed=_ttU32(u8,p+12)!==0; }
+  else { f.italicAngle=0; f.fixed=false; }
+  f.key=f.ps+'#'+_pdfFontReg.faces.length+'.'+(Math.random()*1e6|0);
+  f.label=(f.family+' '+(f.style||'Regular')).trim();
+  return f;
+}
+// Why a face cannot be embedded, in plain words, or '' when it can.
+function _ttRefuse(f){
+  if(f.err) return f.err;
+  if(f.cff) return 'it has PostScript (CFF) outlines, which FigureLab cannot embed yet — choose the TrueType (.ttf) version of the font';
+  if(f.variable) return 'it is a variable font — choose the separate static Regular, Bold and Italic files';
+  if(!f.glyf) return 'it holds no TrueType outlines (a bitmap or colour font)';
+  const t=f.fsType&0xF;
+  if((t&2)&&!(t&0xC)) return 'its licence forbids embedding it in a document (OS/2 fsType: restricted licence)';
+  if(f.fsType&0x200) return 'its licence allows embedding its bitmaps only (OS/2 fsType), and it has no bitmaps FigureLab can use';
+  if(!_ttCmap(f).size) return 'it has no Unicode character map';
+  return '';
+}
+// Unicode → glyph id, from the best Unicode subtable (format 12, else format 4).
+function _ttCmap(f){
+  if(f._cmap) return f._cmap;
+  const m=new Map(); f._cmap=m;
+  const t=f.T.cmap; if(!t) return m;
+  const u8=f.u8, b=t.off, n=_ttU16(u8,b+2); let best=null, br=0;
+  for(let i=0;i<n;i++){ const pid=_ttU16(u8,b+4+8*i), eid=_ttU16(u8,b+6+8*i), so=b+_ttU32(u8,b+8+8*i), fmt=_ttU16(u8,so);
+    const rk=(fmt===12&&(pid===3&&eid===10||pid===0))?4:(fmt===4&&pid===3&&eid===1)?3:(fmt===4&&pid===0)?2:0;
+    if(rk>br){ br=rk; best={so,fmt}; } }
+  if(!best) return m;
+  const so=best.so;
+  if(best.fmt===12){ const ng=_ttU32(u8,so+12);
+    for(let i=0;i<ng;i++){ const g=so+16+12*i, s=_ttU32(u8,g), e=Math.min(_ttU32(u8,g+4),0x10FFFF), sg=_ttU32(u8,g+8);
+      for(let c=s;c<=e&&c-s<65536;c++) if(!m.has(c)) m.set(c,sg+c-s); } }
+  else { const sc=_ttU16(u8,so+6)>>1, eo=so+14, sto=eo+2*sc+2, dlo=sto+2*sc, ro=dlo+2*sc;
+    for(let i=0;i<sc;i++){ const e=_ttU16(u8,eo+2*i), s=_ttU16(u8,sto+2*i), dl=_ttI16(u8,dlo+2*i), r=_ttU16(u8,ro+2*i);
+      for(let c=s;c<=e&&c!==0xFFFF;c++){ let g;
+        if(!r) g=(c+dl)&0xFFFF; else { const a=ro+2*i+r+2*(c-s); g=a+1<u8.length?_ttU16(u8,a):0; if(g) g=(g+dl)&0xFFFF; }
+        if(g&&!m.has(c)) m.set(c,g); } } }
+  m.forEach((g,c)=>{ if(g>=f.numGlyphs) m.delete(c); });
+  return m;
+}
+function _ttAdv(f,g){ const o=f.T.hmtx.off; return _ttU16(f.u8, o+4*Math.min(g,f.nHM-1)); }
+function _ttLsb(f,g){ const o=f.T.hmtx.off; return g<f.nHM?_ttI16(f.u8,o+4*g+2):_ttI16(f.u8,o+4*f.nHM+2*(g-f.nHM)); }
+function _ttLoca(f,g){ const o=f.T.loca.off; return f.locFmt?_ttU32(f.u8,o+4*g):2*_ttU16(f.u8,o+2*g); }
+function _ttGlyph(f,g){ const a=_ttLoca(f,g), b=_ttLoca(f,g+1), o=f.T.glyf.off; return b>a?f.u8.subarray(o+a,o+b):new Uint8Array(0); }
+// The component glyphs of a composite glyph (accented letters are often built so), with
+// the byte offset of each component's glyph index.
+function _ttComponents(gb){
+  const out=[]; if(gb.length<10||_ttI16(gb,0)>=0) return out;
+  let p=10, fl;
+  do{ fl=_ttU16(gb,p); out.push({g:_ttU16(gb,p+2), at:p+2}); p+=4+((fl&1)?4:2);
+    if(fl&8) p+=2; else if(fl&0x40) p+=4; else if(fl&0x80) p+=8; }while((fl&0x20)&&p+4<=gb.length);
+  return out;
+}
+// Width of a glyph in PDF glyph space (1/1000 em), as /W writes it.
+function _ttW(f,g){ return Math.round(_ttAdv(f,g)*1000/f.upm); }
+// The glyph a code point draws in, or 0.
+function _ttGid(f,cp){ return _ttCmap(f).get(cp)||0; }
+
+// ── Writing a subset ──
+function _ttSum(d){ let s=0; const n=d.length; for(let i=0;i<n;i+=4) s=(s+((d[i]<<24)>>>0)+((d[i+1]||0)<<16)+((d[i+2]||0)<<8)+(d[i+3]||0))>>>0; return s; }
+function _sfntWrite(tables){
+  const tags=Object.keys(tables).sort(), n=tags.length; let sr=1, es=0; while(sr*2<=n){ sr*=2; es++; }
+  let off=12+16*n; const recs=tags.map(t=>{ const r={t, d:tables[t], off}; off+=(r.d.length+3)&~3; return r; });
+  const out=new Uint8Array(off), v=new DataView(out.buffer);
+  v.setUint32(0,0x00010000); v.setUint16(4,n); v.setUint16(6,sr*16); v.setUint16(8,es); v.setUint16(10,n*16-sr*16);
+  recs.forEach((r,i)=>{ const p=12+16*i; for(let j=0;j<4;j++) out[p+j]=r.t.charCodeAt(j);
+    v.setUint32(p+4,_ttSum(r.d)); v.setUint32(p+8,r.off); v.setUint32(p+12,r.d.length); out.set(r.d,r.off); });
+  const hd=recs.find(r=>r.t==='head'); if(hd) v.setUint32(hd.off+8,(0xB1B0AFBA-_ttSum(out))>>>0);
+  return out;
+}
+// A face as a standalone .ttf (a member of a .ttc), for the browser's FontFace.
+function _ttStandalone(f){
+  if(f.src&&f.src.single) return f.u8;
+  const tb={}; for(const k in f.T){ if(k==='DSIG') continue; tb[k]=f.u8.slice(f.T[k].off,f.T[k].off+f.T[k].len); }
+  if(tb.head) new DataView(tb.head.buffer).setUint32(8,0);
+  return _sfntWrite(tb);
+}
+function _ttNameTable(f){
+  const ids=[0,1,2,3,4,5,6,13,14].filter(i=>f.names[i]);
+  const recs=ids.map(i=>{ const s=String(f.names[i]); const b=new Uint8Array(s.length*2); for(let j=0;j<s.length;j++){ const c=s.charCodeAt(j); b[2*j]=c>>8; b[2*j+1]=c&255; } return {i,b}; });
+  const so=6+12*recs.length, total=so+recs.reduce((s,r)=>s+r.b.length,0);
+  const out=new Uint8Array(total), v=new DataView(out.buffer); v.setUint16(2,recs.length); v.setUint16(4,so);
+  let p=so; recs.forEach((r,k)=>{ const o=6+12*k; v.setUint16(o,3); v.setUint16(o+2,1); v.setUint16(o+4,0x409); v.setUint16(o+6,r.i); v.setUint16(o+8,r.b.length); v.setUint16(o+10,p-so); out.set(r.b,p); p+=r.b.length; });
+  return out;
+}
+function _ttCmap4(pairs){
+  const segs=[];
+  for(const [c,g] of pairs){ if(c>0xFFFE) continue; const L=segs[segs.length-1]; if(L&&c===L.e+1&&g-c===L.d) L.e=c; else segs.push({s:c,e:c,d:g-c}); }
+  segs.push({s:0xFFFF,e:0xFFFF,d:1});
+  const n=segs.length, len=16+8*n, out=new Uint8Array(12+len), v=new DataView(out.buffer);
+  v.setUint16(2,1); v.setUint16(4,3); v.setUint16(6,1); v.setUint32(8,12);
+  let sr=1, es=0; while(sr*2<=n){ sr*=2; es++; }
+  v.setUint16(12,4); v.setUint16(14,len); v.setUint16(18,n*2); v.setUint16(20,sr*2); v.setUint16(22,es); v.setUint16(24,n*2-sr*2);
+  segs.forEach((s,i)=>{ v.setUint16(26+2*i,s.e); v.setUint16(28+2*n+2*i,s.s); v.setUint16(28+4*n+2*i,s.d&0xFFFF); });
+  return out;
+}
+// The subset of `f` that draws the code points `cps`: .notdef, the glyphs they map to and
+// every component those are built from, renumbered from 0 in their original order. A
+// font that forbids subsetting (fsType bit 8) is written whole. → {bytes, gidOf(cp), order}
+function _ttSubset(f, cps){
+  const cm=_ttCmap(f), whole=!!(f.fsType&0x100);
+  let order;
+  if(whole) order=[...Array(f.numGlyphs).keys()];
+  else {
+    const want=new Set([0]); cps.forEach(c=>{ const g=cm.get(c); if(g) want.add(g); });
+    const st=[...want];
+    while(st.length){ const g=st.pop(); for(const c of _ttComponents(_ttGlyph(f,g))) if(c.g<f.numGlyphs&&!want.has(c.g)){ want.add(c.g); st.push(c.g); } }
+    order=[...want].sort((a,b)=>a-b);
+  }
+  const nw=new Map(order.map((g,i)=>[g,i])), n=order.length;
+  const parts=[], loca=new Uint8Array(4*(n+1)), lv=new DataView(loca.buffer), hmtx=new Uint8Array(4*n), hv=new DataView(hmtx.buffer);
+  let pos=0;
+  order.forEach((g,i)=>{
+    let gb=_ttGlyph(f,g);
+    const comps=_ttComponents(gb);
+    if(comps.length){ gb=gb.slice(); comps.forEach(c=>{ const ng=nw.has(c.g)?nw.get(c.g):0; gb[c.at]=ng>>8; gb[c.at+1]=ng&255; }); }
+    lv.setUint32(4*i,pos); const pad=(gb.length+3)&~3; const b=new Uint8Array(pad); b.set(gb); parts.push(b); pos+=pad;
+    hv.setUint16(4*i,_ttAdv(f,g)); hv.setInt16(4*i+2,_ttLsb(f,g));
+  });
+  lv.setUint32(4*n,pos);
+  const glyf=new Uint8Array(pos); { let p=0; parts.forEach(b=>{ glyf.set(b,p); p+=b.length; }); }
+  const cp=t=>f.u8.slice(f.T[t].off,f.T[t].off+f.T[t].len);
+  const head=cp('head'); { const v=new DataView(head.buffer); v.setUint32(8,0); v.setInt16(50,1); }
+  const hhea=cp('hhea'); new DataView(hhea.buffer).setUint16(34,n);
+  const maxp=cp('maxp'); new DataView(maxp.buffer).setUint16(4,n);
+  const post=new Uint8Array(32); if(f.T.post) post.set(f.u8.subarray(f.T.post.off,f.T.post.off+Math.min(32,f.T.post.len))); new DataView(post.buffer).setUint32(0,0x00030000);
+  const pairs=[...cps].filter(c=>cm.has(c)).sort((a,b)=>a-b).map(c=>[c,nw.get(cm.get(c))]);
+  const tb={head, hhea, maxp, hmtx, loca, glyf, post, cmap:_ttCmap4(pairs), name:_ttNameTable(f)};
+  ['cvt ','fpgm','prep','OS/2','gasp'].forEach(t=>{ if(f.T[t]) tb[t]=cp(t); });
+  return {bytes:_sfntWrite(tb), gidOf:c=>nw.get(cm.get(c))||0, order, whole};
+}
+// The six-letter subset tag (ISO 32000 9.6.4), from the glyphs the subset holds, so the
+// same text gives the same file.
+function _ttTag6(ps, cps){
+  let h=0x811c9dc5; const s=ps+':'+[...cps].sort((a,b)=>a-b).join(',');
+  for(let i=0;i<s.length;i++){ h^=s.charCodeAt(i); h=Math.imul(h,0x01000193)>>>0; }
+  let t=''; for(let i=0;i<6;i++){ t+=String.fromCharCode(65+h%26); h=Math.floor(h/26)+(i+1)*7919; }
+  return t;
+}
+// A PDF name: anything outside ! … ~ or a delimiter written as #xx.
+function _pdfName(s){ return String(s).replace(/[^\x21-\x7e]|[#()<>\[\]{}\/%]/g,c=>'#'+c.charCodeAt(0).toString(16).padStart(2,'0')); }
+
+// ── Which face the canvas drew ──
+const _CSS_GENERIC=/^(serif|sans-serif|monospace|cursive|fantasy|system-ui|ui-serif|ui-sans-serif|ui-monospace|ui-rounded|math|emoji|fangsong|-apple-system|blinkmacsystemfont)$/i;
+function _cssFamilies(stack){ return String(stack||'').split(',').map(s=>s.trim().replace(/^(['"])(.*)\1$/,'$2').trim()).filter(Boolean); }
+function _cssWeightNum(w){ w=String(w||'normal').toLowerCase(); if(w==='bold'||w==='bolder') return 700; if(w==='normal'||w==='lighter') return 400; const n=parseInt(w,10); return n>0?n:400; }
+// Whether the browser has a font of this family (installed, or a FontFace this page added):
+// a family it lacks falls back to the generic, so all three generics measure the same.
+function _fontInstalled(fam){
+  const C=_pdfFontReg.inst; if(C.has(fam)) return C.get(fam);
+  const mc=_rtMc(), sf=mc.font, s='mmmmmmmmmmlli 0123456789 WQ@';
+  let has=false;
+  for(const g of ['monospace','serif','sans-serif']){ mc.font=`72px ${g}`; const a=mc.measureText(s).width; mc.font=`72px "${fam.replace(/"/g,'')}", ${g}`; if(Math.abs(mc.measureText(s).width-a)>0.01){ has=true; break; } }
+  mc.font=sf; C.set(fam,has); return has;
+}
+// The face CSS font matching would choose for weight `wt` and slant `ital` among `cands`
+// (CSS Fonts 4 §5.2), or {why} when the browser would have to fake it.
+function _pdfPickFace(cands, wt, ital){
+  if(!cands.length) return null;
+  let pool=cands.filter(f=>f.italic===!!ital);
+  if(!pool.length){ if(ital) return {why:'no italic face'}; pool=cands; }
+  const W=f=>f.weight||400;
+  const above=pool.filter(f=>W(f)>=wt).sort((a,b)=>W(a)-W(b)), below=pool.filter(f=>W(f)<wt).sort((a,b)=>W(b)-W(a));
+  let pick;
+  if(wt>500) pick=above[0]||below[0];
+  else if(wt<400) pick=below[0]||above[0];
+  else pick=pool.filter(f=>W(f)>=wt&&W(f)<=500).sort((a,b)=>W(a)-W(b))[0]||below[0]||above[0];
+  if(wt>=600&&W(pick)<600) return {why:'no bold face'};
+  if(pool!==cands&&!ital&&pick.italic) return {face:pick};
+  return {face:pick};
+}
+// The canvas must draw this face's widths: each character of a probe, measured alone,
+// against the font's own advance (within 0.5 %). A family name the browser maps to some
+// other file (a system alias) fails here instead of being embedded under the wrong metrics.
+function _pdfFaceAgrees(f, stack, wt, ital){
+  const k=f.key+'|'+stack+'|'+wt+'|'+(ital?1:0); f._agree=f._agree||{};
+  if(f._agree[k]!=null) return f._agree[k];
+  const mc=_rtMc(), sf=mc.font; mc.font=`${ital?'italic':'normal'} ${wt} 100px ${stack}`;
+  let a=0, b=0;
+  for(const ch of 'Hamburgefonstiv0123456789'){ const g=_ttGid(f,ch.codePointAt(0)); if(!g) continue; a+=mc.measureText(ch).width; b+=_ttAdv(f,g)*100/f.upm; }
+  mc.font=sf;
+  const r=b>0?Math.abs(a-b)/b:1; f._agree[k]=r<0.005?true:r;
+  return f._agree[k];
+}
+function _pdfEmbOn(){ return _pdfFontReg.faces.length>0||!!_pdfFontReg.local; }
+// A CSS font string → {face} when that face is loaded and is what the canvas drew, else
+// {face:null, why, base}. Cached until a font source changes.
+function _pdfEmbFace(fontStr){
+  const P=_rtFontParts(fontStr), wt=_cssWeightNum(P.wt), key=P.fam+'|'+wt+'|'+(P.ital?1:0);
+  const C=_pdfFontReg.cache; if(C.has(key)) return C.get(key);
+  const r=_pdfEmbResolve(P.fam, wt, P.ital, fontStr);
+  if(!r.pending) C.set(key,r);
+  return r;
+}
+function _pdfEmbResolve(stack, wt, ital, fontStr){
+  const base=_pdfFontFor(fontStr), tried=[];
+  const sty=(wt>=600?'Bold':'')+(ital?(wt>=600?' Italic':'Italic'):'')||'Regular';
+  for(const fam of _cssFamilies(stack)){
+    if(_CSS_GENERIC.test(fam)){
+      const g=fam==='system-ui'||/apple-system|blinkmac/i.test(fam)?'system':fam;
+      return {face:null, base, fam, sty, why:tried.length
+        ? `${_listAnd(tried)} ${tried.length>1?'are':'is'} not installed here, so the browser draws this text in its default ${g} font, which has no name FigureLab can read`
+        : `it is set in the browser's default ${g} font, which has no name FigureLab can read — choose a named font under Look › Typography › Font family`};
+    }
+    const lc=fam.toLowerCase();
+    const cands=_pdfFontReg.faces.filter(f=>f.family.toLowerCase()===lc||f.family1.toLowerCase()===lc);
+    const L=_pdfFontReg.local, localHas=!!(L&&L.list.some(d=>String(d.family).toLowerCase()===lc));
+    if(!cands.length&&!localHas&&!_fontInstalled(fam)){ tried.push(fam); continue; }
+    // This is the family the canvas drew.
+    if(localHas&&!L.loaded.has(lc)){ _pdfFontReg.pending.add(lc); return {face:null, base, fam, sty, pending:true, why:'its installed font has not been read yet'}; }
+    const p=_pdfPickFace(cands, wt, ital);
+    if(!p){ const ref=_pdfFontReg.refused.find(r=>r.family&&r.family.toLowerCase()===lc);
+      return {face:null, base, fam, sty, why:ref?`${ref.name}: ${ref.why}`
+        :L?`FigureLab could not read ${fam} from your installed fonts — choose its .ttf file`
+        :`${fam} is not loaded — allow installed fonts or choose its .ttf file`}; }
+    if(!p.face) return {face:null, base, fam, sty, why:`${fam} has ${p.why} loaded${p.why==='no bold face'?' (the browser thickens the regular one)':' (the browser slants the upright one)'} — choose the ${sty} file too`};
+    const ag=_pdfFaceAgrees(p.face, stack, wt, ital);
+    if(ag!==true) return {face:null, base, fam, sty, why:`the canvas draws ${fam} with widths ${(ag*100).toFixed(1)} % off ${p.face.label} as read, so it is a different version of the font`};
+    return {face:p.face, fam, sty};
+  }
+  return {face:null, base, fam:tried[0]||'', sty, why:`none of ${_listAnd(tried)||'its fonts'} is installed here`};
+}
+// Characters of `str` the face cannot draw (beyond the Basic Multilingual Plane, or not in it).
+function _pdfEmbMissing(f, str){
+  const out=[]; for(const ch of String(str)){ const c=ch.codePointAt(0); if(c<0x20||c>0xFFFF||!_ttGid(f,c)) if(!out.includes(ch)) out.push(ch); }
+  return out;
+}
+// How an item is written when embedding is on: null (no run in an embedded face: the
+// base-14 path, as before), 'raster' (leave it in the picture), or {runs:[{face}|{segs}]}.
+// A run in an embedded face that lacks one of its characters leaves the whole label in the
+// picture, never a base-14 fallback, so "embedded" stays true of the file.
+function _pdfEmbPlan(it){
+  if(!it||!_pdfEmbOn()) return null;
+  let runs;
+  if(it.runs){ const P=_rtFontParts(it.font); runs=it.runs.map(r=>({t:String(r.t??''), font:_rtRunFont(P,r)})); }
+  else runs=[{t:String(it.str??''), font:it.font}];
+  if(!runs.some(r=>r.t.length)) return null;
+  const out=[]; let any=false;
+  for(const r of runs){
+    const R=_pdfEmbFace(r.font);
+    if(R.face){ const miss=_pdfEmbMissing(R.face, r.t);
+      if(miss.length){ const M=_pdfFontReg.missing; if(M) M.push({face:R.face, chars:miss, str:it.runs?_rtPlainOf(it):String(it.str)}); return 'raster'; }
+      out.push({face:R.face}); any=true; }
+    else { const s=_pdfSegs(r.t); if(!s) return 'raster'; out.push({segs:s, R}); }
+  }
+  return any?{runs:out}:null;
+}
+function _rtPlainOf(it){ return it.runs?it.runs.map(r=>r.t).join(''):String(it.str??''); }
+// One run in an embedded face as a TJ array: each glyph's CID (its code point) with the
+// adjustment that puts it where the canvas measured it (the canvas kerns; a bare Tj does
+// not), and a last one that ends the run at the canvas's width, so the next run follows on.
+// `font` is the run's CSS font at figure size, `k` points per figure unit, `sz` the size in
+// points. Records the CIDs used.
+function _pdfEmbTJ(mc, font, str, f, k, sz, used){
+  const chars=[...String(str)]; if(!chars.length) return '[] TJ ';
+  const sf=mc.font; mc.font=font;
+  const M=s=>mc.measureText(s).width;
+  const x=[]; let pre='';
+  chars.forEach((ch,i)=>{ pre+=ch; x.push(i?(M(pre)-M(ch))*k:0); });
+  const end=M(pre)*k; mc.font=sf;
+  let pen=0, out='', hex='';
+  const U=used.get(f.key)||used.set(f.key,new Set()).get(f.key);
+  const flush=()=>{ if(hex){ out+=`<${hex}>`; hex=''; } };
+  chars.forEach((ch,i)=>{
+    const c=ch.codePointAt(0); U.add(c);
+    if(i){ const n=(pen-x[i])*1000/sz, r=Math.round(n*10)/10;
+      if(Math.abs(r)>=0.5){ flush(); out+=` ${r} `; pen-=r*sz/1000; } }
+    hex+=c.toString(16).toUpperCase().padStart(4,'0');
+    pen+=_ttW(f,_ttGid(f,c))*sz/1000;
+  });
+  flush();
+  const n=(pen-end)*1000/sz, r=Math.round(n*10)/10; if(Math.abs(r)>=0.5) out+=` ${r}`;
+  return `[${out.trim()}] TJ `;
+}
+// The PDF operators for one item that has a run in an embedded face (_pdfTextOps calls it).
+function _pdfEmbItemOps(it, ep, k, hPt, mc, fkey, gs, used, rotM){
+  const X=x=>(x*k).toFixed(3), Y=y=>(hPt-y*k).toFixed(3);
+  let ops='';
+  if(it.bg){ const c=_pdfColor(it.bg.fill);
+    if(c.a>0.02) ops+=`q ${gs(c.a)}${c.r.toFixed(3)} ${c.g.toFixed(3)} ${c.b.toFixed(3)} rg `
+      +`${X(it.bg.x)} ${(hPt-(it.bg.y+it.bg.h)*k).toFixed(3)} ${(it.bg.w*k).toFixed(3)} ${(it.bg.h*k).toFixed(3)} re f Q\n`; }
+  const isBold=f=>/\bbold\b|\b[6-9]00\b/i.test(String(f||''));
+  // the runs, laid out as the canvas lays them out (a plain label is one run)
+  let L, dx, off;
+  if(it.runs){ L=_rtLayout(mc, it.runs, it.font); off=_rtBaseOff(mc, it.font, it.baseline); }
+  else { mc.font=it.font; const m=mc.measureText(String(it.str));
+    // the canvas's own distance from the label's baseline to the alphabetic one
+    L={w:m.width, size:it.fs, runs:[{t:String(it.str), font:it.font, dy:0}]};
+    off=_rtBaseOff(mc, it.font, it.baseline); }
+  dx=it.align==='center'?-L.w/2:(it.align==='right'||it.align==='end')?-L.w:0;
+  const runOps=(rest)=>{ let o='';
+    L.runs.forEach((q,i)=>{
+      const sc=(q.sup||q.sub)?_RT_SCRIPT:1, sz=+(L.size*k*sc).toFixed(3), rise=(-(q.dy||0)*k).toFixed(3), pr=ep.runs[i];
+      if(pr.face){ o+=`/${fkey('E:'+pr.face.key)} ${sz} Tf ${rise} Ts `+_pdfEmbTJ(mc, q.font, q.t, pr.face, k, sz, used); }
+      else pr.segs.forEach((g,j)=>{ const fb=g.sym&&isBold(q.font)&&rest===0;
+        o+=`/${fkey(g.sym?'Symbol':_pdfFontFor(q.font))} ${sz} Tf ${j===0?rise+' Ts ':''}${fb?`2 Tr ${(sz*0.04).toFixed(3)} w `:''}(${_pdfStr(g.bytes)}) Tj ${fb?'0 Tr ':''}`; });
+    });
+    return o; };
+  const place=()=>it.rot
+    ? `${rotM(it)} ${X(it.x)} ${Y(it.y)} Tm ${(dx*k).toFixed(3)} ${(-off*k).toFixed(3)} Td `
+    : `1 0 0 1 ${X(it.x+dx)} ${Y(it.y+off)} Tm `;
+  const c=_pdfColor(it.fill), tgs=gs(c.a), col=`${c.r.toFixed(3)} ${c.g.toFixed(3)} ${c.b.toFixed(3)}`;
+  if(it.halo){ const hc=_pdfColor(it.halo.color);
+    ops+=`q ${gs(hc.a)}${(it.halo.w*k).toFixed(3)} w 1 j 1 J ${hc.r.toFixed(3)} ${hc.g.toFixed(3)} ${hc.b.toFixed(3)} RG BT 1 Tr `+place()+runOps(1)+`0 Ts 0 Tr ET Q\n`; }
+  if(tgs) ops+=`q ${tgs}`;
+  ops+=`BT ${col} rg ${col} RG `+place()+runOps(0)+`0 Ts ET${tgs?' Q':''}\n`;
+  return ops;
+}
+
+// ── The embedded font objects ──
+async function _pdfDeflate(u8){
+  const cs=new CompressionStream('deflate'); const w=cs.writable.getWriter(); w.write(u8); w.close();
+  return new Uint8Array(await new Response(cs.readable).arrayBuffer());
+}
+// For each embedded face used anywhere in the document: its subset and the five objects
+// that carry it, as strings and byte streams ready for _pdfAssemble to number and write.
+async function _pdfEmbBuild(pages){
+  const used=new Map();
+  pages.forEach(pg=>{ const u=pg.text&&pg.text.used; if(u) u.forEach((set,key)=>{ if(!used.has(key)) used.set(key,new Set()); set.forEach(c=>used.get(key).add(c)); }); });
+  const out=new Map(), doc=[];
+  for(const [key,cps] of used){
+    const f=_pdfFontReg.faces.find(x=>x.key===key); if(!f) continue;
+    const sub=_ttSubset(f, cps);
+    const tag=sub.whole?'':_ttTag6(f.ps, cps)+'+', bf=_pdfName(tag+f.ps);
+    const cids=[...cps].sort((a,b)=>a-b), maxC=cids[cids.length-1]||0;
+    const map=new Uint8Array(2*(maxC+1)); cids.forEach(c=>{ const g=sub.gidOf(c); map[2*c]=g>>8; map[2*c+1]=g&255; });
+    let W=''; for(let i=0;i<cids.length;){ let j=i; while(j+1<cids.length&&cids[j+1]===cids[j]+1) j++;
+      W+=`${cids[i]} [${cids.slice(i,j+1).map(c=>_ttW(f,_ttGid(f,c))).join(' ')}] `; i=j+1; }
+    const h=v=>v.toString(16).toUpperCase().padStart(4,'0');
+    let tu=''; for(let i=0;i<cids.length;i+=100){ const p=cids.slice(i,i+100); tu+=`${p.length} beginbfchar\n`+p.map(c=>`<${h(c)}> <${h(c)}>`).join('\n')+'\nendbfchar\n'; }
+    const cmap=`/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n${tu}endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend`;
+    const s=v=>Math.round(v*1000/f.upm);
+    const capH=f.capHeight||(()=>{ const g=_ttGid(f,0x48), gb=g?_ttGlyph(f,g):null; return gb&&gb.length>=10?_ttI16(gb,8):f.ascent; })();
+    const flags=(f.fixed?1:0)|((f.familyClass>=1&&f.familyClass<=7)?2:0)|4|(f.italic?64:0);
+    const stemV=Math.round(10+220*(Math.max(100,Math.min(900,f.weight||400))-50)/900);
+    const enc=new TextEncoder();
+    out.set('E:'+key, {f, bf, sub, cids,
+      type0:`<< /Type /Font /Subtype /Type0 /BaseFont /${bf} /Encoding /Identity-H /DescendantFonts [@CID 0 R] /ToUnicode @TU 0 R >>`,
+      cid:`<< /Type /Font /Subtype /CIDFontType2 /BaseFont /${bf} /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor @FD 0 R /DW 1000 /W [${W.trim()}] /CIDToGIDMap @MAP 0 R >>`,
+      fd:`<< /Type /FontDescriptor /FontName /${bf} /Flags ${flags} /FontBBox [${f.bbox.map(s).join(' ')}] /ItalicAngle ${+f.italicAngle.toFixed(2)} /Ascent ${s(f.ascent)} /Descent ${s(f.descent)} /CapHeight ${s(capH)} /StemV ${stemV} /FontFile2 @FF 0 R >>`,
+      ff:await _pdfDeflate(sub.bytes), ffLen1:sub.bytes.length,
+      tu:await _pdfDeflate(enc.encode(cmap)), map:await _pdfDeflate(map)});
+    doc.push({label:f.label, src:f.srcLabel, glyphs:sub.order.length, of:f.numGlyphs, bytes:sub.bytes.length, full:f.u8 && (f.src&&f.src.size||0), whole:sub.whole});
+  }
+  return {objs:out, doc};
+}
+
+
+// ── Font sources: installed fonts (asked once) and font files (picked once a session) ──
+function _pdfFontsChanged(){ _pdfFontReg.cache.clear(); _pdfFontReg.inst.clear(); }
+function _pdfFontAddFace(f){
+  const R=_pdfFontReg, same=x=>x.ps===f.ps&&x.family===f.family&&x.style===f.style;
+  R.faces.filter(same).forEach(x=>{ if(x._ff) try{ document.fonts.delete(x._ff); }catch(e){} });
+  R.faces=R.faces.filter(x=>!same(x)); R.faces.push(f);
+  R.refused=R.refused.filter(r=>r.ps!==f.ps);
+}
+// Picked .ttf / .ttc files: each face is checked, given to the browser as a FontFace (so the
+// canvas draws this very file) and kept for the PDF until the page is closed.
+async function _pdfFontsFromFiles(files){
+  const added=[], refused=[];
+  for(const file of [...(files||[])]){
+    let u8;
+    try{ u8=new Uint8Array(await file.arrayBuffer()); }catch(e){ refused.push({name:file.name, why:'it could not be read'}); continue; }
+    const coll=u8.length>=4&&_ttTag(u8,0)==='ttcf';
+    const faces=_ttFaces(u8,{kind:'file', name:file.name, size:u8.length, single:!coll});
+    for(const f of faces){
+      const why=_ttRefuse(f), nm=f.err?file.name:`${f.label} (${file.name})`;
+      if(why){ refused.push({name:nm, why, family:f.family, ps:f.ps}); continue; }
+      f.srcKind='file'; f.srcLabel=file.name;
+      try{ const ff=new FontFace(f.family, _ttStandalone(f), {weight:String(f.weight||400), style:f.italic?'italic':'normal'});
+        await ff.load(); document.fonts.add(ff); f._ff=ff; }
+      catch(e){ refused.push({name:nm, why:'the browser could not load it as a font', family:f.family, ps:f.ps}); continue; }
+      _pdfFontAddFace(f); added.push(f);
+    }
+  }
+  refused.forEach(r=>{ _pdfFontReg.refused=_pdfFontReg.refused.filter(x=>x.name!==r.name); _pdfFontReg.refused.push(r); });
+  _pdfFontsChanged();
+  return {added, refused};
+}
+// "Choose font files…": the picker, then what happened, in one toast. A family the figure
+// is not set in becomes the figure's font (one undo step), since only a font the canvas
+// draws can be embedded where the canvas put it.
+function _pdfFontsPick(after){
+  let inp=document.getElementById('pdf-font-file');
+  if(!inp){ inp=document.createElement('input'); inp.type='file'; inp.id='pdf-font-file'; inp.multiple=true;
+    inp.accept='.ttf,.ttc,.otf,.otc,font/ttf,font/otf,font/collection'; inp.style.display='none'; document.body.appendChild(inp); }
+  inp.value='';
+  inp.onchange=async()=>{ const fl=[...inp.files]; if(!fl.length) return;
+    const r=await _pdfFontsFromFiles(fl); _pdfFontsReport(r); if(typeof after==='function') after(r); };
+  inp.click();
+}
+function _pdfFontsReport(r){
+  const fams=[...new Set(r.added.map(f=>f.family))];
+  const faceList=fam=>_listAnd(r.added.filter(f=>f.family===fam).map(f=>f.style||'Regular'));
+  const bad=r.refused.map(x=>`${x.name} is not used: ${x.why}`).join('; ');
+  if(!r.added.length){ toast(bad||'No font was loaded','warn'); return; }
+  // Is the figure's own font now one of these? If not, set it (one undo step).
+  let switched='';
+  const lf=gv('label-font')||'system-ui,sans-serif', R=_pdfEmbFace(`normal 400 12px ${lf}`), Rb=_pdfEmbFace(`normal 700 12px ${lf}`);
+  const hit=f=>f&&r.added.includes(f);
+  if(!hit(R.face)&&!hit(Rb.face)&&fams.length===1){
+    const f0=r.added.find(f=>f.family===fams[0]), v=`'${fams[0].replace(/'/g,'')}', ${(f0.familyClass>=1&&f0.familyClass<=7)?'serif':'sans-serif'}`;
+    ['label-font','axis-font'].forEach(id=>{ const sel=document.getElementById(id); if(sel&&![...sel.options].some(o=>o.value===v)){
+      const o=document.createElement('option'); o.value=v; o.textContent=fams[0]+' (font file)'; sel.appendChild(o); } });
+    const was=_fontName(lf);
+    pushUndo(); sv('label-font',v); render();
+    switched=` The figure is now set in ${fams[0]} (was ${was}; Ctrl+Z puts it back), so the PDF's text is the font the figure shows.`;
+  }
+  const st=_pdfFontStatus();
+  const left=st.not.length?` Still not embedded: ${st.not.map(n=>`${n.fam} ${n.sty}`).filter((v,i,a)=>a.indexOf(v)===i).join(', ')} — ${st.not[0].why}.`:'';
+  toast(`Loaded for this session: ${fams.map(fam=>`${fam} ${faceList(fam)}`).join('; ')} — PDFs embed ${fams.length>1?'them':'it'} (subset).${switched}${left}${bad?' '+bad+'.':''}`, (bad||left)?'warn':'ok');
+}
+// "Use installed fonts": the browser asks once; then the installed faces of the families the
+// figure is set in are read and kept until the page is closed. Nothing leaves the computer.
+async function _pdfFontsAllow(){
+  if(typeof window.queryLocalFonts!=='function'){
+    toast('This browser does not let a page read your installed fonts (Chrome and Edge do) — choose the font files instead: ⌘K › “Embed fonts in the PDF — choose font files”','warn'); return false; }
+  let list=null;
+  try{ list=await window.queryLocalFonts(); }
+  catch(e){ toast(`Your installed fonts were not read (${e&&/NotAllowed|Security/.test(e.name)?'the browser was not given permission':String(e&&e.message||e)}) — choose the font files instead: ⌘K › “Embed fonts in the PDF — choose font files”`,'warn'); return false; }
+  if(!list||!list.length){ toast('The browser gave FigureLab no installed fonts to read — choose the font files instead','warn'); return false; }
+  _pdfFontReg.local={list:[...list], loaded:new Set()}; _pdfFontsChanged();
+  await _pdfFontsWarm();
+  const st=_pdfFontStatus();
+  toast(st.emb.length
+    ? `Installed fonts allowed for this session: PDFs embed ${_listAnd(st.emb.map(f=>f.label))} (subset).${st.not.length?` Not embedded: ${st.not.map(n=>`${n.fam} ${n.sty}`).filter((v,i,a)=>a.indexOf(v)===i).join(', ')} — ${st.not[0].why}.`:''}`
+    : `Installed fonts allowed, but none is the figure's font: ${st.not.length?st.not[0].why:'the figure has no text'}`, st.emb.length&&!st.not.length?'ok':'warn');
+  return true;
+}
+// Read the installed faces of one family (FontData.blob(); a .ttc member by its PostScript name).
+async function _pdfLocalLoad(lc){
+  const L=_pdfFontReg.local; if(!L||L.loaded.has(lc)) return;
+  L.loaded.add(lc);
+  for(const d of L.list.filter(d=>String(d.family).toLowerCase()===lc)){
+    try{
+      const u8=new Uint8Array(await (await d.blob()).arrayBuffer());
+      const coll=_ttTag(u8,0)==='ttcf';
+      const faces=_ttFaces(u8,{kind:'local', name:d.fullName, size:u8.length, single:!coll}).filter(f=>!f.err);
+      const pick=faces.filter(f=>f.ps===d.postscriptName);
+      for(const f of (pick.length?pick:faces.slice(0,1))){
+        const why=_ttRefuse(f); f.srcKind='local'; f.srcLabel='your installed fonts';
+        if(why){ _pdfFontReg.refused.push({name:f.label, why, family:f.family, ps:f.ps}); continue; }
+        _pdfFontAddFace(f);
+      }
+    }catch(e){}
+  }
+  _pdfFontsChanged();
+}
+// Before a PDF's render: the installed faces of every family the figure's text is set in.
+async function _pdfFontsWarm(){
+  const R=_pdfFontReg; R.missing=null;
+  if(!R.local){ R.pending.clear(); return false; }
+  const stacks=new Set([gv('label-font')||'system-ui,sans-serif', gv('axis-font')||'']);
+  if(layoutMode==='freeform') (freeformElements||[]).forEach(e=>{ if(!e) return; if(e.fontFamily) stacks.add(e.fontFamily);
+    const st=e.type==='chart'&&e.chart?e.chart.style:(e.type==='genemap'&&e.map?e.map.style:null); if(st) stacks.add(_objFontFamily(st)); });
+  (figTextItems||[]).concat(_keyTextItems||[]).forEach(t=>{ if(t&&t.font) stacks.add(_rtFontParts(t.font).fam); });
+  const want=new Set(R.pending); R.pending.clear();
+  stacks.forEach(st=>{ for(const fam of _cssFamilies(st)){ if(_CSS_GENERIC.test(fam)) break; const lc=fam.toLowerCase();
+    if(R.local.list.some(d=>String(d.family).toLowerCase()===lc)){ want.add(lc); break; } if(_fontInstalled(fam)) break; } });
+  for(const lc of want) await _pdfLocalLoad(lc);
+  return want.size>0;
+}
+// After a render: a face it asked for that was not read yet. → true when one was read.
+async function _pdfFontsLoadPending(){
+  const R=_pdfFontReg; if(!R.pending.size) return false;
+  const w=[...R.pending]; R.pending.clear(); for(const lc of w) await _pdfLocalLoad(lc); return true;
+}
+
+// ── What the PDF will do with the figure's fonts ──
+// Every text the export would write: the labels and the key's names from a render, and the
+// chart and gene-map words it would hand to the PDF. The on-screen records are put back.
+function _pdfFontScanItems(){
+  const keep={ft:figTextItems, kt:_keyTextItems, lf:_lastFrames, lc:_lastCells, lu:_lastFurn}, acc=[];
+  try{ const off=document.createElement('canvas'); render(off, 1, {dataText:it=>{ acc.push(it); return false; }});
+    acc.push(...(figTextItems||[]), ...(_keyTextItems||[])); }
+  catch(e){}
+  finally{ _dataTextSkip=null; _dataTextClip=null;
+    figTextItems=keep.ft; _keyTextItems=keep.kt; _lastFrames=keep.lf; _lastCells=keep.lc; _lastFurn=keep.lu;
+    _keySkipText=null; _annTextSkip=null; _skipFrameDraw=false; }
+  return acc;
+}
+// → {on, emb:[face], not:[{base, fam, sty, why}], miss:[{face, chars, strs}]}: the faces the
+// PDF embeds, those it names without embedding (and why), and the labels a missing glyph
+// leaves in the picture. Nothing loaded → {on:false}.
+function _pdfFontStatus(items){
+  const R=_pdfFontReg; if(!_pdfEmbOn()) return {on:false, emb:[], not:[], miss:[]};
+  items=items||_pdfFontScanItems();
+  const emb=new Map(), not=new Map(), miss=new Map(), keep=R.missing; R.missing=[];
+  for(const it of items){
+    if(!it) continue;
+    const runs=it.runs?(()=>{ const P=_rtFontParts(it.font); return it.runs.map(r=>({t:String(r.t??''), font:_rtRunFont(P,r)})); })():[{t:String(it.str??''), font:it.font}];
+    if(!runs.some(r=>r.t.trim())) continue;
+    const ep=_pdfEmbPlan(it);
+    if(ep==='raster') continue;
+    runs.forEach(r=>{ if(!r.t.trim()) return; const F=_pdfEmbFace(r.font);
+      if(F.face){ emb.set(F.face.key,F.face); return; }
+      const sg=_pdfSegs(r.t); if(!sg) return;
+      const add=b=>{ const k=b+'|'+F.why; if(!not.has(k)) not.set(k,{base:b, fam:F.fam, sty:F.sty, why:F.why}); };
+      if(sg.some(g=>!g.sym)) add(F.base||_pdfFontFor(r.font)); if(sg.some(g=>g.sym)) add('Symbol'); });
+  }
+  R.missing.forEach(m=>{ const k=m.face.key; if(!miss.has(k)) miss.set(k,{face:m.face, chars:[], strs:[]});
+    const e=miss.get(k); m.chars.forEach(c=>{ if(!e.chars.includes(c)) e.chars.push(c); }); if(!e.strs.includes(m.str)) e.strs.push(m.str); });
+  R.missing=keep;
+  const order=f=>(f.family+' '+String(f.weight||400).padStart(3,'0')+(f.italic?1:0));
+  return {on:true, emb:[...emb.values()].sort((a,b)=>order(a)<order(b)?-1:1), not:[...not.values()], miss:[...miss.values()]};
+}
+const _PDF_FONT_WHY='your browser asks once whether FigureLab may read your installed fonts, so it can copy the letters this figure uses into the PDF; nothing leaves your computer';
+// The buttons that give the PDF a font, for the export dialog and the Font row.
+function _pdfFontButtons(after){
+  const a=after||'';
+  return (typeof window.queryLocalFonts==='function'
+      ? `<button class="btn" style="padding:0 6px;font-size:10px" onclick="_pdfFontsAllow().then(()=>{${a}})" title="${esc(_PDF_FONT_WHY[0].toUpperCase()+_PDF_FONT_WHY.slice(1))}.">Use installed fonts</button> `:'')
+    +`<button class="btn" style="padding:0 6px;font-size:10px" onclick="_pdfFontsPick(()=>{${a}})" title="A .ttf or .ttc file of the figure's font (regular, bold, italic: pick them together). Kept until you close the page.">Choose font files…</button>`;
+}
+// One sentence per state, for the export dialog, the Font row and the Saved toast.
+function _pdfFontSummary(st){
+  if(!st||!st.on) return '';
+  const parts=[];
+  if(st.emb.length) parts.push(`embedded (subset): ${_listAnd(st.emb.map(f=>`${f.label}${f.srcKind==='file'?` (${f.srcLabel})`:''}`))}`);
+  if(st.not.length) parts.push(`not embedded: ${st.not.map(n=>`${n.base} for ${n.fam||'the'} ${n.sty.toLowerCase()} text — ${n.why}`).join('; ')}`);
+  if(st.miss.length) parts.push(`left in the picture (the face has no glyph for ${_listAnd(st.miss.flatMap(m=>m.chars).filter((c,i,a)=>a.indexOf(c)===i).map(c=>`“${c}” U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4,'0')}`))}): ${st.miss.map(m=>`${_listAnd(m.strs.slice(0,4).map(s=>`“${s}”`))}${m.strs.length>4?` and ${m.strs.length-4} more`:''} in ${m.face.label}`).join('; ')}`);
+  if(!parts.length) parts.push('the figure has no text to embed');
+  return parts.join('. ');
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -41298,6 +41933,7 @@ function _s1Markers(im){
 }
 
 async function _s1PdfBytes(ims, opts){
+  await _pdfFontsWarm();
   const pages=[];
   for(const im of ims){
     const p=_s1PageCanvas(im, {...(opts||{}), forPdf:true});
@@ -42980,6 +43616,7 @@ async function exportMultiPagePDF(opts){
   const lossless = opts.lossless != null ? !!opts.lossless : (losslessEl ? losslessEl.checked : true);
 
   const totalPages = Math.ceil(rows / rpp);
+  await _pdfFontsWarm();   // before any page swaps images[]: installed faces the figure's text needs
 
   // Render each page-worth of rows into its own export canvas and turn it into a
   // PDF page straight away, while its labels and layout are still current. The pages
@@ -43045,7 +43682,7 @@ async function exportMultiPagePDF(opts){
     const kc = _keyCanvas(dpi, _pdfCanTypeset);
     pages.push(await _pdfPageFor(kc, kc._effDpi, { lossless, textItems: kc._keyItems, ptPerUnit: (kc.width*72/kc._effDpi)/kc._keyW }));
   }
-  const out = _pdfAssemble(pages, _pdfFigureInfo());
+  const out = await _pdfAssemble(pages, _pdfFigureInfo());
   dl(URL.createObjectURL(new Blob([out], {type:'application/pdf'})), name + '-multipage.pdf');
   toast(`Exported ${pages.length}-page PDF${lossless ? ' (lossless)' : ''}${pages.length>figPages ? ' — the last page is the legend key' : ''}`, 'ok');
   logAction('exportMultiPagePDF', { pages: figPages, rowsPerPage: rpp, dpi, lossless, keyPage: pages.length>figPages });
