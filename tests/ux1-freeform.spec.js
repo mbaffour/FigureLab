@@ -429,6 +429,26 @@ test.describe('clip shapes, layers and text annotations', () => {
     expect(errors).toEqual([]);
   });
 
+  test('freeform-34b: editing a text right after placing it is not closed by the first edit\'s late commit', async ({ page }) => {
+    const errors = await loadApp(page);
+    await seedFreeform(page, [{ type: 'image', x: 700, y: 600, w: 100, h: 100 }]);
+    await page.evaluate(() => { setTool('text'); });
+    const [tx, ty] = await scr(page, 200, 200);
+    await page.mouse.click(tx, ty);
+    await page.locator('#ann-text-input').fill('first');
+    // Enter hides the input (which blurs it) and the edit starts again at once, inside the blur's 80 ms
+    const open = await page.evaluate(() => new Promise(res => {
+      const inp = document.getElementById('ann-text-input');
+      inp.addEventListener('blur', () => setTimeout(() => {   // the hidden input has blurred: reopen it at once
+        setTool('none'); _editTextAnn(annotations.length - 1);
+        setTimeout(() => res({ shown: inp.style.display, focused: document.activeElement === inp, value: inp.value }), 200);
+      }, 0), { once: true });
+      inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    }));
+    expect(open).toEqual({ shown: 'block', focused: true, value: 'first' });
+    expect(errors).toEqual([]);
+  });
+
   test('freeform-33: an arrow drawn on a white freeform canvas is dark; over a dark picture it is white; a chosen colour is kept', async ({ page }) => {
     const errors = await loadApp(page);
     await seedFreeform(page, [{ type: 'image', x: 600, y: 100, w: 400, h: 400, fill: '#101010' }]);
