@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check FigureLab's embedded PDF fonts with readers that are not FigureLab's.
 
-    python3 validate_pdffonts.py <file.pdf> [<canvas.png>] [<fixtures dir>]
+    python3 validate_pdffonts.py <file.pdf> [<canvas.png>] [<fixtures dir>] [<boxes.json>]
 
 Prints one JSON object:
   fonts   — per font, what poppler's pdffonts reports, read with PyMuPDF (MuPDF): its name,
@@ -11,7 +11,10 @@ Prints one JSON object:
             the same character, and whether /W agrees with the program's own hmtx;
   text    — the text MuPDF extracts, page by page;
   render  — with a PNG of the canvas: the PDF rendered by MuPDF at the PNG's pixel size,
-            and the share of pixels whose largest channel difference is above 64 and 128.
+            and the share of pixels whose largest channel difference is above 64 and 128;
+            with boxes (a JSON list of [name, x0, y0, x1, y1] in PNG pixels, one per label),
+            each label's ink extent in both images (pixels far from the box's commonest
+            colour) and the largest difference of its four edges, in pixels.
 Needs PyMuPDF (fitz), fontTools, numpy and Pillow; exits 3 when one is missing.
 """
 import io, json, os, re, sys
@@ -131,6 +134,22 @@ def main():
         d = np.abs(a[:h, :w] - b[:h, :w]).max(axis=2)
         res['render'] = {'png': [int(a.shape[1]), int(a.shape[0])], 'pdf': [pix.width, pix.height],
                          'over64': float((d > 64).mean()), 'over128': float((d > 128).mean()), 'mean': float(d.mean())}
+        boxes = json.load(open(sys.argv[4])) if len(sys.argv) > 4 and sys.argv[4] else []
+        ink = []
+        for name, x0, y0, x1, y1 in boxes:
+            x0, y0 = max(0, int(x0)), max(0, int(y0)); x1, y1 = min(w, int(x1)), min(h, int(y1))
+            ext = []
+            for im in (a, b):
+                c = im[y0:y1, x0:x1]
+                q = (c // 32).reshape(-1, 3)
+                vals, cnt = np.unique(q, axis=0, return_counts=True)
+                mode = vals[cnt.argmax()] * 32 + 16
+                m = np.abs(c - mode).max(axis=2) > 100
+                ys, xs = np.nonzero(m)
+                ext.append(None if not len(xs) else [int(xs.min()), int(ys.min()), int(xs.max()), int(ys.max())])
+            d = None if None in ext else max(abs(p - q) for p, q in zip(ext[0], ext[1]))
+            ink.append({'name': name, 'canvas': ext[0], 'pdf': ext[1], 'max_edge_px': d})
+        res['render']['ink'] = ink
     print(json.dumps(res, ensure_ascii=False))
 
 

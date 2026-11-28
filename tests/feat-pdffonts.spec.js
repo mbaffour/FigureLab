@@ -71,14 +71,20 @@ function readPdf(buf) {
   return { s, objs, fonts, texts };
 }
 const truthFace = ps => TRUTH.faces.find(f => f.ps === ps);
-function py(pdf, png) {
-  const r = spawnSync('python3', [path.join(__dirname, 'validate_pdffonts.py'), pdf, png || '', FX], { encoding: 'utf8', maxBuffer: 64 << 20 });
+function py(pdf, png, boxes) {
+  const r = spawnSync('python3', [path.join(__dirname, 'validate_pdffonts.py'), pdf, png || '', FX, boxes || ''], { encoding: 'utf8', maxBuffer: 64 << 20 });
   if (r.status !== 0) throw new Error('validate_pdffonts.py: ' + r.stderr + r.stdout);
   return JSON.parse(r.stdout);
 }
 
-async function figure(page) {
+async function figure(page, chart) {
   await seedPanels(page, 4);
+  if (chart) {   // a bar chart: its words (axis title, tick numbers, slanted group names) are PDF text too
+    await page.evaluate(() => addFiles([new File(['group,Rep1,Rep2,Rep3\nWT,1.2,1.4,1.1\nΔfliC,3.1,2.9,3.3\nΔmotA µ,2.2,2.0,2.4\n'], 'cfu.csv', { type: 'text/csv' })]));
+    await expect(page.locator('#chart-modal')).toBeVisible();
+    await page.locator('#chart-modal').getByRole('button', { name: 'Apply' }).click();
+    await expect(page.locator('#chart-modal')).toBeHidden();
+  }
   await page.evaluate(() => {
     sv('export-dpi', '300'); sv('show-labels', true); sv('label-format', 'custom');
     images[0].label = '5 µm α-tubulin';                       // µ (micro sign) and Greek
@@ -107,13 +113,22 @@ const exportPdf = (page, key) => page.evaluate(async key => {
   try { await doExport('pdf-lossless', key ? { key: true } : undefined); } finally { window.dl = real; }
   return { name: cap.name, data: Array.from(new Uint8Array(await (await fetch(cap.url)).arrayBuffer())) };
 }, key);
-const canvasPng = page => page.evaluate(() => { const c = renderExportCanvas(300); const u = c.toDataURL('image/png'); scheduleRender(0); return u.split(',')[1]; });
+// The canvas's own PNG at the export scale, and each label's box in its pixels (for the ink check).
+const canvasPng = page => page.evaluate(() => {
+  const c = renderExportCanvas(300), S = c._exportScale, u = c.toDataURL('image/png');
+  // a label on a chip: the chip's inside (its colour is then the commonest); else the text box, padded
+  const boxes = figTextItems.filter(t => t.bbox && String(t.str || '').trim() && !t.rot)
+    // (inset past its rounded corners: the PDF's chip is square, as it always was — not text)
+    .map(t => t.bg ? ((i) => [_rtPlainOf(t), t.bg.x * S + i, t.bg.y * S + i, (t.bg.x + t.bg.w) * S - i, (t.bg.y + t.bg.h) * S - i])(Math.max(2, (t.bg.r || 0) * S + 2))
+      : [_rtPlainOf(t), (t.bbox.x - 0.3 * t.fs) * S, (t.bbox.y - 0.3 * t.fs) * S, (t.bbox.x + t.bbox.w + 0.3 * t.fs) * S, (t.bbox.y + t.bbox.h + 0.4 * t.fs) * S]);
+  scheduleRender(0); return { png: u.split(',')[1], boxes };
+});
 
 test.beforeAll(() => fs.mkdirSync(OUT, { recursive: true }));
 
 test('picked .ttf files: the PDF embeds every face it uses as a subset Type 0 font, text and widths exact, placed where the canvas drew it', async ({ page }) => {
   const errors = await loadApp(page);
-  await figure(page);
+  await figure(page, true);
   const before = await page.evaluate(() => gv('label-font'));
   const toastTxt = await pickInDialog(page, SANS);
   // all four faces loaded; the figure was in System Sans, so it is now set in FLTest Sans (one undo step)
@@ -129,7 +144,8 @@ test('picked .ttf files: the PDF embeds every face it uses as a subset Type 0 fo
   const cap = await exportPdf(page);
   expect(cap.name).toBe('figure.pdf');
   const buf = Buffer.from(cap.data), pdfPath = path.join(OUT, 'sans.pdf'), pngPath = path.join(OUT, 'sans.png');
-  fs.writeFileSync(pdfPath, buf); fs.writeFileSync(pngPath, Buffer.from(await canvasPng(page), 'base64'));
+  const cp = await canvasPng(page), boxPath = path.join(OUT, 'sans-boxes.json');
+  fs.writeFileSync(pdfPath, buf); fs.writeFileSync(pngPath, Buffer.from(cp.png, 'base64')); fs.writeFileSync(boxPath, JSON.stringify(cp.boxes));
   const P = readPdf(buf);
   // every font is an embedded subset: no base-14 name left
   expect(P.fonts.length).toBeGreaterThanOrEqual(3);
@@ -159,6 +175,8 @@ test('picked .ttf files: the PDF embeds every face it uses as a subset Type 0 fo
   // the text shown is the canvas's text, every label (rich text joined run by run)
   const shown = P.texts.join('\n');
   for (const s of strings) expect(shown, s).toContain(s);
+  // the chart's words went in as text, in the embedded face
+  expect(shown).toContain('ΔfliC'); expect(shown).toContain('ΔmotA µ');
   // bold, italic and bold italic runs each in their own face
   expect(P.fonts.map(f => f.base.split('+')[1]).sort()).toEqual(['FLTestSans-Bold', 'FLTestSans-BoldItalic', 'FLTestSans-Regular']);
   // the long title is placed with the canvas's kerning: TJ adjustments, not a bare Tj
@@ -167,7 +185,7 @@ test('picked .ttf files: the PDF embeds every face it uses as a subset Type 0 fo
   expect(titleTJ && / -?\d+(\.\d)? /.test(titleTJ[0]), 'the title carries kerning adjustments').toBe(true);
 
   if (hasPy) {
-    const v = py(pdfPath, pngPath);
+    const v = py(pdfPath, pngPath, boxPath);
     for (const f of v.fonts) {
       expect([f.emb, f.sub, f.uni], f.name).toEqual([true, true, true]);
       expect(f.outlines_match_source, f.name + ' ' + (f.outline_mismatch || []).join('')).toBe(true);
@@ -176,7 +194,12 @@ test('picked .ttf files: the PDF embeds every face it uses as a subset Type 0 fo
     const txt = v.text.join('\n');
     for (const s of strings) expect(txt, s).toContain(s.replace(/\s+/g, ' ').trim());
     expect(v.render.pdf).toEqual(v.render.png);
+    // Pixels: the whole page within 0.5 % (antialiasing at glyph edges), and every unchipped
+    // label's ink within 1 px of the canvas's on each edge at 300 DPI (0.085 mm). A baseline
+    // 2–3 px off passed the first and fails the second.
     expect(v.render.over128, JSON.stringify(v.render)).toBeLessThan(0.005);
+    expect(v.render.ink.length).toBeGreaterThan(3);
+    for (const k of v.render.ink) expect(k.max_edge_px, JSON.stringify(k)).toBeLessThanOrEqual(1);
   }
   // one undo step puts the figure's font back
   await page.evaluate(() => undo());
@@ -289,5 +312,52 @@ test('with no font given, the PDF is the base-14 file it always was, and the Sav
   expect(P.fonts.map(f => f.base)).toEqual(expect.arrayContaining(['Helvetica-Bold', 'Symbol']));
   await expect(page.locator('#toast')).toContainText('Saved figure.pdf');
   await expect(page.locator('#toast')).not.toContainText('embedded');
+  expect(errors).toEqual([]);
+});
+
+test('a saved session keeps the figure set in the picked font but not the font file; reopened, the dialog says the font is missing, and picking it again embeds it', async ({ page }) => {
+  const errors = await loadApp(page);
+  await figure(page);
+  await pickInDialog(page, SANS);
+  await page.evaluate(() => closePreflight());
+  const saved = await page.evaluate(() => JSON.stringify(serializeSession(true)));
+  expect(saved).toContain("'FLTest Sans', sans-serif");      // the figure's font is saved…
+  expect(saved.length).toBeLessThan(2e6);
+  expect(saved).not.toMatch(/FLTestSans-Regular\.ttf|AAEAAAA/);   // …the font file is not (no name, no base64 sfnt)
+  await page.reload();
+  await page.waitForFunction(() => typeof render === 'function' && typeof _commitImage === 'function');
+  await page.evaluate(s => { applySession(JSON.parse(s)); render(); }, saved);
+  await page.waitForFunction(() => images.length === 4 && images.every(im => im.img));
+  expect(await page.evaluate(() => gv('label-font'))).toBe("'FLTest Sans', sans-serif");
+  await page.evaluate(() => doExportPreflight('pdf-lossless'));
+  await expect(page.locator('#pf-fonts')).toContainText("FLTest Sans is not installed here and its font file is not loaded this session, so the figure is drawn in the browser's fallback font — choose its file to draw and embed it.");
+  const [fc] = await Promise.all([page.waitForEvent('filechooser'), page.locator('#pf-fonts button', { hasText: 'Choose font files…' }).click()]);
+  await fc.setFiles(SANS);
+  await expect(page.locator('#toast')).toContainText('Loaded for this session');
+  await expect(page.locator('#toast')).not.toContainText('now set in');          // it already was
+  await expect(page.locator('#pf-fonts')).toContainText('all embedded');
+  expect(errors).toEqual([]);
+});
+
+test('a font whose licence allows embedding but not subsetting (fsType bit 8) goes in whole, untagged, and is called whole', async ({ page }) => {
+  const errors = await loadApp(page);
+  await seedPanels(page, 2);
+  const reg = Array.from(fs.readFileSync(SANS[0]));
+  const r = await page.evaluate(async bytes => {
+    sv('export-dpi', '300'); sv('export-width-mm', '170'); _syncWidthOptions(); sv('show-labels', true); sv('label-format', 'custom'); sc('label-bold', false);
+    images[0].label = 'Whole'; images[1].label = 'font'; render();
+    const u8 = new Uint8Array(bytes), f = _ttFaces(u8, {})[0], o = f.T['OS/2'].off + 8;
+    u8[o] = 0x01; u8[o + 1] = 0x00;                                  // fsType = 0x0100: no subsetting
+    const res = await _pdfFontsFromFiles([new File([u8], 'FLTestSans-NoSubset.ttf')]); _pdfFontsReport(res);
+    return { sum: _pdfFontSummary(_pdfFontStatus()), font: gv('label-font') };
+  }, reg);
+  expect(r.font).toBe("'FLTest Sans', sans-serif");
+  expect(r.sum).toBe('embedded whole (its licence forbids subsetting): FLTest Sans Regular (FLTestSans-NoSubset.ttf)');
+  const P = readPdf(Buffer.from((await exportPdf(page)).data));
+  await expect(page.locator('#toast')).toContainText(/Saved figure\.pdf — fonts embedded \([\d.]+ KB\): FLTest Sans Regular \(whole\)/);
+  expect(P.fonts.map(f => f.base)).toEqual(['FLTestSans-Regular']);   // no subset tag: it is not a subset
+  expect(P.fonts[0].program.readUInt16BE(4)).toBeGreaterThan(8);     // numTables of a full font
+  if (hasPy) { const p = path.join(OUT, 'whole.pdf'); fs.writeFileSync(p, Buffer.from(P.s, 'latin1')); const v = py(p);
+    expect(v.fonts[0].glyphs).toBe(truthFace('FLTestSans-Regular').numGlyphs); expect([v.fonts[0].emb, v.fonts[0].sub, v.fonts[0].uni]).toEqual([true, false, true]); }
   expect(errors).toEqual([]);
 });

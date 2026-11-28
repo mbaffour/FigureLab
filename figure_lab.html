@@ -2338,7 +2338,7 @@ code{background:var(--bg);padding:1px 5px;border-radius:3px;font-size:10px;color
 <h3 class="help-h">What's new in v3.9.2 <span style="font-size:11px;color:var(--muted);font-weight:400">&middot; updated 1 August 2026</span></h3>
 <p class="help-p">PDF exports now contain <b>real text</b>, not a picture of text.</p>
 <ul class="help-ul">
-  <li><b>Live text in PDF.</b> Your figure title, panel letters, row/column headers and scale-bar labels are written into the PDF as genuine text operators laid over the image &mdash; so they are <b>selectable, searchable, and razor-sharp at any zoom</b>, and a production editor asking for &ldquo;text as vector / fonts embedded&rdquo; is satisfied. Previously the whole page was one raster, and labels visibly softened in the proof.</li>
+  <li><b>Live text in PDF.</b> Your figure title, panel letters, row/column headers and scale-bar labels are written into the PDF as genuine text operators laid over the image &mdash; so they are <b>selectable, searchable, and razor-sharp at any zoom</b>, and a production editor asking for &ldquo;text as vector&rdquo; is satisfied. (They named the standard fonts without embedding them; the PDF now embeds the figure's own font once you give it to FigureLab — Save dialog › Use installed fonts / Choose font files.) Previously the whole page was one raster, and labels visibly softened in the proof.</li>
   <li><b>Nothing is bundled.</b> It uses the PDF base-14 fonts (Helvetica, Times, Courier) that every reader already has, so the single-file promise is untouched &mdash; there is no font file inside the PDF and none inside FigureLab. Bold, italic and serif/monospace label fonts map to the matching face.</li>
   <li><b>It never mangles a label.</b> Base-14 text can only encode the WinAnsi character set, so any string containing something outside it &mdash; Greek (&alpha;-tubulin), &ge;, &check;, CJK &mdash; is left in the image instead of being silently substituted. &micro;m encodes correctly and stays live text.</li>
   <li>Annotations you draw on the figure (arrows, boxes, free text) remain part of the image for now; use <span class="help-ui">SVG</span> if you need those as vector too.</li>
@@ -23560,7 +23560,7 @@ async function doExport(fmt, opts){
       // What the file holds, said as it is saved: the faces embedded and their size, or what was not.
       const d=_pdfFontReg.lastDoc||[], st=_pdfFontStatus(), kb=d.reduce((s,x)=>s+x.bytes,0)/1024;
       const bad=st.not.length||st.miss.length;
-      toast(`Saved ${name}.pdf — ${d.length?`fonts embedded (subset, ${kb.toFixed(1)} KB): ${_listAnd(d.map(x=>x.label))}`:'no font embedded'}${bad?`; ${_pdfFontSummary({...st, emb:[]})}`:''}`, bad||!d.length?'warn':'ok');
+      toast(`Saved ${name}.pdf — ${d.length?`fonts embedded (${d.some(x=>x.whole)?'':'subset, '}${kb.toFixed(1)} KB): ${_listAnd(d.map(x=>x.label+(x.whole?' (whole)':'')))}`:'no font embedded'}${bad?`; ${_pdfFontSummary({...st, emb:[]})}`:''}`, bad||!d.length?'warn':'ok');
     }
     else if(!_svgWarned) toast(`Saved ${name}.${_ext}`, 'ok');
   } catch(err){
@@ -26688,8 +26688,12 @@ function _pdfFontAddFace(f){
 }
 // Picked .ttf / .ttc files: each face is checked, given to the browser as a FontFace (so the
 // canvas draws this very file) and kept for the PDF until the page is closed.
+// A family the browser already has installed is NOT re-registered: a FontFace of that name
+// would hide every installed face of it (picking Arial.ttf alone made bold labels faux bold).
+// The installed font is what the canvas draws, and _pdfFaceAgrees checks the file matches it.
 async function _pdfFontsFromFiles(files){
-  const added=[], refused=[];
+  const added=[], refused=[], native=new Map();
+  const isNative=fam=>{ if(!native.has(fam)) native.set(fam, !_pdfFontReg.faces.some(x=>x._ff&&x.family===fam)&&_fontInstalled(fam)); return native.get(fam); };
   for(const file of [...(files||[])]){
     let u8;
     try{ u8=new Uint8Array(await file.arrayBuffer()); }catch(e){ refused.push({name:file.name, why:'it could not be read'}); continue; }
@@ -26699,6 +26703,7 @@ async function _pdfFontsFromFiles(files){
       const why=_ttRefuse(f), nm=f.err?file.name:`${f.label} (${file.name})`;
       if(why){ refused.push({name:nm, why, family:f.family, ps:f.ps}); continue; }
       f.srcKind='file'; f.srcLabel=file.name;
+      if(isNative(f.family)){ _pdfFontAddFace(f); added.push(f); continue; }
       try{ const ff=new FontFace(f.family, _ttStandalone(f), {weight:String(f.weight||400), style:f.italic?'italic':'normal'});
         await ff.load(); document.fonts.add(ff); f._ff=ff; }
       catch(e){ refused.push({name:nm, why:'the browser could not load it as a font', family:f.family, ps:f.ps}); continue; }
@@ -26860,7 +26865,10 @@ function _pdfFontButtons(after){
 function _pdfFontSummary(st){
   if(!st||!st.on) return '';
   const parts=[];
-  if(st.emb.length) parts.push(`embedded (subset): ${_listAnd(st.emb.map(f=>`${f.label}${f.srcKind==='file'?` (${f.srcLabel})`:''}`))}`);
+  const nm=f=>`${f.label}${f.srcKind==='file'?` (${f.srcLabel})`:''}`, whole=st.emb.filter(f=>f.fsType&0x100), sub=st.emb.filter(f=>!(f.fsType&0x100));
+  if(sub.length) parts.push(`embedded (subset): ${_listAnd(sub.map(nm))}`);
+  // OS/2 fsType bit 8: the licence allows embedding but not subsetting, so the whole font goes in
+  if(whole.length) parts.push(`embedded whole (its licence forbids subsetting): ${_listAnd(whole.map(nm))}`);
   if(st.not.length) parts.push(`not embedded: ${st.not.map(n=>`${n.base} for ${n.fam||'the'} ${n.sty.toLowerCase()} text — ${n.why}`).join('; ')}`);
   if(st.miss.length) parts.push(`left in the picture (the face has no glyph for ${_listAnd(st.miss.flatMap(m=>m.chars).filter((c,i,a)=>a.indexOf(c)===i).map(c=>`“${c}” U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4,'0')}`))}): ${st.miss.map(m=>`${_listAnd(m.strs.slice(0,4).map(s=>`“${s}”`))}${m.strs.length>4?` and ${m.strs.length-4} more`:''} in ${m.face.label}`).join('; ')}`);
   if(!parts.length) parts.push('the figure has no text to embed');
@@ -26886,7 +26894,12 @@ function _pdfFontRowNote(st, offer){
 // two ways to embed the font. Loaded: which faces are embedded, which are not and why.
 function _pdfFontNoteHtml(dpi, plain){
   const after='_refreshPreflight()';
-  if(!_pdfEmbOn()) return plain+` <span id="pf-fonts" style="display:block;margin-top:5px">To embed the figure's font instead: ${_pdfFontButtons(after)}${typeof window.queryLocalFonts==='function'?` <span style="opacity:.85">(for installed fonts, ${_PDF_FONT_WHY})</span>`:''}</span>`;
+  // A figure set in a font this browser does not have (a session saved after its file was
+  // picked, a lab style naming a font not installed here) is drawn in the fallback: say so.
+  const named=[]; for(const f of _cssFamilies(gv('label-font')||'')){ if(_CSS_GENERIC.test(f)) break; named.push(f); }
+  const fam0=named[0]||'', gone=fam0&&!named.some(_fontInstalled)
+    ? ` ${esc(fam0)} is not installed here and its font file is not loaded this session, so the figure is drawn in the browser's fallback font — choose its file to draw and embed it.`:'';
+  if(!_pdfEmbOn()) return plain+` <span id="pf-fonts" style="display:block;margin-top:5px">${gone}To embed the figure's font instead: ${_pdfFontButtons(after)}${typeof window.queryLocalFonts==='function'?` <span style="opacity:.85">(for installed fonts, ${_PDF_FONT_WHY})</span>`:''}</span>`;
   const st=_pdfFontStatus(); st.ok=st.emb.length>0&&!st.not.length&&!st.miss.length;
   return `Panel letters, labels, text annotations, text boxes and the words of charts and gene maps are written as <b>real, selectable text</b>. <span id="pf-fonts">Fonts — ${st.ok?'<b>all embedded</b>, ':''}${esc(_pdfFontSummary(st)).replace(/^embedded \(subset\)/,'<b>embedded (subset)</b>').replace(/not embedded:/,'<b>not embedded</b>:')}. ${st.ok?'':_pdfFontButtons(after)}</span> Text with characters no font here has${layoutMode==='freeform'?' and text on a turned object':''} stays in the picture. Pictures, lines and shapes are pixels at ${dpi} DPI.`;
 }
