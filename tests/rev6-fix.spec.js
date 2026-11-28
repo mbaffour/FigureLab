@@ -288,3 +288,43 @@ test('rev6-07/11: a TIFF whose only scale is a resolution in px per cm (Photosho
   }
   expect(errors).toEqual([]);
 });
+
+// ── rev6-08: the letters Nature's rule set give way to the next journal's own, or to the author's ─
+test('rev6-08: after Nature (a b c, 8 pt), PLOS, ASM, JBC and None give the author\'s upper-case letters back and say so; a size Nature set comes back under a journal with no size; a case chosen by hand under Nature stays', async ({ page }) => {
+  const errors = await loadApp(page);
+  await page.evaluate(TOASTS);
+  await page.evaluate(async () => { for (let i = 0; i < 4; i++) { const c = document.createElement('canvas'); c.width = 200; c.height = 150; const x = c.getContext('2d'); x.fillStyle = `rgb(${40 + i * 40},90,120)`; x.fillRect(0, 0, 200, 150);
+    const src = c.toDataURL('image/png'); await new Promise(res => { const img = new Image(); img.onload = () => { _commitImage(img, src, `p${i}.png`); res(); }; img.src = src; }); } render(); });
+  const letters = () => page.evaluate(() => { render(); return { fmt: gv('label-format'), shown: figTextItems.filter(t => t.kind === 'panel').map(t => t.str).join(' '), pt: +gv('label-pt') }; });
+  const journal = async v => { await page.locator('#target-journal').selectOption(v); await page.waitForTimeout(100); };
+  expect((await letters()).fmt).toBe('ABC');
+  for (const next of ['plos', 'asm', 'jbc', 'none']) {
+    await journal('nature');
+    expect((await letters()).shown, 'Nature').toBe('a b c d');
+    await journal(next);
+    const L = await letters();
+    expect(L.fmt, next).toBe('ABC');
+    expect(L.shown, next).toBe('A B C D');
+    expect(await lastToast(page), next).toContain('your upper-case letters A B C again');
+  }
+  // the size Nature's rule set (8 pt) gives way to the one before it under ASM, which states none
+  await journal('nature'); await journal('none');
+  await page.evaluate(() => { const w = document.getElementById('export-width-mm'); w.value = '120'; w.dispatchEvent(new Event('change', { bubbles: true }));
+    const l = document.getElementById('label-pt'); l.value = '11'; l.dispatchEvent(new Event('input', { bubbles: true })); l.dispatchEvent(new Event('change', { bubbles: true })); });
+  await page.waitForTimeout(200);
+  expect((await letters()).pt).toBe(11);
+  await journal('nature');
+  expect((await letters()).pt).toBe(8);
+  await journal('asm');
+  expect((await letters()).pt).toBe(11);
+  expect(await lastToast(page)).toContain('letters 11 pt again');
+  // a case chosen by hand under Nature is the author's: PLOS keeps it
+  await journal('nature');
+  await page.locator('#label-format').selectOption('123');
+  await journal('plos');
+  expect((await letters()).fmt).toBe('123');
+  // EMBO states upper-case: it sets it (and Nature after it sets lower-case again)
+  await journal('nature'); await journal('embo');
+  expect((await letters()).fmt).toBe('ABC');
+  expect(errors).toEqual([]);
+});

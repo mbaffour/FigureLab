@@ -21920,7 +21920,7 @@ function _onTargetJournal(v){
   _undoHeld++;
   try{
     if(v&&JOURNALS[v]) applyPreset(v);
-    else { _lastPresetName=''; const back=[]; _restoreNameAfterJournal(back); _syncWidthOptions(); scheduleRender();
+    else { _lastPresetName=''; const back=[]; _restoreNameAfterJournal(back); _lettersAfterJournal(null, null, back); _syncWidthOptions(); scheduleRender();
       if(back.length) toast(`No target journal — ${back.join(', ')}`,'ok'); }
   } finally { _undoHeld--; }
 }
@@ -22714,6 +22714,27 @@ const _PLOS_SI=/^S\d+[\s_]?Fig/i;
 // What a journal that names its files wants this figure called: {name} when the figure's
 // number is known (or the name already fits), {name:null} when it is not.
 var _nameBeforeJournal=null;
+// The letters a journal's rule replaced (Nature: lower-case a b c, 8 pt), given back when the
+// figure moves to a journal that states no case (or no letter size), or to None — as the
+// file name is. They stayed a b c under PLOS, eLife, ASM, JBC and None (rev6-08). Only
+// while the letters are still what the rule set: a case chosen by hand since is the author's.
+var _lettersBeforeJournal=null;
+const _fmtWords=f=>f==='ABC'?'upper-case letters A B C':f==='abc'?'lower-case letters a b c':f==='123'?'letters 1 2 3':f==='roman'?'letters i ii iii':`letters “${f}”`;
+function _lettersSnap(){ return {fmt:gv('label-format'), pt:gv('label-pt'), px:gv('label-size')}; }
+function _lettersAfterJournal(J, p, did){
+  const b=_lettersBeforeJournal; if(!b) return;
+  const L=(J&&J.verified&&J.letters)||{};
+  if(b.fmt&&!L.lower&&!L.upper){ if(gv('label-format')===b.fmt.to&&b.fmt.from!==b.fmt.to){ sv('label-format',b.fmt.from); if(did) did.push(`your ${_fmtWords(b.fmt.from)} again`); } b.fmt=null; }
+  if(b.size&&!L.pt){ if(!p&&Math.abs((parseFloat(gv('label-pt'))||0)-b.size.to)<0.05&&b.size.from.pt){ sv('label-pt',b.size.from.pt); sv('label-size',b.size.from.px); if(did) did.push(`letters ${(+b.size.from.pt).toFixed(1).replace(/\.0$/,'')} pt again`); } b.size=null; }
+  if(!b.fmt&&!b.size) _lettersBeforeJournal=null;
+}
+function _lettersRecord(J, pre){
+  if(!(J&&J.verified&&J.letters)) return;
+  const L=J.letters, b=_lettersBeforeJournal||{};
+  if(L.lower||L.upper){ const now=gv('label-format'); if(b.fmt) b.fmt.to=now; else if(now!==pre.fmt) b.fmt={from:pre.fmt, to:now}; }
+  if(L.pt){ const now=parseFloat(gv('label-pt'))||0; if(b.size) b.size.to=now; else if(Math.abs(now-(parseFloat(pre.pt)||0))>=0.05) b.size={from:{pt:pre.pt, px:pre.px}, to:now}; }
+  _lettersBeforeJournal=(b.fmt||b.size)?b:null;
+}
 function _restoreNameAfterJournal(did){
   const b=_nameBeforeJournal; if(!b) return;
   _nameBeforeJournal=null;
@@ -23369,7 +23390,7 @@ function _journalFix(action){
   if(action==='jfont'){ pushUndo(); const v=_journalFontValue(J); if(v&&!J.fonts.includes(_fontName(gv('label-font')))) sv('label-font',v);
     if(gv('axis-font')&&!J.fonts.includes(_fontName(gv('axis-font')))) sv('axis-font','');
     _journalFixFreeformFonts(J); render(); return true; }
-  if(action==='jletters'){ pushUndo(); _jLettersApply(J.letters, []); if(_jLetterPt(J)) _journalClampText(J); render(); return true; }
+  if(action==='jletters'){ pushUndo(); const pre=_lettersSnap(); _jLettersApply(J.letters, []); if(_jLetterPt(J)) _journalClampText(J); render(); _lettersRecord(J, pre); return true; }
   if(action==='jtext'){
     // Converge or refuse: a Fit that cannot finish, or would change nothing, records no
     // undo step and leaves Redo alone.
@@ -27116,6 +27137,7 @@ function applyPreset(name){
   // Remembered so the export-time AI policy gate knows which journal to check against.
   _lastPresetName=name; _aiPolicyAcked=false;
   const _ltAx0=gf('axis-fs');   // the heading size before: lane tables follow it (below)
+  const _let0=_lettersSnap();   // the letters before: a letters rule remembers them (rev6-08)
   const _w0=getTargetWidthMm();  // the width before: "kept" only when the preset did not change it
   // The figure now targets this journal. Poster is a size preset, not a journal.
   sv('target-journal', J?name:'none');
@@ -27150,7 +27172,8 @@ function applyPreset(name){
   // Then what the journal's own page says, where it is mechanical: its width, font, type
   // size at print size, DPI, TIFF compression (PLOS: LZW — never switched off by another
   // journal, since someone who ticked it wants it) and file name. Same undo step.
-  const did=J?_applyJournalRules(J,_w0):[];
+  const _letDid=[]; _lettersAfterJournal(J, p, _letDid);
+  const did=(J?_applyJournalRules(J,_w0):[]).concat(_letDid);
   _syncWidthOptions(); _syncPhysReadout();
   // Applied last, the journal wins over a loaded lab style; say what of it was replaced.
   const labOv=gv('lab-style-src')?_labStyleOverrides():[];
@@ -27180,6 +27203,7 @@ function applyPreset(name){
   const sizes=p?` — letters ${_f1(gv('label-pt'))} pt, headings ${_f1(gv('axis-pt'))} pt, text ${_f1(gv('text-pt'))} pt${_ltN?`, lane table${_ltN>1?'s':''} with the headings`:''}${J&&J.ptMin==null&&J.verified?` (${J.short||J.label} states no type size)`:''}`:'';
   if(!_gapsCleared) toast(`${nice} ${p?'preset':'figure guide'} applied${did.length?' — '+did.join(', '):''}${sizes}${_shapeNote}${J&&!J.verified?' (its rules are unverified — check the journal’s page)':''}${labNote}${_keyMsg?' · '+_keyMsg:''}`, labNote?'warn':'ok');
   else if(labNote||_keyMsg) toast(`${nice} preset applied${labNote}${_keyMsg?' · '+_keyMsg:''}`,labNote?'warn':'ok');
+  _lettersRecord(J, _let0);
   // In the figure's log: a revision's log had no word of the journal it was moved to (phage6-16).
   logAction('preset',{name, widthMm:gv('export-width-mm')||''});
 }
@@ -28504,6 +28528,7 @@ function _resetFigureState(opts){
   // (freeform5-10, fluor5-10).
   if(!opts.keepImages){ _lastExportFmt=null; _ckExports=[]; }
   _nameBeforeJournal=null;            // the name a journal replaced belongs to the figure that had it
+  _lettersBeforeJournal=null;         // so do the letters (rev6-08)
   _applyFigControls(null);
   _annColorTouched=false; sv('ann-color','#ffffff');   // the next figure's marks take their ink by what is under them again (freeform6-02)
   if(!opts.keepImages) images=[];
