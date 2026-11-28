@@ -172,3 +172,36 @@ test('rev6-03/12: UTF-16 (LE and BE with a byte-order mark, LE without) .csv/.ts
   await expect(status(page)).not.toContainText('stay as written');
   expect(errors).toEqual([]);
 });
+
+// ── rev6-04 (hard): right-aligned text (row labels horizontal, intensity-bar numbers) ends at its x in both SVG exports ─
+test('rev6-04: "Row labels horizontal" and the intensity-bar numbers are right-aligned in the plain and the layered SVG, where the canvas draws them', async ({ page }) => {
+  const errors = await loadApp(page);
+  await page.evaluate(async () => {
+    for (let i = 0; i < 4; i++) { const c = document.createElement('canvas'); c.width = 200; c.height = 150; const x = c.getContext('2d');
+      const g = x.createLinearGradient(0, 0, 200, 0); g.addColorStop(0, '#000'); g.addColorStop(1, '#ccc'); x.fillStyle = g; x.fillRect(0, 0, 200, 150);
+      const src = c.toDataURL('image/png'); await new Promise(res => { const img = new Image(); img.onload = () => { _commitImage(img, src, `p${i}.png`); res(); }; img.src = src; }); }
+    sv('cols', 2); sc('show-row-labels', true); onLayoutChange();
+  });
+  const rf = page.locator('#row-label-inputs input');
+  await rf.nth(0).fill('IP: FLAG'); await rf.nth(1).fill('Input');
+  await page.evaluate(() => { images[0].lut = 'fire'; images[0].cbar = true; sc('row-labels-horiz', true); onLayoutChange(); render(); });
+  const its = await page.evaluate(() => { render(); return figTextItems.filter(t => t.align === 'right').map(t => ({ str: String(t.str), x0: t.bbox.x, x1: t.bbox.x + t.bbox.w })); });
+  expect(its.map(t => t.str)).toEqual(expect.arrayContaining(['IP: FLAG', 'Input', '255']));
+  const W = await page.evaluate(() => canvasLogicalW);
+  for (const mode of ['flat', 'layered']) {
+    const svg = await page.evaluate(async (mode) => { sv('export-svg-mode', mode); const f = await _captureDownload(() => exportSVG(getExportName('svg'), getExportDPI(), document.getElementById('fig-canvas'))); return new TextDecoder().decode(f.data); }, mode);
+    const B = await page.evaluate((svg) => { const d = document.createElement('div'); d.style.cssText = 'position:absolute;left:0;top:0;visibility:hidden'; d.innerHTML = svg; document.body.appendChild(d);
+      const el = d.querySelector('svg'); const vbw = el.viewBox.baseVal.width;
+      const out = [...el.querySelectorAll('text')].map(t => { const b = t.getBBox(), M = el.getCTM().inverse().multiply(t.getCTM());
+        const xs = [b.x, b.x + b.width].map(x => M.a * x + M.c * b.y + M.e); return { str: t.textContent, x0: Math.min(...xs), x1: Math.max(...xs) }; });
+      d.remove(); return { out, vbw }; }, svg);
+    const k = B.vbw / W;
+    for (const it of its) {
+      const b = B.out.find(q => q.str === it.str);
+      expect(b, `${mode}: ${it.str}`).toBeTruthy();
+      expect(Math.abs(b.x1 - it.x1 * k), `${mode}: right edge of “${it.str}”`).toBeLessThan(1.5);
+      expect(Math.abs(b.x0 - it.x0 * k), `${mode}: left edge of “${it.str}”`).toBeLessThan(1.5);
+    }
+  }
+  expect(errors).toEqual([]);
+});
