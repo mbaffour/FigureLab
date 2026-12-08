@@ -10864,6 +10864,97 @@ function gelRemoveMWLabels(idx){
   return mine.length;
 }
 
+// ── On-figure quantification overlay ────────────────────────────────────────
+// The detected boxes and the measured numbers used to live only inside the
+// analysis dialog, the CSV and a linked chart — nothing was drawn on the figure
+// the user exports. These place them as ordinary editable annotations, tagged to
+// the panel (blotPanel) like the lane numbers and MW labels, so they move with the
+// panel, export with the figure, and can be nudged with the Select tool. Placing
+// again replaces this panel's set (never stacks a second over the first).
+const GEL_VAL_METRICS={
+  normLCRef:{key:'normLCRef', label:'÷ loading (rel. ref.)', fmt:v=>_fmtBarVal(v)},
+  normLC:{key:'normLC', label:'÷ loading', fmt:v=>_fmtBarVal(v)},
+  relRef:{key:'relRef', label:'÷ reference lane', fmt:v=>_fmtBarVal(v)},
+  pctLane:{key:'pctLane', label:'% of lane', fmt:v=>Math.round(v)+'%'},
+  kda:{key:'kda', label:'kDa', fmt:v=>_gelFmt(v,v>=10?0:1)},
+  volume:{key:'volume', label:'volume', fmt:v=>_fmtBarVal(v)},
+};
+// Which metric a row actually carries (auto picks the most informative present).
+function _gelAutoMetric(a){
+  if(a.loading&&a.refLane!=null) return 'normLCRef';
+  if(a.loading) return 'normLC';
+  if(a.refLane!=null) return 'relRef';
+  if(a.ladder&&a.ladder.fit) return 'kda';
+  return 'pctLane';
+}
+function gelPlaceValues(idx, metric){
+  idx=_gelPanelIdx(idx); const im=images[idx], a=im&&im.gelAnalysis;
+  if(!a){ toast('Analyse the panel first','warn'); return false; }
+  if(!_gelFresh(im)){ toast(_gelStaleText(im)+' — re-detect first','warn'); return false; }
+  const M=_gelFigMap(idx); if(!M){ toast('This panel is not on the canvas, or cannot be mapped exactly','warn'); return false; }
+  metric=metric||(document.getElementById('gel-val-metric')||{}).value||'auto';
+  if(metric==='auto') metric=_gelAutoMetric(a);
+  const spec=GEL_VAL_METRICS[metric]||GEL_VAL_METRICS.pctLane;
+  const rows=_gelRows(a,im);
+  if(!rows.length){ toast('No bands to label — detect bands first','warn'); return false; }
+  // How many bands actually carry this value (a saturated/edge band, or one with no
+  // reference/loading partner, has none and is left blank — reported, not faked).
+  const placeable=rows.filter(r=>{ const v=r[spec.key]; return v!=null && isFinite(v); });
+  if(!placeable.length){ toast(`No band carries a "${spec.label}" value${metric==='normLCRef'||metric==='normLC'?' — pick a loading control first':metric==='relRef'?' — set a reference lane first':metric==='kda'?' — fit the ladder first':''}`,'warn'); return false; }
+  pushUndo();
+  annotations=annotations.filter(x=>!(x&&x.gelVal&&x.blotPanel===im.id));
+  const fs=12;
+  rows.forEach(r=>{
+    const v=r[spec.key]; if(v==null||!isFinite(v)) return;
+    const t=spec.fmt(v), tw=String(t).length*fs*0.58;
+    const cx=M.fx((r.x0+r.x1)/2), yb=M.fy(r.y1);           // under the band's lower edge
+    annotations.push({type:'text', xf:(cx-tw/2)/M.W, yf:(yb+3)/M.H, text:String(t), fontSize:fs,
+      color:'#000000', halo:true, blotPanel:im.id, gelVal:true, gelMetric:metric});
+  });
+  if(typeof renderAnnotationList==='function') renderAnnotationList();
+  scheduleRender(0);
+  const skipped=rows.length-placeable.length;
+  toast(`Placed ${placeable.length} "${spec.label}" value${placeable.length>1?'s':''} on ${_chartPanelWho(im)}${skipped?` — ${skipped} band${skipped>1?'s':''} left blank (saturated or no partner)`:''} — drag any with ↖ Select`, skipped?'warn':'ok');
+  logAction('gelPlaceValues',{panel:im.label,metric,placed:placeable.length,skipped});
+  return true;
+}
+function gelPlaceBoxes(idx){
+  idx=_gelPanelIdx(idx); const im=images[idx], a=im&&im.gelAnalysis;
+  if(!a){ toast('Analyse the panel first','warn'); return false; }
+  if(!_gelFresh(im)){ toast(_gelStaleText(im)+' — re-detect first','warn'); return false; }
+  const M=_gelFigMap(idx); if(!M){ toast('This panel is not on the canvas, or cannot be mapped exactly','warn'); return false; }
+  if(!a.lanes.length){ toast('No lanes found — set the lane count and re-detect','warn'); return false; }
+  pushUndo();
+  annotations=annotations.filter(x=>!(x&&x.gelBox&&x.blotPanel===im.id));
+  let nb=0;
+  a.lanes.forEach(L=>{
+    const x0=M.fx(L.x0)/M.W, x1=M.fx(L.x1)/M.W;
+    L.bands.forEach(b=>{
+      annotations.push({type:'rect', xf:x0, yf:M.fy(b.y0)/M.H, x2f:x1, y2f:M.fy(b.y1)/M.H,
+        color:b.saturated?'#e05d5d':'#f5c542', width:1.5, fill:false,
+        blotPanel:im.id, gelBox:true});
+      nb++;
+    });
+  });
+  if(typeof renderAnnotationList==='function') renderAnnotationList();
+  scheduleRender(0);
+  toast(`Drew ${nb} band box${nb===1?'':'es'} across ${a.lanes.length} lane${a.lanes.length>1?'s':''} on ${_chartPanelWho(im)} (saturated bands in red) — editable with ↖ Select`,'ok');
+  logAction('gelPlaceBoxes',{panel:im.label,boxes:nb,lanes:a.lanes.length});
+  return true;
+}
+function gelRemoveOverlay(idx){
+  idx=_gelPanelIdx(idx); const im=images[idx]; if(!im) return 0;
+  const mine=annotations.filter(x=>x&&(x.gelVal||x.gelBox)&&x.blotPanel===im.id);
+  if(!mine.length){ toast(`Panel ${_rtText(formatLabel(im.label))} has no value labels or boxes placed`,'warn'); return 0; }
+  pushUndo();
+  annotations=annotations.filter(x=>!mine.includes(x));
+  selectedAnnotation=-1;
+  if(typeof renderAnnotationList==='function') renderAnnotationList();
+  scheduleRender(0);
+  toast(`Removed ${mine.length} overlay annotation${mine.length>1?'s':''} from panel ${_rtText(formatLabel(im.label))}`,'ok');
+  return mine.length;
+}
+
 // Methods: one sentence per analysed panel, only for analyses that still match their crop.
 function _gelMethodsSentences(P){
   const out=[];
@@ -11067,6 +11158,18 @@ function openGelAnalysis(idx){
           <button class="btn" style="font-size:10px" title="Add lane-number labels centred on the detected lanes (one undo step)" onclick="gelPlaceLaneNumbers(_gelUI.idx)">▦ Place lane numbers on detected lanes</button>
           <button class="btn" style="font-size:10px" title="Add the ladder sizes beside the detected ladder bands (one undo step)" onclick="gelPlaceMWLabels(_gelUI.idx)">↕ Place MW labels on the ladder bands</button>
           <button class="btn" style="font-size:10px" title="Remove this panel's MW labels only (one undo step); placing them again also replaces the old set" onclick="gelRemoveMWLabels(_gelUI.idx)">✕ Remove MW labels</button>
+          <select id="gel-val-metric" style="font-size:10px;max-width:220px" title="Which measured value to print beneath each band when you place the overlay">
+            <option value="auto">Value: auto (best available)</option>
+            <option value="normLCRef">÷ loading, rel. to reference lane</option>
+            <option value="normLC">÷ loading control</option>
+            <option value="relRef">÷ reference lane (fold)</option>
+            <option value="pctLane">% of lane</option>
+            <option value="kda">estimated kDa</option>
+            <option value="volume">volume (raw)</option>
+          </select>
+          <button class="btn" style="font-size:10px" title="Print the chosen value beneath each detected band, on the figure, as editable labels (one undo step). Placing again replaces this panel's value labels. Saturated / unquantifiable bands are left blank and reported." onclick="gelPlaceValues(_gelUI.idx)">▣ Place values on bands</button>
+          <button class="btn" style="font-size:10px" title="Draw the detected lane and band boxes on the figure as editable rectangles (one undo step). Placing again replaces this panel's boxes." onclick="gelPlaceBoxes(_gelUI.idx)">▭ Place lane/band boxes</button>
+          <button class="btn" style="font-size:10px" title="Remove this panel's placed value labels and detection boxes only (one undo step)" onclick="gelRemoveOverlay(_gelUI.idx)">✕ Remove overlay</button>
           <select id="gel-chart-band" style="font-size:10px;max-width:260px" title="The band charted for this panel: in every lane, the band at this position (±10% in kDa with a ladder, else the same Rf); a lane with no band there is n.d. One undo step; a linked chart follows." onchange="gelSetChartBand(_gelUI.idx,this.value===''?null:+this.value)"></select>
           <button class="btn" style="font-size:10px" title="Draw these values as a bar chart: lanes as categories, one series per analysed panel at the band chosen beside this button, in this panel's normalisation (panels without it are left out and named; loading controls are not charted). The chart stays linked: a re-analysis updates it, and pressing this again updates it instead of adding another." onclick="chartFromDensitometry(_gelUI.idx)">📊 Chart these values</button>
           <button class="btn" style="font-size:10px" title="Download the table as CSV, with a header saying what was measured and how" onclick="exportGelCSV(_gelUI.idx)">⬇ CSV</button>

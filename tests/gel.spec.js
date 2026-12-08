@@ -1480,3 +1480,99 @@ test('a faint, low-noise stain is not read as clipped; a real clip still is (T2-
   expect(r.clipped).toBe(190);
   expect(errors).toEqual([]);
 });
+
+// ── On-figure quantification overlay (values + detection boxes) ──────────────
+test('placed band values sit under their bands, skip saturated lanes, replace on re-place, one undo step', async ({ page }) => {
+  const errors = await setup(page);
+  await make(page, blotSpec('dark', 230, [30, 60, 120], 320)); // lane 5 (idx4) top band saturates
+  const r = await page.evaluate(() => {
+    runGelAnalysis(0);
+    const a = images[0].gelAnalysis;
+    const totalBands = a.lanes.reduce((s, L) => s + L.bands.length, 0);
+    const u0 = undoStack.length;
+    gelPlaceValues(0, 'pctLane');
+    const step1 = undoStack.length - u0;
+    const vals = annotations.filter(x => x.gelVal && x.blotPanel === images[0].id);
+    // re-place: must replace, not stack a second set
+    gelPlaceValues(0, 'pctLane');
+    const after2 = annotations.filter(x => x.gelVal && x.blotPanel === images[0].id).length;
+    render();
+    const map = _panelSourceMap(panelBounds.find(p => p.idx === 0), images[0]);
+    const W = annCanvas.width, H = annCanvas.height;
+    const fx = u => map.dx + (u - map.sx) / map.kx, fy = v => map.dy + (v - map.sy) / map.ky;
+    // every placed label: is it under a band, within its lane's x-span?
+    const placed = vals.map(t => {
+      let best = null;
+      a.lanes.forEach(L => L.bands.forEach(b => {
+        const cx = fx((L.x0 + L.x1) / 2), d = Math.abs((t.xf * W + t.text.length * t.fontSize * 0.58 / 2) - cx);
+        if (best === null || d < best.d) best = { d, lo: fx(L.x0), hi: fx(L.x1), yb: fy(b.y1) };
+      }));
+      return { top: t.yf * H, underBand: best.yb, metric: t.gelMetric, halo: t.halo };
+    });
+    return { totalBands, step1, placed1: vals.length, after2, placed, satLaneBands: a.lanes[4].bands.length };
+  });
+  expect(r.step1).toBe(1);                       // exactly one undo step
+  expect(r.after2).toBe(r.placed1);              // re-place replaced, did not double
+  // lane 5 (idx4) is saturated -> its 2 bands carry no % -> skipped
+  expect(r.placed1).toBe(r.totalBands - r.satLaneBands);
+  r.placed.forEach(p => {
+    expect(p.metric).toBe('pctLane');
+    expect(p.halo).toBe(true);                   // readable over dark bands
+    expect(p.top).toBeGreaterThan(p.underBand - 2); // label sits below the band's lower edge
+  });
+  expect(errors).toEqual([]);
+});
+
+test('detection boxes match the bands, saturated box is red, remove-overlay clears both in one step', async ({ page }) => {
+  const errors = await setup(page);
+  await make(page, blotSpec('dark', 230, [30, 60, 120], 320));
+  const r = await page.evaluate(() => {
+    runGelAnalysis(0);
+    const a = images[0].gelAnalysis;
+    const totalBands = a.lanes.reduce((s, L) => s + L.bands.length, 0);
+    gelPlaceValues(0, 'pctLane');
+    const u0 = undoStack.length;
+    gelPlaceBoxes(0);
+    const boxStep = undoStack.length - u0;
+    const boxes = annotations.filter(x => x.gelBox && x.blotPanel === images[0].id);
+    const red = boxes.filter(b => b.color === '#e05d5d').length;
+    render();
+    const map = _panelSourceMap(panelBounds.find(p => p.idx === 0), images[0]);
+    const W = annCanvas.width, H = annCanvas.height;
+    const fx = u => map.dx + (u - map.sx) / map.kx, fy = v => map.dy + (v - map.sy) / map.ky;
+    // each box corners should match some band's frame rect
+    const matched = boxes.filter(bx => a.lanes.some(L => L.bands.some(b =>
+      Math.abs(bx.xf * W - fx(L.x0)) < 1.5 && Math.abs(bx.x2f * W - fx(L.x1)) < 1.5 &&
+      Math.abs(bx.yf * H - fy(b.y0)) < 1.5 && Math.abs(bx.y2f * H - fy(b.y1)) < 1.5))).length;
+    // remove overlay: both values and boxes gone, one undo step
+    const beforeRemove = annotations.filter(x => (x.gelVal || x.gelBox) && x.blotPanel === images[0].id).length;
+    const u1 = undoStack.length;
+    gelRemoveOverlay(0);
+    const removeStep = undoStack.length - u1;
+    const afterRemove = annotations.filter(x => (x.gelVal || x.gelBox) && x.blotPanel === images[0].id).length;
+    return { totalBands, nBoxes: boxes.length, boxStep, red, matched, beforeRemove, removeStep, afterRemove, isRect: boxes.every(b => b.type === 'rect' && b.fill === false) };
+  });
+  expect(r.boxStep).toBe(1);
+  expect(r.nBoxes).toBe(r.totalBands);           // one box per detected band
+  expect(r.matched).toBe(r.nBoxes);              // every box lands on its band
+  expect(r.red).toBe(1);                         // the one saturated band, in red
+  expect(r.isRect).toBe(true);
+  expect(r.beforeRemove).toBeGreaterThan(0);
+  expect(r.removeStep).toBe(1);
+  expect(r.afterRemove).toBe(0);                 // values + boxes both cleared
+  expect(errors).toEqual([]);
+});
+
+test('value overlay refuses a metric with no data and names what to set', async ({ page }) => {
+  const errors = await setup(page);
+  await make(page, blotSpec('dark', 230, [30, 60, 120], 320));
+  const r = await page.evaluate(() => {
+    runGelAnalysis(0);                           // no loading control, no reference lane set
+    const n0 = annotations.length;
+    const ret = gelPlaceValues(0, 'normLC');     // nothing carries ÷loading
+    return { ret, added: annotations.length - n0 };
+  });
+  expect(r.ret).toBe(false);
+  expect(r.added).toBe(0);
+  expect(errors).toEqual([]);
+});
