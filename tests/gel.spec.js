@@ -1480,3 +1480,325 @@ test('a faint, low-noise stain is not read as clipped; a real clip still is (T2-
   expect(r.clipped).toBe(190);
   expect(errors).toEqual([]);
 });
+
+// ── On-figure quantification overlay (values + detection boxes) ──────────────
+test('placed band values sit under their bands, skip saturated lanes, replace on re-place, one undo step', async ({ page }) => {
+  const errors = await setup(page);
+  await make(page, blotSpec('dark', 230, [30, 60, 120], 320)); // lane 5 (idx4) top band saturates
+  const r = await page.evaluate(() => {
+    runGelAnalysis(0);
+    const a = images[0].gelAnalysis;
+    const totalBands = a.lanes.reduce((s, L) => s + L.bands.length, 0);
+    const u0 = undoStack.length;
+    gelPlaceValues(0, 'pctLane');
+    const step1 = undoStack.length - u0;
+    const vals = annotations.filter(x => x.gelVal && x.blotPanel === images[0].id);
+    // re-place: must replace, not stack a second set
+    gelPlaceValues(0, 'pctLane');
+    const after2 = annotations.filter(x => x.gelVal && x.blotPanel === images[0].id).length;
+    render();
+    const map = _panelSourceMap(panelBounds.find(p => p.idx === 0), images[0]);
+    const W = annCanvas.width, H = annCanvas.height;
+    const fx = u => map.dx + (u - map.sx) / map.kx, fy = v => map.dy + (v - map.sy) / map.ky;
+    // every placed label: is it under a band, within its lane's x-span?
+    const placed = vals.map(t => {
+      let best = null;
+      a.lanes.forEach(L => L.bands.forEach(b => {
+        const cx = fx((L.x0 + L.x1) / 2), d = Math.abs((t.xf * W + t.text.length * t.fontSize * 0.58 / 2) - cx);
+        if (best === null || d < best.d) best = { d, lo: fx(L.x0), hi: fx(L.x1), yb: fy(b.y1) };
+      }));
+      return { top: t.yf * H, underBand: best.yb, metric: t.gelMetric, halo: t.halo };
+    });
+    return { totalBands, step1, placed1: vals.length, after2, placed, satLaneBands: a.lanes[4].bands.length };
+  });
+  expect(r.step1).toBe(1);                       // exactly one undo step
+  expect(r.after2).toBe(r.placed1);              // re-place replaced, did not double
+  // lane 5 (idx4) is saturated -> its 2 bands carry no % -> skipped
+  expect(r.placed1).toBe(r.totalBands - r.satLaneBands);
+  r.placed.forEach(p => {
+    expect(p.metric).toBe('pctLane');
+    expect(p.halo).toBe(true);                   // readable over dark bands
+    expect(p.top).toBeGreaterThan(p.underBand - 2); // label sits below the band's lower edge
+  });
+  expect(errors).toEqual([]);
+});
+
+test('detection boxes match the bands, saturated box is red, remove-overlay clears both in one step', async ({ page }) => {
+  const errors = await setup(page);
+  await make(page, blotSpec('dark', 230, [30, 60, 120], 320));
+  const r = await page.evaluate(() => {
+    runGelAnalysis(0);
+    const a = images[0].gelAnalysis;
+    const totalBands = a.lanes.reduce((s, L) => s + L.bands.length, 0);
+    gelPlaceValues(0, 'pctLane');
+    const u0 = undoStack.length;
+    gelPlaceBoxes(0);
+    const boxStep = undoStack.length - u0;
+    const boxes = annotations.filter(x => x.gelBox && x.blotPanel === images[0].id);
+    const red = boxes.filter(b => b.color === '#e05d5d').length;
+    render();
+    const map = _panelSourceMap(panelBounds.find(p => p.idx === 0), images[0]);
+    const W = annCanvas.width, H = annCanvas.height;
+    const fx = u => map.dx + (u - map.sx) / map.kx, fy = v => map.dy + (v - map.sy) / map.ky;
+    // each box corners should match some band's frame rect
+    const matched = boxes.filter(bx => a.lanes.some(L => L.bands.some(b =>
+      Math.abs(bx.xf * W - fx(L.x0)) < 1.5 && Math.abs(bx.x2f * W - fx(L.x1)) < 1.5 &&
+      Math.abs(bx.yf * H - fy(b.y0)) < 1.5 && Math.abs(bx.y2f * H - fy(b.y1)) < 1.5))).length;
+    // remove overlay: both values and boxes gone, one undo step
+    const beforeRemove = annotations.filter(x => (x.gelVal || x.gelBox) && x.blotPanel === images[0].id).length;
+    const u1 = undoStack.length;
+    gelRemoveOverlay(0);
+    const removeStep = undoStack.length - u1;
+    const afterRemove = annotations.filter(x => (x.gelVal || x.gelBox) && x.blotPanel === images[0].id).length;
+    return { totalBands, nBoxes: boxes.length, boxStep, red, matched, beforeRemove, removeStep, afterRemove, isRect: boxes.every(b => b.type === 'rect' && b.fill === false) };
+  });
+  expect(r.boxStep).toBe(1);
+  expect(r.nBoxes).toBe(r.totalBands);           // one box per detected band
+  expect(r.matched).toBe(r.nBoxes);              // every box lands on its band
+  expect(r.red).toBe(1);                         // the one saturated band, in red
+  expect(r.isRect).toBe(true);
+  expect(r.beforeRemove).toBeGreaterThan(0);
+  expect(r.removeStep).toBe(1);
+  expect(r.afterRemove).toBe(0);                 // values + boxes both cleared
+  expect(errors).toEqual([]);
+});
+
+test('value overlay refuses a metric with no data and names what to set', async ({ page }) => {
+  const errors = await setup(page);
+  await make(page, blotSpec('dark', 230, [30, 60, 120], 320));
+  const r = await page.evaluate(() => {
+    runGelAnalysis(0);                           // no loading control, no reference lane set
+    const n0 = annotations.length;
+    const ret = gelPlaceValues(0, 'normLC');     // nothing carries ÷loading
+    return { ret, added: annotations.length - n0 };
+  });
+  expect(r.ret).toBe(false);
+  expect(r.added).toBe(0);
+  expect(errors).toEqual([]);
+});
+
+// ── Manual lane editing: add / delete / split / merge (Phase 2) ──────────────
+const laneCount = page => page.evaluate(() => images[0].gelAnalysis.lanes.length);
+const bandYCs = (page, li) => page.evaluate(i => images[0].gelAnalysis.lanes[i].bands.map(b => Math.round(b.yc)).sort((a,b)=>a-b), li);
+
+test('merge two lanes then split: lane count round-trips, bands re-found, one undo step each, undo reverses', async ({ page }) => {
+  const errors = await setup(page);
+  await make(page, blotSpec('dark', 230, [60, 60, 60], 60)); // all equal so merged/split halves are comparable
+  await page.evaluate(() => runGelAnalysis(0));
+  expect(await laneCount(page)).toBe(6);
+
+  // merge lane 0 with lane 1 -> 5 lanes; the merged lane still has bands near y=100 and y=200
+  const u0 = await page.evaluate(() => undoStack.length);
+  await page.evaluate(() => gelMergeLane(0, 0));
+  expect(await laneCount(page)).toBe(5);
+  expect(await page.evaluate(() => undoStack.length) - u0).toBe(1);
+  const merged = await bandYCs(page, 0);
+  expect(merged.some(y => Math.abs(y - 100) < 6)).toBe(true);
+  expect(merged.some(y => Math.abs(y - 200) < 6)).toBe(true);
+
+  // split it back -> 6 lanes; each half re-finds its bands
+  await page.evaluate(() => gelSplitLane(0, 0));
+  expect(await laneCount(page)).toBe(6);
+  for (const li of [0, 1]) {
+    const ys = await bandYCs(page, li);
+    expect(ys.some(y => Math.abs(y - 100) < 6)).toBe(true);
+    expect(ys.some(y => Math.abs(y - 200) < 6)).toBe(true);
+  }
+
+  // undo the split, then the merge: fully reversible
+  await page.evaluate(() => undo());
+  expect(await laneCount(page)).toBe(5);
+  await page.evaluate(() => undo());
+  expect(await laneCount(page)).toBe(6);
+  expect(errors).toEqual([]);
+});
+
+test('add and delete a lane change the count by one, one undo step, undo reverses', async ({ page }) => {
+  const errors = await setup(page);
+  await make(page, blotSpec('dark', 230, [60, 60, 60], 60));
+  await page.evaluate(() => runGelAnalysis(0));
+  const n = await laneCount(page);
+
+  // delete lane 2
+  let u = await page.evaluate(() => undoStack.length);
+  await page.evaluate(() => gelDeleteLane(0, 2));
+  expect(await laneCount(page)).toBe(n - 1);
+  expect(await page.evaluate(() => undoStack.length) - u).toBe(1);
+  await page.evaluate(() => undo());
+  expect(await laneCount(page)).toBe(n);
+
+  // add a lane (into the widest gap) -> one more
+  u = await page.evaluate(() => undoStack.length);
+  const added = await page.evaluate(() => gelAddLane(0));
+  expect(added).toBe(true);
+  expect(await laneCount(page)).toBe(n + 1);
+  expect(await page.evaluate(() => undoStack.length) - u).toBe(1);
+  await page.evaluate(() => undo());
+  expect(await laneCount(page)).toBe(n);
+  expect(errors).toEqual([]);
+});
+
+test('reference and ladder lane indices follow lane inserts and removals', async ({ page }) => {
+  const errors = await setup(page);
+  await make(page, blotSpec('dark', 230, [60, 60, 60], 60));
+  const r = await page.evaluate(() => {
+    runGelAnalysis(0);
+    gelSetRefLane(0, 3);            // reference = lane 4
+    gelSetLadder(0, 1, '100,50');   // ladder = lane 2
+    const a = () => images[0].gelAnalysis;
+    const before = { ref: a().refLane, ladder: a().ladder.lane };
+    gelDeleteLane(0, 0);            // remove lane 1: both shift down by one
+    const afterDel = { ref: a().refLane, ladder: a().ladder.lane };
+    gelDeleteLane(0, a().ladder.lane); // remove the ladder lane itself: ladder dropped
+    const afterLadderGone = { ref: a().refLane, ladder: a().ladder };
+    return { before, afterDel, afterLadderGone };
+  });
+  expect(r.before).toEqual({ ref: 3, ladder: 1 });
+  expect(r.afterDel).toEqual({ ref: 2, ladder: 0 });   // both decremented
+  expect(r.afterLadderGone.ladder).toBe(null);          // removing the ladder lane drops the fit
+  expect(r.afterLadderGone.ref).toBe(1);                // ref (was 2) shifts after removing lane 0
+  expect(errors).toEqual([]);
+});
+
+// ── MW rigor: opt-in well/dye-front Rf anchoring (Phase 3) ───────────────────
+test('Rf anchoring: opt-in, standardises reported Rf, leaves ladder kDa invariant, reversible', async ({ page }) => {
+  const errors = await setup(page);
+  // Lane 0 is a 3-band ladder (so a log-linear fit is possible); lane 1 is one sample band.
+  await make(page, { w: 300, h: 300, pol: 'dark', bg: 230, noise: 2, name: 'ladderfit.png',
+    lanes: [
+      { x0: 40, x1: 90, bands: [{ y: 60, s: 4, amp: 120 }, { y: 130, s: 4, amp: 120 }, { y: 220, s: 4, amp: 120 }] },
+      { x0: 150, x1: 200, bands: [{ y: 150, s: 4, amp: 120 }] },
+    ] });
+  const r = await page.evaluate(() => {
+    runGelAnalysis(0); gelSetLadder(0, 0, '100,50,25'); // 3 markers -> a real fit
+    const a = () => images[0].gelAnalysis, fr = a().frame;
+    const rfOf = (li, which) => { const b = a().lanes[li].bands.slice().sort((x,y)=>x.yc-y.yc)[which]; return _gelRf(a(), b); };
+    // default: crop-relative Rf of lane 1's top band = (yc - sy)/sh
+    const b0 = a().lanes[1].bands.slice().sort((x,y)=>x.yc-y.yc)[0];
+    const rfCropRel = (b0.yc - fr.sy) / fr.sh;
+    const before = { rf: _gelRf(a(), b0), kda: null };
+    // kDa of a non-ladder band before anchoring (needs the ladder fit)
+    const kdaBefore = (() => { const rows = _gelRows(a(), images[0]); const row = rows.find(x => x.laneIdx===1 && x.bandIdx===0 && x.kda!=null); return row ? row.kda : null; })();
+    // anchor: well at 10% of crop, front at 90%
+    const u0 = undoStack.length;
+    const ok = gelSetRfAnchor(0, 0.05, 0.75);
+    const step = undoStack.length - u0;
+    const wellPx = fr.sy + 0.05 * fr.sh, frontPx = fr.sy + 0.75 * fr.sh;
+    const rfAnchored = (b0.yc - wellPx) / (frontPx - wellPx);
+    const after = _gelRf(a(), b0);
+    const kdaAfter = (() => { const rows = _gelRows(a(), images[0]); const row = rows.find(x => x.laneIdx===1 && x.bandIdx===0 && x.kda!=null); return row ? row.kda : null; })();
+    const fitR2After = a().ladder.fit ? a().ladder.fit.r2 : null;
+    // clear -> back to crop-relative
+    gelClearRfAnchor(0);
+    const cleared = _gelRf(a(), b0);
+    return { ok, step, rfCropRel, before: before.rf, rfAnchored, after, cleared, kdaBefore, kdaAfter, fitR2After, anchoredFlag: (() => { gelSetRfAnchor(0,0.05,0.75); const f=_gelRfAnchored(a()); gelClearRfAnchor(0); return f; })() };
+  });
+  expect(r.ok).toBe(true);
+  expect(r.step).toBe(1);
+  // default Rf is crop-relative
+  expect(Math.abs(r.before - r.rfCropRel)).toBeLessThan(1e-9);
+  // after anchoring, the reported Rf matches (yc - well)/(front - well)
+  expect(Math.abs(r.after - r.rfAnchored)).toBeLessThan(1e-9);
+  expect(Math.abs(r.after - r.before)).toBeGreaterThan(0.01); // it actually changed
+  // clearing restores crop-relative
+  expect(Math.abs(r.cleared - r.rfCropRel)).toBeLessThan(1e-9);
+  // ladder kDa is invariant to the (linear) Rf remap, and the fit still holds
+  expect(r.kdaBefore).toBeGreaterThan(0);
+  expect(Math.abs(r.kdaAfter - r.kdaBefore) / r.kdaBefore).toBeLessThan(0.02);
+  expect(r.fitR2After).toBeGreaterThanOrEqual(0.95);
+  expect(r.anchoredFlag).toBe(true);
+  expect(errors).toEqual([]);
+});
+
+test('Rf anchoring refuses a degenerate well=front and the CSV header states the basis', async ({ page }) => {
+  const errors = await setup(page);
+  await make(page, blotSpec('dark', 230, [60, 60, 60], 60));
+  const r = await page.evaluate(() => {
+    runGelAnalysis(0);
+    const bad = gelSetRfAnchor(0, 0.5, 0.5);      // well == front -> refused
+    const hdrDefault = gelCSV(0).split('\n').find(l => /Rf =/.test(l));
+    gelSetRfAnchor(0, 0.08, 0.92);
+    const hdrAnchored = gelCSV(0).split('\n').find(l => /Rf =/.test(l));
+    return { bad, hdrDefault, hdrAnchored };
+  });
+  expect(r.bad).toBe(false);
+  expect(r.hdrDefault).toMatch(/crop top|crop-relative/);
+  expect(r.hdrAnchored).toMatch(/well|dye front/);
+  expect(errors).toEqual([]);
+});
+
+// ── Replicate aggregation across N analysed blots (Phase 4) ──────────────────
+test('replicate summary: n / mean / SD (n−1) / SEM per lane across blots, reuses chart extraction, refuses <2', async ({ page }) => {
+  const errors = await setup(page);
+  // three replicate blots, one band per lane (so that band is what gets charted),
+  // lane 0 constant (the reference), lanes 1–2 varying across blots so relRef has spread
+  const rep = (a1, a2) => ({ w: 300, h: 200, pol: 'dark', bg: 230, noise: 2, lanes: [
+    { x0: 40, x1: 90, bands: [{ y: 100, s: 4, amp: 40 }] },
+    { x0: 120, x1: 170, bands: [{ y: 100, s: 4, amp: a1 }] },
+    { x0: 200, x1: 250, bands: [{ y: 100, s: 4, amp: a2 }] },
+  ] });
+  await make(page, rep(80, 120));
+  await make(page, rep(88, 108));
+  await make(page, rep(72, 132));
+  const r = await page.evaluate(() => {
+    for (let i = 0; i < 3; i++) { runGelAnalysis(i); gelSetRefLane(i, 0); } // metric = relRef
+    const S = _gelReplicateSummary(0);
+    // capture the CSV text (exportGelReplicateCSV builds it via blobUrl(text)) without downloading
+    let text = null; const ob = window.blobUrl, od = window.dl;
+    window.blobUrl = (t) => { text = t; return ob(t); }; window.dl = () => {};
+    let ok;
+    try { ok = exportGelReplicateCSV(0); } finally { window.blobUrl = ob; window.dl = od; }
+    return { S, ok, csvHead: text ? text.split('\n').slice(0, 6).join('\n') : null };
+  });
+  expect(r.S.error).toBeUndefined();
+  expect(r.S.nPanels).toBe(3);
+  expect(r.S.panels.length).toBe(3);
+  // recompute the stats from the reported per-replicate cells and check the engine agrees
+  const cond = r.S.conds.find(c => c.n >= 2 && c.sd > 1e-9); // the lane that actually varies across the blots
+  expect(cond).toBeTruthy();
+  const vals = cond.cells.filter(v => v != null && isFinite(v));
+  const mean = vals.reduce((s, v) => s + v, 0) / vals.length;
+  const sd = Math.sqrt(vals.reduce((s, v) => s + (v - mean) ** 2, 0) / (vals.length - 1));
+  const sem = sd / Math.sqrt(vals.length);
+  expect(cond.n).toBe(vals.length);
+  expect(Math.abs(cond.mean - mean)).toBeLessThan(1e-6);
+  expect(Math.abs(cond.sd - sd)).toBeLessThan(1e-6);
+  expect(Math.abs(cond.sem - sem)).toBeLessThan(1e-6);
+  expect(sd).toBeGreaterThan(0); // the engineered spread really is there
+  // the CSV states the replicate count and metric
+  expect(r.ok).toBe(true);
+  expect(r.csvHead).toMatch(/replicate summary/i);
+  expect(r.csvHead).toMatch(/n = 3/);
+  expect(errors).toEqual([]);
+});
+
+test('replicate summary refuses a single analysed blot', async ({ page }) => {
+  const errors = await setup(page);
+  await make(page, blotSpec('dark', 230, [30, 60, 120], 60));
+  const ret = await page.evaluate(() => { runGelAnalysis(0); gelSetRefLane(0, 0); return exportGelReplicateCSV(0); });
+  expect(ret).toBe(false);
+  expect(errors).toEqual([]);
+});
+
+// ── Linear-range / dilution-series check (extra) ─────────────────────────────
+const _series = (amps) => ({ w: 360, h: 180, pol: 'dark', bg: 250, noise: 1,
+  lanes: amps.map((amp, i) => ({ x0: 30 + 80 * i, x1: 70 + 80 * i, bands: [{ y: 90, s: 4, amp }] })) });
+
+test('linear-range check: a linear series passes, a saturating top lane is flagged, count mismatch refused', async ({ page }) => {
+  const errors = await setup(page);
+  await make(page, _series([20, 40, 80, 160]));   // perfectly linear (amp ∝ load 1,2,4,8)
+  await make(page, _series([20, 40, 80, 90]));     // top lane plateaus (should read ~160)
+  const r = await page.evaluate(() => {
+    runGelAnalysis(0); const okLin = gelLinearityCheck(0, '1,2,4,8'); const lin = images[0].gelAnalysis.linearity;
+    const mismatch = gelLinearityCheck(0, '1,2,4'); // 3 loads for 4 lanes
+    runGelAnalysis(1); gelLinearityCheck(1, '1,2,4,8'); const sat = images[1].gelAnalysis.linearity;
+    return { okLin, lin, mismatch, sat };
+  });
+  expect(r.okLin).toBe(true);
+  expect(r.lin.n).toBeGreaterThanOrEqual(4);
+  expect(r.lin.r2).toBeGreaterThan(0.98);        // linear series fits
+  expect(r.lin.offHi.length).toBe(0);            // nothing off the line
+  expect(r.mismatch).toBe(false);                // wrong number of loads refused
+  expect(r.sat.offHi.length).toBeGreaterThanOrEqual(1); // the plateaued top lane is caught
+  expect(errors).toEqual([]);
+});

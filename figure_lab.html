@@ -9721,7 +9721,42 @@ function gelMWFit(pts){
   return {slope, intercept, r2:syy>0?1-ssr/syy:1, n, rfMin:Math.min(...xs), rfMax:Math.max(...xs),
           kdaMin:Math.min(...P.map(p=>p.kda)), kdaMax:Math.max(...P.map(p=>p.kda))};
 }
-function _gelRf(a,b){ return (b.yc-a.frame.sy)/a.frame.sh; }
+// Rf (relative migration) of a band. By default it is measured against the crop edges
+// (0 = crop top, 1 = crop bottom) — how the tool has always worked. If the user marks the
+// well (migration origin) and the dye front, Rf becomes the textbook 0-at-well, 1-at-front
+// distance instead, so the reported Rf no longer depends on where the crop was drawn and is
+// comparable across gels. (With a fitted ladder the estimated kDa is unchanged — a
+// log-linear fit through the same markers is invariant to a linear remap of Rf — so this
+// standardises the Rf column and serves ladder-free gels, it does not move ladder sizes.)
+function _gelRf(a,b){
+  const an=a.rfAnchor;
+  if(an&&isFinite(an.well)&&isFinite(an.front)&&an.front!==an.well) return (b.yc-an.well)/(an.front-an.well);
+  return (b.yc-a.frame.sy)/a.frame.sh;
+}
+// Mark the well and dye front (fractions 0–1 of the crop height, top→bottom) so Rf is
+// measured between them. _gelEdit re-fits the ladder against the new Rf. One undo step.
+function gelSetRfAnchor(idx, wellFrac, frontFrac){
+  return _gelEdit(idx,(a)=>{
+    const fr=a.frame; let w=+wellFrac, f=+frontFrac;
+    if(!isFinite(w)||!isFinite(f)) return false;
+    w=fr.sy+Math.max(0,Math.min(1,w))*fr.sh; f=fr.sy+Math.max(0,Math.min(1,f))*fr.sh;
+    if(Math.abs(f-w)<2){ toast('The well and the dye front must be at least 2 px apart','warn'); return false; }
+    a.rfAnchor={well:w, front:f}; a.edits=(a.edits||0)+1;
+  });
+}
+function gelClearRfAnchor(idx){
+  return _gelEdit(idx,(a)=>{ if(!a.rfAnchor) return false; delete a.rfAnchor; a.edits=(a.edits||0)+1; });
+}
+// How Rf is being measured, for the CSV header and the compliance note.
+function _gelRfBasis(a){
+  const an=a.rfAnchor, fr=a.frame;
+  if(an&&isFinite(an.well)&&isFinite(an.front)&&an.front!==an.well){
+    const wf=(an.well-fr.sy)/fr.sh, ff=(an.front-fr.sy)/fr.sh;
+    return `Rf = (y − well) / (dye front − well); well at ${Math.round(wf*100)}% and dye front at ${Math.round(ff*100)}% of the crop height (set by the user)`;
+  }
+  return 'Rf = (y − crop top) / crop height (crop-relative; mark the well and dye front to use the standard 0-at-well / 1-at-front definition)';
+}
+function _gelRfAnchored(a){ const an=a&&a.rfAnchor; return !!(an&&isFinite(an.well)&&isFinite(an.front)&&an.front!==an.well); }
 function _gelParseSizes(s){ const r=_gelLadderSizes(s); return r.error?[]:r.sizes; }
 // Marker sizes as typed, top → bottom. Every entry must be a size: "abc" or "-5" is a
 // typo, and skipping it would shift every size after it onto the wrong band. Sizes must
@@ -10372,6 +10407,86 @@ function gelSetLane(idx,li,x0,x1){
     _gelRequantLane(a,ctx,li);
   });
 }
+// ── Manual lane editing: add / delete / split / merge a whole lane ───────────
+// Band detection runs blot-wide (_gelDetectBands) with one threshold for the sheet.
+// A lane whose geometry changed (added, split, merged) needs its bands found again at
+// that SAME threshold — not the band edits re-applied, which is _gelRequantLane's job —
+// so detection stays comparable across the sheet. This finds one lane's bands the same
+// way the blot-wide pass does, using the stored blot threshold (a.detect).
+function _gelDetectLaneBands(a,ctx,L){
+  const fr=ctx.fr, m=_gelLaneModel(a,ctx,L);
+  const sig=(a.detect&&a.detect.noise)||Math.max((fr.rawRef&&fr.rawRef.format===3)?1e-9:1/Math.sqrt(12),_gelNoise(m.R));
+  let gmax=0; for(const v of m.Ds) if(v>gmax) gmax=v;
+  const thr=(a.detect&&a.detect.threshold)||Math.max(5*sig,0.02*gmax);
+  const minSep=Math.max(3,Math.round(fr.H*0.012));
+  const all=_gelPeaks(m.Ds,thr,minSep), pk=all.filter(p=>p.v>=thr&&p.i>0&&p.i<fr.H-1);
+  const valley=(i0,i1)=>{ let v=i0; for(let i=i0;i<=i1;i++) if(m.Ds[i]<m.Ds[v]) v=i; return v; };
+  const bands=[];
+  pk.forEach(p=>{ const k=all.indexOf(p);
+    const l0=k>0?valley(all[k-1].i,p.i):0, l1=k<all.length-1?valley(p.i,all[k+1].i):fr.H-1;
+    const [r0,r1,merged]=_gelBandExtent(m.Dw,p.i,sig,l0,l1);
+    bands.push({y0:fr.sy+r0, y1:fr.sy+r1+1, merged:(merged||_gelShoulders(m,r0,r1)>1)||undefined}); });
+  for(let k=1;k<bands.length;k++) if(bands[k].y0<bands[k-1].y1) bands[k].y0=bands[k-1].y1;
+  L.bands=bands.filter(b=>b.y1>b.y0);
+}
+// References (reference lane, ladder lane) shift when lanes are inserted/removed. Keep
+// them pointing at the same lane, or drop them if that lane went away.
+function _gelShiftRefs(a, at, delta){
+  if(a.refLane!=null){ if(delta<0&&a.refLane===at) a.refLane=null; else if(a.refLane>at||(delta>0&&a.refLane>=at)) a.refLane+=delta; }
+  if(a.ladder&&a.ladder.lane!=null){ if(delta<0&&a.ladder.lane===at){ a.ladder=null; } else if(a.ladder&&(a.ladder.lane>at||(delta>0&&a.ladder.lane>=at))) a.ladder.lane+=delta; }
+}
+// Insert a lane. x = crop-frame column to centre it on; omitted = the widest gap.
+function gelAddLane(idx,x){
+  return _gelEdit(idx,(a,ctx)=>{
+    const fr=a.frame, lo=fr.sx, hi=fr.sx+fr.W;
+    const widths=a.lanes.map(L=>L.x1-L.x0).sort((p,q)=>p-q);
+    const w=Math.max(4, Math.round(widths.length?widths[widths.length>>1]:fr.W/((a.lanes.length||0)+1)));
+    let cx;
+    if(x!=null){ cx=+x; }
+    else { let bestA=lo,bestB=(a.lanes[0]?a.lanes[0].x0:hi),best=bestB-lo;
+      for(let i=0;i<a.lanes.length;i++){ const g0=a.lanes[i].x1,g1=(a.lanes[i+1]?a.lanes[i+1].x0:hi); if(g1-g0>best){best=g1-g0;bestA=g0;bestB=g1;} }
+      cx=(bestA+bestB)/2; }
+    let x1=Math.round(Math.min(hi,cx+w/2)), x0=Math.round(Math.max(lo,x1-w)); x1=Math.round(Math.min(hi,x0+w));
+    if(x1-x0<2){ toast('No room for a new lane there','warn'); return false; }
+    if(a.lanes.some(L=>Math.min(L.x1,x1)-Math.max(L.x0,x0) > 0.5*(x1-x0))){ toast('That overlaps an existing lane — move or delete a neighbour first','warn'); return false; }
+    const nl={x0,x1,manual:true,inferred:false,bands:[]};
+    a.lanes.push(nl); a.lanes.sort((p,q)=>p.x0-q.x0);
+    const li=a.lanes.indexOf(nl);
+    _gelShiftRefs(a, li-1, +1);                 // everything from li onward moved up by one
+    a.edits=(a.edits||0)+1; a.lanesEdited=true;
+    _gelDetectLaneBands(a,ctx,nl); _gelRequantLane(a,ctx,li);
+  });
+}
+function gelDeleteLane(idx,li){
+  return _gelEdit(idx,a=>{ if(!a.lanes[li]||a.lanes.length<1) return false;
+    a.lanes.splice(li,1); _gelShiftRefs(a, li, -1);
+    a.edits=(a.edits||0)+1; a.lanesEdited=true;
+  });
+}
+// Split lane li in two at crop-frame column x (default: its midpoint). Both halves get
+// their bands found afresh over the narrower width.
+function gelSplitLane(idx,li,x){
+  return _gelEdit(idx,(a,ctx)=>{ const L=a.lanes[li]; if(!L) return false;
+    const cut=Math.round(x!=null?+x:(L.x0+L.x1)/2);
+    if(cut<=L.x0+1||cut>=L.x1-1){ toast('Pick a split point inside the lane','warn'); return false; }
+    const right={x0:cut,x1:L.x1,manual:true,inferred:false,bands:[]};
+    L.x1=cut; L.manual=true; L.inferred=false; L.bands=[];
+    a.lanes.splice(li+1,0,right);
+    _gelShiftRefs(a, li, +1);
+    a.edits=(a.edits||0)+1; a.lanesEdited=true;
+    _gelDetectLaneBands(a,ctx,L); _gelRequantLane(a,ctx,li);
+    _gelDetectLaneBands(a,ctx,right); _gelRequantLane(a,ctx,li+1);
+  });
+}
+// Merge lane li with the lane to its right into one wider lane; bands found afresh.
+function gelMergeLane(idx,li){
+  return _gelEdit(idx,(a,ctx)=>{ const L=a.lanes[li],R=a.lanes[li+1]; if(!L||!R) return false;
+    L.x1=R.x1; L.manual=true; L.inferred=false; L.bands=[];
+    a.lanes.splice(li+1,1); _gelShiftRefs(a, li+1, -1);
+    a.edits=(a.edits||0)+1; a.lanesEdited=true;
+    _gelDetectLaneBands(a,ctx,L); _gelRequantLane(a,ctx,li);
+  });
+}
 function gelDeleteBand(idx,li,bi){
   return _gelEdit(idx,a=>{ const L=a.lanes[li]; if(!L||!L.bands[bi]) return false;
     // Where it was, so a re-detection (a re-crop, a replaced scan) deletes it again.
@@ -10541,7 +10656,7 @@ function gelProfileCSV(idx){
     ...(_gelFresh(im)?[]:[`# STALE: ${_gelStaleText(im)} — these profiles describe the panel as it was measured, not as it is now; re-detect before reporting them`]),
     `# Source pixels: ${a.sourceLabel}, read inside the panel crop before any brightness/contrast/gamma/levels/LUT/invert; polarity: ${_gelPolText(a.polarity)} — signal is oriented so bands are positive`,
     `# raw = the mean signal across the central 65% of the lane's width in each row (a lane's edges smile and bleed); baseline = the background under it by the method below; net = raw − baseline. A band's volume sums signal − background over EVERY column of the lane, so Σ net × lane width approximates a volume but is not one`,
-    `# position: row = crop-frame row; y = ${f.angle?'crop-frame':'source'} px; Rf = (y − crop top) / crop height`,
+    `# position: row = crop-frame row; y = ${f.angle?'crop-frame':'source'} px; ${_gelRfBasis(a)}`,
     _gelBaselineHeader(a),
     `# in_band = the row is inside that band's integration region; outside_image = a tilted crop reaches past the image on this row, so its raw value was filled from the nearest rows`,
   ];
@@ -10695,6 +10810,7 @@ function gelCSV(idx){
       ?`total protein in ${_gelLcPhrase(a)}, whole-lane signal, lanes paired by order (${a.loading.from}; ${a.loading.sourceLabel}; ${a.loading.lanes.length} lanes each); lane value = Σ (signal − background) over every row and column of the lane, the background being ${_gelTpBgText(a)}${_gelTpNotes(a).length?'; '+_gelTpNotes(a).join('; '):''}${_gelLoadSatLanes(a).length?`; lane${_gelLoadSatLanes(a).length>1?'s':''} ${_listAnd(_gelLoadSatLanes(a).map(String))} of the total-protein image have clipped samples (or samples outside the image) — no normalised values are given for ${_gelLoadSatLanes(a).length>1?'them':'it'} (loading_lane_flag)`:''}`
       :`${_gelLoadTarget(a)?`none — normalised to another target (phospho/total), ${_gelTargetName(a)}: `:''}${_gelLcPhrase(a)}, lanes paired by order (${a.loading.from}; ${a.loading.sourceLabel}; ${a.loading.lanes.length} lanes each); lane value = ${_gelLoadPick(a).kind==='sum'?'summed band volume':_gelDenomText(a,false)}${_gelLoadMulti(a)?` — WARNING: ${_gelLoadMultiText(a)}`:''}${_gelLoadMissing(a).length?`; ${_gelLoadMissText(a)} — no normalised value there (loading_lane_flag NO_BAND)`:''}${_gelLoadSatLanes(a).length?`; lane${_gelLoadSatLanes(a).length>1?'s':''} ${_listAnd(_gelLoadSatLanes(a).map(String))} of the loading control have a saturated, cut or overlapping band — no normalised values are given for ${_gelLoadSatLanes(a).length>1?'them':'it'} (loading_lane_flag)`:''}`}`,
     `# MW fit: ${fit?`log10(kDa) = ${fit.intercept.toFixed(5)} + ${fit.slope.toFixed(5)}·Rf over ${fit.n} markers in lane ${a.ladder.lane+1}, R² = ${fit.r2.toFixed(4)}; estimates outside the ladder's Rf range are marked extrapolated`:(a.ladder&&a.ladder.error)?`REFUSED — ${a.ladder.error}; no molecular weights are given`:'none'}`,
+    `# ${_gelRfBasis(a)}`,
     `# Edited by hand: ${a.edits||0} edit(s)`,
   ];
   const q=v=>v==null?'':(typeof v==='number'?(Number.isInteger(v)?String(v):v.toPrecision(6)):_csvCell(v));
@@ -10861,6 +10977,97 @@ function gelRemoveMWLabels(idx){
   if(typeof renderAnnotationList==='function') renderAnnotationList();
   scheduleRender(0);
   toast(`Removed ${mine.length} MW labels from panel ${_rtText(formatLabel(im.label))}`,'ok');
+  return mine.length;
+}
+
+// ── On-figure quantification overlay ────────────────────────────────────────
+// The detected boxes and the measured numbers used to live only inside the
+// analysis dialog, the CSV and a linked chart — nothing was drawn on the figure
+// the user exports. These place them as ordinary editable annotations, tagged to
+// the panel (blotPanel) like the lane numbers and MW labels, so they move with the
+// panel, export with the figure, and can be nudged with the Select tool. Placing
+// again replaces this panel's set (never stacks a second over the first).
+const GEL_VAL_METRICS={
+  normLCRef:{key:'normLCRef', label:'÷ loading (rel. ref.)', fmt:v=>_fmtBarVal(v)},
+  normLC:{key:'normLC', label:'÷ loading', fmt:v=>_fmtBarVal(v)},
+  relRef:{key:'relRef', label:'÷ reference lane', fmt:v=>_fmtBarVal(v)},
+  pctLane:{key:'pctLane', label:'% of lane', fmt:v=>Math.round(v)+'%'},
+  kda:{key:'kda', label:'kDa', fmt:v=>_gelFmt(v,v>=10?0:1)},
+  volume:{key:'volume', label:'volume', fmt:v=>_fmtBarVal(v)},
+};
+// Which metric a row actually carries (auto picks the most informative present).
+function _gelAutoMetric(a){
+  if(a.loading&&a.refLane!=null) return 'normLCRef';
+  if(a.loading) return 'normLC';
+  if(a.refLane!=null) return 'relRef';
+  if(a.ladder&&a.ladder.fit) return 'kda';
+  return 'pctLane';
+}
+function gelPlaceValues(idx, metric){
+  idx=_gelPanelIdx(idx); const im=images[idx], a=im&&im.gelAnalysis;
+  if(!a){ toast('Analyse the panel first','warn'); return false; }
+  if(!_gelFresh(im)){ toast(_gelStaleText(im)+' — re-detect first','warn'); return false; }
+  const M=_gelFigMap(idx); if(!M){ toast('This panel is not on the canvas, or cannot be mapped exactly','warn'); return false; }
+  metric=metric||(document.getElementById('gel-val-metric')||{}).value||'auto';
+  if(metric==='auto') metric=_gelAutoMetric(a);
+  const spec=GEL_VAL_METRICS[metric]||GEL_VAL_METRICS.pctLane;
+  const rows=_gelRows(a,im);
+  if(!rows.length){ toast('No bands to label — detect bands first','warn'); return false; }
+  // How many bands actually carry this value (a saturated/edge band, or one with no
+  // reference/loading partner, has none and is left blank — reported, not faked).
+  const placeable=rows.filter(r=>{ const v=r[spec.key]; return v!=null && isFinite(v); });
+  if(!placeable.length){ toast(`No band carries a "${spec.label}" value${metric==='normLCRef'||metric==='normLC'?' — pick a loading control first':metric==='relRef'?' — set a reference lane first':metric==='kda'?' — fit the ladder first':''}`,'warn'); return false; }
+  pushUndo();
+  annotations=annotations.filter(x=>!(x&&x.gelVal&&x.blotPanel===im.id));
+  const fs=12;
+  rows.forEach(r=>{
+    const v=r[spec.key]; if(v==null||!isFinite(v)) return;
+    const t=spec.fmt(v), tw=String(t).length*fs*0.58;
+    const cx=M.fx((r.x0+r.x1)/2), yb=M.fy(r.y1);           // under the band's lower edge
+    annotations.push({type:'text', xf:(cx-tw/2)/M.W, yf:(yb+3)/M.H, text:String(t), fontSize:fs,
+      color:'#000000', halo:true, blotPanel:im.id, gelVal:true, gelMetric:metric});
+  });
+  if(typeof renderAnnotationList==='function') renderAnnotationList();
+  scheduleRender(0);
+  const skipped=rows.length-placeable.length;
+  toast(`Placed ${placeable.length} "${spec.label}" value${placeable.length>1?'s':''} on ${_chartPanelWho(im)}${skipped?` — ${skipped} band${skipped>1?'s':''} left blank (saturated or no partner)`:''} — drag any with ↖ Select`, skipped?'warn':'ok');
+  logAction('gelPlaceValues',{panel:im.label,metric,placed:placeable.length,skipped});
+  return true;
+}
+function gelPlaceBoxes(idx){
+  idx=_gelPanelIdx(idx); const im=images[idx], a=im&&im.gelAnalysis;
+  if(!a){ toast('Analyse the panel first','warn'); return false; }
+  if(!_gelFresh(im)){ toast(_gelStaleText(im)+' — re-detect first','warn'); return false; }
+  const M=_gelFigMap(idx); if(!M){ toast('This panel is not on the canvas, or cannot be mapped exactly','warn'); return false; }
+  if(!a.lanes.length){ toast('No lanes found — set the lane count and re-detect','warn'); return false; }
+  pushUndo();
+  annotations=annotations.filter(x=>!(x&&x.gelBox&&x.blotPanel===im.id));
+  let nb=0;
+  a.lanes.forEach(L=>{
+    const x0=M.fx(L.x0)/M.W, x1=M.fx(L.x1)/M.W;
+    L.bands.forEach(b=>{
+      annotations.push({type:'rect', xf:x0, yf:M.fy(b.y0)/M.H, x2f:x1, y2f:M.fy(b.y1)/M.H,
+        color:b.saturated?'#e05d5d':'#f5c542', width:1.5, fill:false,
+        blotPanel:im.id, gelBox:true});
+      nb++;
+    });
+  });
+  if(typeof renderAnnotationList==='function') renderAnnotationList();
+  scheduleRender(0);
+  toast(`Drew ${nb} band box${nb===1?'':'es'} across ${a.lanes.length} lane${a.lanes.length>1?'s':''} on ${_chartPanelWho(im)} (saturated bands in red) — editable with ↖ Select`,'ok');
+  logAction('gelPlaceBoxes',{panel:im.label,boxes:nb,lanes:a.lanes.length});
+  return true;
+}
+function gelRemoveOverlay(idx){
+  idx=_gelPanelIdx(idx); const im=images[idx]; if(!im) return 0;
+  const mine=annotations.filter(x=>x&&(x.gelVal||x.gelBox)&&x.blotPanel===im.id);
+  if(!mine.length){ toast(`Panel ${_rtText(formatLabel(im.label))} has no value labels or boxes placed`,'warn'); return 0; }
+  pushUndo();
+  annotations=annotations.filter(x=>!mine.includes(x));
+  selectedAnnotation=-1;
+  if(typeof renderAnnotationList==='function') renderAnnotationList();
+  scheduleRender(0);
+  toast(`Removed ${mine.length} overlay annotation${mine.length>1?'s':''} from panel ${_rtText(formatLabel(im.label))}`,'ok');
   return mine.length;
 }
 
@@ -11063,18 +11270,48 @@ function openGelAnalysis(idx){
             <button class="btn" style="padding:1px 8px;font-size:10px" title="Assign the sizes to the ladder bands and fit log10(kDa) against Rf (needs at least 3 markers)" onclick="gelSetLadder(_gelUI.idx,document.getElementById('gel-ladder-lane').value===''?null:+document.getElementById('gel-ladder-lane').value,document.getElementById('gel-ladder-sizes').value)">Fit</button></span>
         </div>
         <div id="gel-fit" style="margin-top:4px;color:var(--muted);height:15px;line-height:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title=""></div>
+        <div style="display:flex;gap:6px;align-items:center;margin-top:4px;flex-wrap:wrap" title="Optional: mark the well (migration origin) and the dye front as a % of the crop height, top→bottom, so Rf is measured between them (0 at the well, 1 at the front) — the standard definition, comparable across gels — instead of against the crop edges. With a fitted ladder the estimated kDa does not change; this standardises the reported Rf.">
+          <label for="gel-rf-well" style="color:var(--muted)">Rf anchor —&nbsp;well</label>
+          <input id="gel-rf-well" type="number" min="0" max="100" step="1" style="width:56px" placeholder="%">
+          <label for="gel-rf-front" style="color:var(--muted)">front</label>
+          <input id="gel-rf-front" type="number" min="0" max="100" step="1" style="width:56px" placeholder="%">
+          <button class="btn" style="padding:1px 8px;font-size:10px" title="Measure Rf between the well and dye front (one undo step)" onclick="gelSetRfAnchor(_gelUI.idx, (+document.getElementById('gel-rf-well').value)/100, (+document.getElementById('gel-rf-front').value)/100)">Set</button>
+          <button class="btn" style="padding:1px 8px;font-size:10px" title="Go back to crop-relative Rf (one undo step)" onclick="gelClearRfAnchor(_gelUI.idx)">Clear</button>
+          <span id="gel-rf-basis" style="color:var(--muted)"></span>
+        </div>
         <div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:8px">
           <button class="btn" style="font-size:10px" title="Add lane-number labels centred on the detected lanes (one undo step)" onclick="gelPlaceLaneNumbers(_gelUI.idx)">▦ Place lane numbers on detected lanes</button>
           <button class="btn" style="font-size:10px" title="Add the ladder sizes beside the detected ladder bands (one undo step)" onclick="gelPlaceMWLabels(_gelUI.idx)">↕ Place MW labels on the ladder bands</button>
           <button class="btn" style="font-size:10px" title="Remove this panel's MW labels only (one undo step); placing them again also replaces the old set" onclick="gelRemoveMWLabels(_gelUI.idx)">✕ Remove MW labels</button>
+          <select id="gel-val-metric" style="font-size:10px;max-width:220px" title="Which measured value to print beneath each band when you place the overlay">
+            <option value="auto">Value: auto (best available)</option>
+            <option value="normLCRef">÷ loading, rel. to reference lane</option>
+            <option value="normLC">÷ loading control</option>
+            <option value="relRef">÷ reference lane (fold)</option>
+            <option value="pctLane">% of lane</option>
+            <option value="kda">estimated kDa</option>
+            <option value="volume">volume (raw)</option>
+          </select>
+          <button class="btn" style="font-size:10px" title="Print the chosen value beneath each detected band, on the figure, as editable labels (one undo step). Placing again replaces this panel's value labels. Saturated / unquantifiable bands are left blank and reported." onclick="gelPlaceValues(_gelUI.idx)">▣ Place values on bands</button>
+          <button class="btn" style="font-size:10px" title="Draw the detected lane and band boxes on the figure as editable rectangles (one undo step). Placing again replaces this panel's boxes." onclick="gelPlaceBoxes(_gelUI.idx)">▭ Place lane/band boxes</button>
+          <button class="btn" style="font-size:10px" title="Remove this panel's placed value labels and detection boxes only (one undo step)" onclick="gelRemoveOverlay(_gelUI.idx)">✕ Remove overlay</button>
           <select id="gel-chart-band" style="font-size:10px;max-width:260px" title="The band charted for this panel: in every lane, the band at this position (±10% in kDa with a ladder, else the same Rf); a lane with no band there is n.d. One undo step; a linked chart follows." onchange="gelSetChartBand(_gelUI.idx,this.value===''?null:+this.value)"></select>
           <button class="btn" style="font-size:10px" title="Draw these values as a bar chart: lanes as categories, one series per analysed panel at the band chosen beside this button, in this panel's normalisation (panels without it are left out and named; loading controls are not charted). The chart stays linked: a re-analysis updates it, and pressing this again updates it instead of adding another." onclick="chartFromDensitometry(_gelUI.idx)">📊 Chart these values</button>
           <button class="btn" style="font-size:10px" title="Download the table as CSV, with a header saying what was measured and how" onclick="exportGelCSV(_gelUI.idx)">⬇ CSV</button>
           <button class="btn" style="font-size:10px" title="Download every lane's profile as CSV: position (source px and Rf), raw signal, background and net signal per row" onclick="exportGelProfileCSV(_gelUI.idx)">⬇ Lane profiles CSV</button>
+          <button class="btn" style="font-size:10px" title="Treat every analysed blot of this layout and normalisation as a replicate and download n, mean, SD, SEM and CV per lane across them (needs ≥2 analysed blots). For error-bar visuals, chart these or the replicate CSV." onclick="exportGelReplicateCSV(_gelUI.idx)">⬇ Replicate summary CSV</button>
+          <span title="Densitometry is only trustworthy where signal is linear in amount. Enter the relative load of each sample lane (ladder excluded), e.g. 1,2,4,8 for a two-fold series, and check that the charted band's volume is linear — lanes that fall ≥15% below the line are saturating / out of the linear range.">
+            <input id="gel-lin-loads" type="text" placeholder="loads e.g. 1,2,4,8" style="width:120px;font-size:10px">
+            <button class="btn" style="font-size:10px" onclick="gelLinearityCheck(_gelUI.idx, document.getElementById('gel-lin-loads').value)">⟂ Check linear range</button>
+          </span>
           <button class="btn" style="font-size:10px" title="The +/− condition table over or under the blot, aligned to these detected lanes" onclick="openLaneTable(_gelUI.idx)">⊞ Lane table…</button>
           <button class="btn" style="font-size:10px" title="Undo the last change (Ctrl/⌘+Z)" onclick="undo();_gelRefresh()">↶ Undo</button>
           <button class="btn" style="font-size:10px" title="Take the lane analysis off this panel, with its MW labels (one undo step) — for an analysis opened on the wrong panel" onclick="gelRemoveAnalysis(_gelUI.idx)">✕ Remove analysis</button>
           <button class="btn" style="font-size:10px" title="Delete the selected band (Delete)" onclick="if(_gelUI&&_gelUI.sel){const s=_gelUI.sel;_gelUI.sel=null;gelDeleteBand(_gelUI.idx,s.li,s.bi);}">✕ Delete band</button>
+          <button class="btn" style="font-size:10px" title="Insert a lane in the widest gap, then drag its edges to your lane (one undo step)" onclick="gelAddLane(_gelUI.idx)">＋ Add lane</button>
+          <button class="btn" style="font-size:10px" title="Split the lane shown in the profile into two at its midpoint; each half's bands are found again (one undo step). Use when two lanes were detected as one." onclick="if(_gelUI)gelSplitLane(_gelUI.idx,_gelUI.lane)">⊟ Split lane</button>
+          <button class="btn" style="font-size:10px" title="Merge the profile lane with the lane to its right into one wider lane; bands found again (one undo step). Use when one lane was detected as two." onclick="if(_gelUI)gelMergeLane(_gelUI.idx,_gelUI.lane)">⊞ Merge with next</button>
+          <button class="btn" style="font-size:10px" title="Delete the lane shown in the profile — a scratch or a margin mistaken for a lane (one undo step)" onclick="if(_gelUI)gelDeleteLane(_gelUI.idx,_gelUI.lane)">✕ Delete lane</button>
         </div>
         <div id="gel-table" style="margin-top:8px;max-height:46vh;overflow:auto"></div>
       </div>
@@ -11343,6 +11580,9 @@ function _gelRenderModal(){
   document.getElementById('gel-ref').innerHTML=opts(a.refLane);
   document.getElementById('gel-ladder-lane').innerHTML=opts(a.ladder?a.ladder.lane:null);
   if(a.ladder) document.getElementById('gel-ladder-sizes').value=a.ladder.sizes;
+  { const fr=a.frame, wi=document.getElementById('gel-rf-well'), fi=document.getElementById('gel-rf-front'), bi=document.getElementById('gel-rf-basis');
+    if(wi&&fi){ if(_gelRfAnchored(a)){ wi.value=Math.round((a.rfAnchor.well-fr.sy)/fr.sh*100); fi.value=Math.round((a.rfAnchor.front-fr.sy)/fr.sh*100); } }
+    if(bi) bi.textContent=_gelRfAnchored(a)?'· Rf: well→front':'· Rf: crop-relative'; }
   document.getElementById('gel-lc').value=a.loading&&_gelLoadingIdx(a)>=0?String(_gelLoadingIdx(a)):'';
   { const sel=document.getElementById('gel-lc-band'), on=!!(a.loading&&_gelLoadMode(a)!=='total');
     document.querySelectorAll('.gel-lc-band-row').forEach(e=>{ e.style.display=on?'':'none'; });
@@ -35505,6 +35745,94 @@ function _gelChartTable(ids, metric, names){
     return `, ÷ ${_gelLoadingWho(a).who}: ${pk.kind==='sum'?`every band summed (${_gelLoadMulti(a).n} bands in some lanes)`:_gelDenomText(a,false)}`; };
   const chosen=P.map((im,k)=>`${im.excluded?_ucFirst(_panelWho(im)):out[k]}: the band at ${Tg[k]?_gelTargetText(Tg[k]):'— (no bands)'}${Tg[k]?` (${Tg[k].how})`:''}${dn(im)}`);
   return {columns:['Lane',...out], rows, names:out, chosen, nd};
+}
+
+// ── Replicate aggregation across N analysed blots (Phase 4) ──────────────────
+// The per-image SE the engine already reports is the noise of ONE scan; it is not the
+// spread across biological/technical replicate blots. This treats each analysed panel of
+// the same layout+normalisation as a replicate (a lane = a condition, the charted band's
+// metric = its value) and gives n, mean, SD (n−1), SEM and CV per lane. It reuses
+// _gelChartTable (lane per row, one value column per panel) so the extraction is the same
+// as the chart's; it only adds the statistics.
+function _gelReplicateSummary(idx){
+  idx=_gelPanelIdx(idx); const me=images[idx];
+  if(!me||!me.gelAnalysis) return {error:'analyse a blot first'};
+  if(!_gelFresh(me)) return {error:_gelStaleText(me).toLowerCase()+' — re-detect first'};
+  const metric=_gelBestMetric(me), left=[];
+  const ids=_gelChartPanels(idx).filter(i=>{ const im=images[i]; if(i===idx) return true;
+    if(!im||!im.gelAnalysis) return false;
+    if(!_gelFresh(im)){ left.push(`${_gelPanelName(im)} (${_gelStaleText(im).toLowerCase()})`); return false; }
+    if(_gelBestMetric(im)!==metric){ left.push(`${_gelPanelName(im)} (a different normalisation)`); return false; }
+    return true; }).map(i=>images[i].id);
+  const P=ids.map(id=>images.find(p=>p.id===id));
+  const T=_gelChartTable(ids, metric);
+  if(T.error) return {error:T.error};
+  const conds=T.rows.map(row=>{
+    const cells=row.slice(1).map(v=>v===''||v==null?null:+v);
+    const vals=cells.filter(v=>v!=null&&isFinite(v));
+    const n=vals.length, mean=n?vals.reduce((s,v)=>s+v,0)/n:null;
+    const sd=n>1?Math.sqrt(vals.reduce((s,v)=>s+(v-mean)*(v-mean),0)/(n-1)):null;
+    const sem=sd!=null?sd/Math.sqrt(n):null, cv=(sd!=null&&mean)?sd/Math.abs(mean):null;
+    return {name:row[0], cells, n, mean, sd, sem, cv};
+  });
+  return {metric, metricLabel:_gelChartMetricLabel(metric,P), panels:T.names, nPanels:P.length, conds, left, raw:metric==='volume'};
+}
+// One Methods sentence for a replicate summary, or '' when there is only one blot.
+function _gelReplicateMethodsSentence(S){
+  if(!S||S.error||S.nPanels<2) return '';
+  return `${S.metricLabel} is reported as mean ± SEM of n = ${S.nPanels} replicate blots (${S.panels.join(', ')}); SD is sample (n − 1) and SEM = SD/√n.`;
+}
+// ── Linear-range / dilution-series check (extra) ────────────────────────────
+// Densitometry is only trustworthy where signal is linear in amount; a saturated
+// or film-toe band breaks every ratio. Given a loading series (relative amounts per
+// lane, e.g. "1,2,4,8"), fit band volume ∝ amount through the origin and report R²
+// and the lanes that fall off the line (saturation at the top, background floor at the
+// bottom) — the check ImageJ users do by eye.
+function gelLinearityCheck(idx, loadsStr){
+  idx=_gelPanelIdx(idx); const im=images[idx], a=im&&im.gelAnalysis;
+  if(!a){ toast('Analyse the blot first','warn'); return false; }
+  if(!_gelFresh(im)){ toast(_gelStaleText(im)+' — re-detect first','warn'); return false; }
+  const loads=String(loadsStr||'').split(/[\s,;]+/).map(Number).filter(v=>isFinite(v)&&v>0);
+  const T=_gelChartTable([im.id],'volume'); if(T.error){ toast('Cannot read volumes: '+T.error,'warn'); return false; }
+  const vols=T.rows.map(r=>r[1]===''||r[1]==null?null:+r[1]), laneNames=T.rows.map(r=>r[0]);
+  if(loads.length!==vols.length){ toast(`Give one relative amount per lane: ${loads.length} typed for ${vols.length} sample lane(s) (the ladder lane is not counted)`,'warn'); return false; }
+  const pairs=loads.map((load,i)=>({load, vol:vols[i], lane:laneNames[i]})).filter(p=>p.vol!=null&&isFinite(p.vol));
+  if(pairs.length<3){ toast('At least 3 lanes with a measured band are needed for a linearity check','warn'); return false; }
+  const sx2=pairs.reduce((s,p)=>s+p.load*p.load,0), sxy=pairs.reduce((s,p)=>s+p.load*p.vol,0);
+  const k=sx2>0?sxy/sx2:0;                                   // volume ≈ k · load, through 0
+  const mean=pairs.reduce((s,p)=>s+p.vol,0)/pairs.length;
+  const ssTot=pairs.reduce((s,p)=>s+(p.vol-mean)**2,0), ssRes=pairs.reduce((s,p)=>s+(p.vol-k*p.load)**2,0);
+  const r2=ssTot>0?1-ssRes/ssTot:1;
+  const rows=pairs.map(p=>({lane:p.lane, load:p.load, vol:p.vol, pred:k*p.load, devPct:k*p.load>0?100*(p.vol-k*p.load)/(k*p.load):0}));
+  const offHi=rows.filter(r=>r.devPct<=-15).map(r=>r.lane);  // below the line at high load → saturating
+  const saturated=rows.filter(r=>vols[laneNames.indexOf(r.lane)]!=null&&a.lanes.some((L,li)=>laneNames[li]===r.lane&&L.bands.some(b=>b.saturated))).map(r=>r.lane);
+  a.linearity={loads, k, r2, n:pairs.length, offHi, when:Date.now()};
+  logAction('gelLinearity',{panel:im.label,r2:+r2.toFixed(4),n:pairs.length});
+  const good=r2>=0.98&&!offHi.length;
+  toast(`Linearity of ${_chartPanelWho(im)}: R² = ${r2.toFixed(3)} over ${pairs.length} lanes${offHi.length?` — lane${offHi.length>1?'s':''} ${_listAnd(offHi)} fall ≥15% below the line (saturating / out of linear range)`:good?' — linear across the series':''}${saturated.length?`; lane${saturated.length>1?'s':''} ${_listAnd(saturated)} have clipped pixels`:''}`, good?'ok':'warn');
+  if(typeof _gelRefresh==='function') _gelRefresh();
+  return true;
+}
+function exportGelReplicateCSV(idx){
+  const S=_gelReplicateSummary(idx);
+  if(S.error){ toast('Cannot summarise replicates: '+S.error,'warn'); return false; }
+  if(S.nPanels<2){ toast('A replicate summary needs at least 2 analysed blots of the same layout and normalisation; this figure has 1. Analyse each replicate blot, then try again.','warn'); return false; }
+  const fmt=v=>v==null||!isFinite(v)?'':String(+(+v).toPrecision(6));
+  const header=[
+    '# FigureLab replicate summary of blot densitometry',
+    `# Metric: ${S.metricLabel}${S.raw?' — raw volumes (no reference lane or loading control; replicate blots may not be on one scale)':''}`,
+    `# Replicates (n = ${S.nPanels}): ${S.panels.join(', ')}`,
+    '# One row per lane (condition); each replicate column is one analysed blot. mean, SD and SEM are across the replicate blots; SD is sample (n − 1); SEM = SD/√n; CV = SD/|mean|.',
+    S.left.length?`# Left out (different normalisation or stale): ${S.left.join('; ')}`:null,
+  ].filter(Boolean);
+  const cols=['lane','n','mean','SD','SEM','CV',...S.panels.map((p,i)=>`rep${i+1}_${String(p).replace(/[,\n]/g,' ')}`)];
+  const rows=S.conds.map(c=>[JSON.stringify(c.name), c.n, fmt(c.mean), fmt(c.sd), fmt(c.sem),
+    c.cv==null?'':(+(c.cv*100).toPrecision(3))+'%', ...c.cells.map(fmt)].join(','));
+  const name=(gv('export-name').trim()||'figure')+'-replicate-densitometry.csv';
+  dl(blobUrl(header.join('\n')+'\n'+cols.join(',')+'\n'+rows.join('\n')), name);
+  logAction('gelReplicateCSV',{panels:S.nPanels,metric:S.metric});
+  toast(`Replicate summary: ${S.conds.length} lanes × ${S.nPanels} blots (mean ± SEM) saved${S.left.length?`; ${S.left.length} panel(s) left out`:''}`,'ok');
+  return true;
 }
 // A link's series names by panel id. A link saved before they were kept takes them from
 // the chart's own columns, in order.
