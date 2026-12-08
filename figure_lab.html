@@ -9721,7 +9721,42 @@ function gelMWFit(pts){
   return {slope, intercept, r2:syy>0?1-ssr/syy:1, n, rfMin:Math.min(...xs), rfMax:Math.max(...xs),
           kdaMin:Math.min(...P.map(p=>p.kda)), kdaMax:Math.max(...P.map(p=>p.kda))};
 }
-function _gelRf(a,b){ return (b.yc-a.frame.sy)/a.frame.sh; }
+// Rf (relative migration) of a band. By default it is measured against the crop edges
+// (0 = crop top, 1 = crop bottom) — how the tool has always worked. If the user marks the
+// well (migration origin) and the dye front, Rf becomes the textbook 0-at-well, 1-at-front
+// distance instead, so the reported Rf no longer depends on where the crop was drawn and is
+// comparable across gels. (With a fitted ladder the estimated kDa is unchanged — a
+// log-linear fit through the same markers is invariant to a linear remap of Rf — so this
+// standardises the Rf column and serves ladder-free gels, it does not move ladder sizes.)
+function _gelRf(a,b){
+  const an=a.rfAnchor;
+  if(an&&isFinite(an.well)&&isFinite(an.front)&&an.front!==an.well) return (b.yc-an.well)/(an.front-an.well);
+  return (b.yc-a.frame.sy)/a.frame.sh;
+}
+// Mark the well and dye front (fractions 0–1 of the crop height, top→bottom) so Rf is
+// measured between them. _gelEdit re-fits the ladder against the new Rf. One undo step.
+function gelSetRfAnchor(idx, wellFrac, frontFrac){
+  return _gelEdit(idx,(a)=>{
+    const fr=a.frame; let w=+wellFrac, f=+frontFrac;
+    if(!isFinite(w)||!isFinite(f)) return false;
+    w=fr.sy+Math.max(0,Math.min(1,w))*fr.sh; f=fr.sy+Math.max(0,Math.min(1,f))*fr.sh;
+    if(Math.abs(f-w)<2){ toast('The well and the dye front must be at least 2 px apart','warn'); return false; }
+    a.rfAnchor={well:w, front:f}; a.edits=(a.edits||0)+1;
+  });
+}
+function gelClearRfAnchor(idx){
+  return _gelEdit(idx,(a)=>{ if(!a.rfAnchor) return false; delete a.rfAnchor; a.edits=(a.edits||0)+1; });
+}
+// How Rf is being measured, for the CSV header and the compliance note.
+function _gelRfBasis(a){
+  const an=a.rfAnchor, fr=a.frame;
+  if(an&&isFinite(an.well)&&isFinite(an.front)&&an.front!==an.well){
+    const wf=(an.well-fr.sy)/fr.sh, ff=(an.front-fr.sy)/fr.sh;
+    return `Rf = (y − well) / (dye front − well); well at ${Math.round(wf*100)}% and dye front at ${Math.round(ff*100)}% of the crop height (set by the user)`;
+  }
+  return 'Rf = (y − crop top) / crop height (crop-relative; mark the well and dye front to use the standard 0-at-well / 1-at-front definition)';
+}
+function _gelRfAnchored(a){ const an=a&&a.rfAnchor; return !!(an&&isFinite(an.well)&&isFinite(an.front)&&an.front!==an.well); }
 function _gelParseSizes(s){ const r=_gelLadderSizes(s); return r.error?[]:r.sizes; }
 // Marker sizes as typed, top → bottom. Every entry must be a size: "abc" or "-5" is a
 // typo, and skipping it would shift every size after it onto the wrong band. Sizes must
@@ -10621,7 +10656,7 @@ function gelProfileCSV(idx){
     ...(_gelFresh(im)?[]:[`# STALE: ${_gelStaleText(im)} — these profiles describe the panel as it was measured, not as it is now; re-detect before reporting them`]),
     `# Source pixels: ${a.sourceLabel}, read inside the panel crop before any brightness/contrast/gamma/levels/LUT/invert; polarity: ${_gelPolText(a.polarity)} — signal is oriented so bands are positive`,
     `# raw = the mean signal across the central 65% of the lane's width in each row (a lane's edges smile and bleed); baseline = the background under it by the method below; net = raw − baseline. A band's volume sums signal − background over EVERY column of the lane, so Σ net × lane width approximates a volume but is not one`,
-    `# position: row = crop-frame row; y = ${f.angle?'crop-frame':'source'} px; Rf = (y − crop top) / crop height`,
+    `# position: row = crop-frame row; y = ${f.angle?'crop-frame':'source'} px; ${_gelRfBasis(a)}`,
     _gelBaselineHeader(a),
     `# in_band = the row is inside that band's integration region; outside_image = a tilted crop reaches past the image on this row, so its raw value was filled from the nearest rows`,
   ];
@@ -10775,6 +10810,7 @@ function gelCSV(idx){
       ?`total protein in ${_gelLcPhrase(a)}, whole-lane signal, lanes paired by order (${a.loading.from}; ${a.loading.sourceLabel}; ${a.loading.lanes.length} lanes each); lane value = Σ (signal − background) over every row and column of the lane, the background being ${_gelTpBgText(a)}${_gelTpNotes(a).length?'; '+_gelTpNotes(a).join('; '):''}${_gelLoadSatLanes(a).length?`; lane${_gelLoadSatLanes(a).length>1?'s':''} ${_listAnd(_gelLoadSatLanes(a).map(String))} of the total-protein image have clipped samples (or samples outside the image) — no normalised values are given for ${_gelLoadSatLanes(a).length>1?'them':'it'} (loading_lane_flag)`:''}`
       :`${_gelLoadTarget(a)?`none — normalised to another target (phospho/total), ${_gelTargetName(a)}: `:''}${_gelLcPhrase(a)}, lanes paired by order (${a.loading.from}; ${a.loading.sourceLabel}; ${a.loading.lanes.length} lanes each); lane value = ${_gelLoadPick(a).kind==='sum'?'summed band volume':_gelDenomText(a,false)}${_gelLoadMulti(a)?` — WARNING: ${_gelLoadMultiText(a)}`:''}${_gelLoadMissing(a).length?`; ${_gelLoadMissText(a)} — no normalised value there (loading_lane_flag NO_BAND)`:''}${_gelLoadSatLanes(a).length?`; lane${_gelLoadSatLanes(a).length>1?'s':''} ${_listAnd(_gelLoadSatLanes(a).map(String))} of the loading control have a saturated, cut or overlapping band — no normalised values are given for ${_gelLoadSatLanes(a).length>1?'them':'it'} (loading_lane_flag)`:''}`}`,
     `# MW fit: ${fit?`log10(kDa) = ${fit.intercept.toFixed(5)} + ${fit.slope.toFixed(5)}·Rf over ${fit.n} markers in lane ${a.ladder.lane+1}, R² = ${fit.r2.toFixed(4)}; estimates outside the ladder's Rf range are marked extrapolated`:(a.ladder&&a.ladder.error)?`REFUSED — ${a.ladder.error}; no molecular weights are given`:'none'}`,
+    `# ${_gelRfBasis(a)}`,
     `# Edited by hand: ${a.edits||0} edit(s)`,
   ];
   const q=v=>v==null?'':(typeof v==='number'?(Number.isInteger(v)?String(v):v.toPrecision(6)):_csvCell(v));
@@ -11234,6 +11270,15 @@ function openGelAnalysis(idx){
             <button class="btn" style="padding:1px 8px;font-size:10px" title="Assign the sizes to the ladder bands and fit log10(kDa) against Rf (needs at least 3 markers)" onclick="gelSetLadder(_gelUI.idx,document.getElementById('gel-ladder-lane').value===''?null:+document.getElementById('gel-ladder-lane').value,document.getElementById('gel-ladder-sizes').value)">Fit</button></span>
         </div>
         <div id="gel-fit" style="margin-top:4px;color:var(--muted);height:15px;line-height:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title=""></div>
+        <div style="display:flex;gap:6px;align-items:center;margin-top:4px;flex-wrap:wrap" title="Optional: mark the well (migration origin) and the dye front as a % of the crop height, top→bottom, so Rf is measured between them (0 at the well, 1 at the front) — the standard definition, comparable across gels — instead of against the crop edges. With a fitted ladder the estimated kDa does not change; this standardises the reported Rf.">
+          <label for="gel-rf-well" style="color:var(--muted)">Rf anchor —&nbsp;well</label>
+          <input id="gel-rf-well" type="number" min="0" max="100" step="1" style="width:56px" placeholder="%">
+          <label for="gel-rf-front" style="color:var(--muted)">front</label>
+          <input id="gel-rf-front" type="number" min="0" max="100" step="1" style="width:56px" placeholder="%">
+          <button class="btn" style="padding:1px 8px;font-size:10px" title="Measure Rf between the well and dye front (one undo step)" onclick="gelSetRfAnchor(_gelUI.idx, (+document.getElementById('gel-rf-well').value)/100, (+document.getElementById('gel-rf-front').value)/100)">Set</button>
+          <button class="btn" style="padding:1px 8px;font-size:10px" title="Go back to crop-relative Rf (one undo step)" onclick="gelClearRfAnchor(_gelUI.idx)">Clear</button>
+          <span id="gel-rf-basis" style="color:var(--muted)"></span>
+        </div>
         <div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:8px">
           <button class="btn" style="font-size:10px" title="Add lane-number labels centred on the detected lanes (one undo step)" onclick="gelPlaceLaneNumbers(_gelUI.idx)">▦ Place lane numbers on detected lanes</button>
           <button class="btn" style="font-size:10px" title="Add the ladder sizes beside the detected ladder bands (one undo step)" onclick="gelPlaceMWLabels(_gelUI.idx)">↕ Place MW labels on the ladder bands</button>
@@ -11530,6 +11575,9 @@ function _gelRenderModal(){
   document.getElementById('gel-ref').innerHTML=opts(a.refLane);
   document.getElementById('gel-ladder-lane').innerHTML=opts(a.ladder?a.ladder.lane:null);
   if(a.ladder) document.getElementById('gel-ladder-sizes').value=a.ladder.sizes;
+  { const fr=a.frame, wi=document.getElementById('gel-rf-well'), fi=document.getElementById('gel-rf-front'), bi=document.getElementById('gel-rf-basis');
+    if(wi&&fi){ if(_gelRfAnchored(a)){ wi.value=Math.round((a.rfAnchor.well-fr.sy)/fr.sh*100); fi.value=Math.round((a.rfAnchor.front-fr.sy)/fr.sh*100); } }
+    if(bi) bi.textContent=_gelRfAnchored(a)?'· Rf: well→front':'· Rf: crop-relative'; }
   document.getElementById('gel-lc').value=a.loading&&_gelLoadingIdx(a)>=0?String(_gelLoadingIdx(a)):'';
   { const sel=document.getElementById('gel-lc-band'), on=!!(a.loading&&_gelLoadMode(a)!=='total');
     document.querySelectorAll('.gel-lc-band-row').forEach(e=>{ e.style.display=on?'':'none'; });

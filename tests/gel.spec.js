@@ -1659,3 +1659,70 @@ test('reference and ladder lane indices follow lane inserts and removals', async
   expect(r.afterLadderGone.ref).toBe(1);                // ref (was 2) shifts after removing lane 0
   expect(errors).toEqual([]);
 });
+
+// ── MW rigor: opt-in well/dye-front Rf anchoring (Phase 3) ───────────────────
+test('Rf anchoring: opt-in, standardises reported Rf, leaves ladder kDa invariant, reversible', async ({ page }) => {
+  const errors = await setup(page);
+  // Lane 0 is a 3-band ladder (so a log-linear fit is possible); lane 1 is one sample band.
+  await make(page, { w: 300, h: 300, pol: 'dark', bg: 230, noise: 2, name: 'ladderfit.png',
+    lanes: [
+      { x0: 40, x1: 90, bands: [{ y: 60, s: 4, amp: 120 }, { y: 130, s: 4, amp: 120 }, { y: 220, s: 4, amp: 120 }] },
+      { x0: 150, x1: 200, bands: [{ y: 150, s: 4, amp: 120 }] },
+    ] });
+  const r = await page.evaluate(() => {
+    runGelAnalysis(0); gelSetLadder(0, 0, '100,50,25'); // 3 markers -> a real fit
+    const a = () => images[0].gelAnalysis, fr = a().frame;
+    const rfOf = (li, which) => { const b = a().lanes[li].bands.slice().sort((x,y)=>x.yc-y.yc)[which]; return _gelRf(a(), b); };
+    // default: crop-relative Rf of lane 1's top band = (yc - sy)/sh
+    const b0 = a().lanes[1].bands.slice().sort((x,y)=>x.yc-y.yc)[0];
+    const rfCropRel = (b0.yc - fr.sy) / fr.sh;
+    const before = { rf: _gelRf(a(), b0), kda: null };
+    // kDa of a non-ladder band before anchoring (needs the ladder fit)
+    const kdaBefore = (() => { const rows = _gelRows(a(), images[0]); const row = rows.find(x => x.laneIdx===1 && x.bandIdx===0 && x.kda!=null); return row ? row.kda : null; })();
+    // anchor: well at 10% of crop, front at 90%
+    const u0 = undoStack.length;
+    const ok = gelSetRfAnchor(0, 0.05, 0.75);
+    const step = undoStack.length - u0;
+    const wellPx = fr.sy + 0.05 * fr.sh, frontPx = fr.sy + 0.75 * fr.sh;
+    const rfAnchored = (b0.yc - wellPx) / (frontPx - wellPx);
+    const after = _gelRf(a(), b0);
+    const kdaAfter = (() => { const rows = _gelRows(a(), images[0]); const row = rows.find(x => x.laneIdx===1 && x.bandIdx===0 && x.kda!=null); return row ? row.kda : null; })();
+    const fitR2After = a().ladder.fit ? a().ladder.fit.r2 : null;
+    // clear -> back to crop-relative
+    gelClearRfAnchor(0);
+    const cleared = _gelRf(a(), b0);
+    return { ok, step, rfCropRel, before: before.rf, rfAnchored, after, cleared, kdaBefore, kdaAfter, fitR2After, anchoredFlag: (() => { gelSetRfAnchor(0,0.05,0.75); const f=_gelRfAnchored(a()); gelClearRfAnchor(0); return f; })() };
+  });
+  expect(r.ok).toBe(true);
+  expect(r.step).toBe(1);
+  // default Rf is crop-relative
+  expect(Math.abs(r.before - r.rfCropRel)).toBeLessThan(1e-9);
+  // after anchoring, the reported Rf matches (yc - well)/(front - well)
+  expect(Math.abs(r.after - r.rfAnchored)).toBeLessThan(1e-9);
+  expect(Math.abs(r.after - r.before)).toBeGreaterThan(0.01); // it actually changed
+  // clearing restores crop-relative
+  expect(Math.abs(r.cleared - r.rfCropRel)).toBeLessThan(1e-9);
+  // ladder kDa is invariant to the (linear) Rf remap, and the fit still holds
+  expect(r.kdaBefore).toBeGreaterThan(0);
+  expect(Math.abs(r.kdaAfter - r.kdaBefore) / r.kdaBefore).toBeLessThan(0.02);
+  expect(r.fitR2After).toBeGreaterThanOrEqual(0.95);
+  expect(r.anchoredFlag).toBe(true);
+  expect(errors).toEqual([]);
+});
+
+test('Rf anchoring refuses a degenerate well=front and the CSV header states the basis', async ({ page }) => {
+  const errors = await setup(page);
+  await make(page, blotSpec('dark', 230, [60, 60, 60], 60));
+  const r = await page.evaluate(() => {
+    runGelAnalysis(0);
+    const bad = gelSetRfAnchor(0, 0.5, 0.5);      // well == front -> refused
+    const hdrDefault = gelCSV(0).split('\n').find(l => /Rf =/.test(l));
+    gelSetRfAnchor(0, 0.08, 0.92);
+    const hdrAnchored = gelCSV(0).split('\n').find(l => /Rf =/.test(l));
+    return { bad, hdrDefault, hdrAnchored };
+  });
+  expect(r.bad).toBe(false);
+  expect(r.hdrDefault).toMatch(/crop top|crop-relative/);
+  expect(r.hdrAnchored).toMatch(/well|dye front/);
+  expect(errors).toEqual([]);
+});
