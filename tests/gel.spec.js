@@ -1779,3 +1779,26 @@ test('replicate summary refuses a single analysed blot', async ({ page }) => {
   expect(ret).toBe(false);
   expect(errors).toEqual([]);
 });
+
+// ── Linear-range / dilution-series check (extra) ─────────────────────────────
+const _series = (amps) => ({ w: 360, h: 180, pol: 'dark', bg: 250, noise: 1,
+  lanes: amps.map((amp, i) => ({ x0: 30 + 80 * i, x1: 70 + 80 * i, bands: [{ y: 90, s: 4, amp }] })) });
+
+test('linear-range check: a linear series passes, a saturating top lane is flagged, count mismatch refused', async ({ page }) => {
+  const errors = await setup(page);
+  await make(page, _series([20, 40, 80, 160]));   // perfectly linear (amp ∝ load 1,2,4,8)
+  await make(page, _series([20, 40, 80, 90]));     // top lane plateaus (should read ~160)
+  const r = await page.evaluate(() => {
+    runGelAnalysis(0); const okLin = gelLinearityCheck(0, '1,2,4,8'); const lin = images[0].gelAnalysis.linearity;
+    const mismatch = gelLinearityCheck(0, '1,2,4'); // 3 loads for 4 lanes
+    runGelAnalysis(1); gelLinearityCheck(1, '1,2,4,8'); const sat = images[1].gelAnalysis.linearity;
+    return { okLin, lin, mismatch, sat };
+  });
+  expect(r.okLin).toBe(true);
+  expect(r.lin.n).toBeGreaterThanOrEqual(4);
+  expect(r.lin.r2).toBeGreaterThan(0.98);        // linear series fits
+  expect(r.lin.offHi.length).toBe(0);            // nothing off the line
+  expect(r.mismatch).toBe(false);                // wrong number of loads refused
+  expect(r.sat.offHi.length).toBeGreaterThanOrEqual(1); // the plateaued top lane is caught
+  expect(errors).toEqual([]);
+});
