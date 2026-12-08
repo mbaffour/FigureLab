@@ -11299,6 +11299,7 @@ function openGelAnalysis(idx){
           <button class="btn" style="font-size:10px" title="Draw these values as a bar chart: lanes as categories, one series per analysed panel at the band chosen beside this button, in this panel's normalisation (panels without it are left out and named; loading controls are not charted). The chart stays linked: a re-analysis updates it, and pressing this again updates it instead of adding another." onclick="chartFromDensitometry(_gelUI.idx)">📊 Chart these values</button>
           <button class="btn" style="font-size:10px" title="Download the table as CSV, with a header saying what was measured and how" onclick="exportGelCSV(_gelUI.idx)">⬇ CSV</button>
           <button class="btn" style="font-size:10px" title="Download every lane's profile as CSV: position (source px and Rf), raw signal, background and net signal per row" onclick="exportGelProfileCSV(_gelUI.idx)">⬇ Lane profiles CSV</button>
+          <button class="btn" style="font-size:10px" title="Treat every analysed blot of this layout and normalisation as a replicate and download n, mean, SD, SEM and CV per lane across them (needs ≥2 analysed blots). For error-bar visuals, chart these or the replicate CSV." onclick="exportGelReplicateCSV(_gelUI.idx)">⬇ Replicate summary CSV</button>
           <button class="btn" style="font-size:10px" title="The +/− condition table over or under the blot, aligned to these detected lanes" onclick="openLaneTable(_gelUI.idx)">⊞ Lane table…</button>
           <button class="btn" style="font-size:10px" title="Undo the last change (Ctrl/⌘+Z)" onclick="undo();_gelRefresh()">↶ Undo</button>
           <button class="btn" style="font-size:10px" title="Take the lane analysis off this panel, with its MW labels (one undo step) — for an analysis opened on the wrong panel" onclick="gelRemoveAnalysis(_gelUI.idx)">✕ Remove analysis</button>
@@ -35740,6 +35741,63 @@ function _gelChartTable(ids, metric, names){
     return `, ÷ ${_gelLoadingWho(a).who}: ${pk.kind==='sum'?`every band summed (${_gelLoadMulti(a).n} bands in some lanes)`:_gelDenomText(a,false)}`; };
   const chosen=P.map((im,k)=>`${im.excluded?_ucFirst(_panelWho(im)):out[k]}: the band at ${Tg[k]?_gelTargetText(Tg[k]):'— (no bands)'}${Tg[k]?` (${Tg[k].how})`:''}${dn(im)}`);
   return {columns:['Lane',...out], rows, names:out, chosen, nd};
+}
+
+// ── Replicate aggregation across N analysed blots (Phase 4) ──────────────────
+// The per-image SE the engine already reports is the noise of ONE scan; it is not the
+// spread across biological/technical replicate blots. This treats each analysed panel of
+// the same layout+normalisation as a replicate (a lane = a condition, the charted band's
+// metric = its value) and gives n, mean, SD (n−1), SEM and CV per lane. It reuses
+// _gelChartTable (lane per row, one value column per panel) so the extraction is the same
+// as the chart's; it only adds the statistics.
+function _gelReplicateSummary(idx){
+  idx=_gelPanelIdx(idx); const me=images[idx];
+  if(!me||!me.gelAnalysis) return {error:'analyse a blot first'};
+  if(!_gelFresh(me)) return {error:_gelStaleText(me).toLowerCase()+' — re-detect first'};
+  const metric=_gelBestMetric(me), left=[];
+  const ids=_gelChartPanels(idx).filter(i=>{ const im=images[i]; if(i===idx) return true;
+    if(!im||!im.gelAnalysis) return false;
+    if(!_gelFresh(im)){ left.push(`${_gelPanelName(im)} (${_gelStaleText(im).toLowerCase()})`); return false; }
+    if(_gelBestMetric(im)!==metric){ left.push(`${_gelPanelName(im)} (a different normalisation)`); return false; }
+    return true; }).map(i=>images[i].id);
+  const P=ids.map(id=>images.find(p=>p.id===id));
+  const T=_gelChartTable(ids, metric);
+  if(T.error) return {error:T.error};
+  const conds=T.rows.map(row=>{
+    const cells=row.slice(1).map(v=>v===''||v==null?null:+v);
+    const vals=cells.filter(v=>v!=null&&isFinite(v));
+    const n=vals.length, mean=n?vals.reduce((s,v)=>s+v,0)/n:null;
+    const sd=n>1?Math.sqrt(vals.reduce((s,v)=>s+(v-mean)*(v-mean),0)/(n-1)):null;
+    const sem=sd!=null?sd/Math.sqrt(n):null, cv=(sd!=null&&mean)?sd/Math.abs(mean):null;
+    return {name:row[0], cells, n, mean, sd, sem, cv};
+  });
+  return {metric, metricLabel:_gelChartMetricLabel(metric,P), panels:T.names, nPanels:P.length, conds, left, raw:metric==='volume'};
+}
+// One Methods sentence for a replicate summary, or '' when there is only one blot.
+function _gelReplicateMethodsSentence(S){
+  if(!S||S.error||S.nPanels<2) return '';
+  return `${S.metricLabel} is reported as mean ± SEM of n = ${S.nPanels} replicate blots (${S.panels.join(', ')}); SD is sample (n − 1) and SEM = SD/√n.`;
+}
+function exportGelReplicateCSV(idx){
+  const S=_gelReplicateSummary(idx);
+  if(S.error){ toast('Cannot summarise replicates: '+S.error,'warn'); return false; }
+  if(S.nPanels<2){ toast('A replicate summary needs at least 2 analysed blots of the same layout and normalisation; this figure has 1. Analyse each replicate blot, then try again.','warn'); return false; }
+  const fmt=v=>v==null||!isFinite(v)?'':String(+(+v).toPrecision(6));
+  const header=[
+    '# FigureLab replicate summary of blot densitometry',
+    `# Metric: ${S.metricLabel}${S.raw?' — raw volumes (no reference lane or loading control; replicate blots may not be on one scale)':''}`,
+    `# Replicates (n = ${S.nPanels}): ${S.panels.join(', ')}`,
+    '# One row per lane (condition); each replicate column is one analysed blot. mean, SD and SEM are across the replicate blots; SD is sample (n − 1); SEM = SD/√n; CV = SD/|mean|.',
+    S.left.length?`# Left out (different normalisation or stale): ${S.left.join('; ')}`:null,
+  ].filter(Boolean);
+  const cols=['lane','n','mean','SD','SEM','CV',...S.panels.map((p,i)=>`rep${i+1}_${String(p).replace(/[,\n]/g,' ')}`)];
+  const rows=S.conds.map(c=>[JSON.stringify(c.name), c.n, fmt(c.mean), fmt(c.sd), fmt(c.sem),
+    c.cv==null?'':(+(c.cv*100).toPrecision(3))+'%', ...c.cells.map(fmt)].join(','));
+  const name=(gv('export-name').trim()||'figure')+'-replicate-densitometry.csv';
+  dl(blobUrl(header.join('\n')+'\n'+cols.join(',')+'\n'+rows.join('\n')), name);
+  logAction('gelReplicateCSV',{panels:S.nPanels,metric:S.metric});
+  toast(`Replicate summary: ${S.conds.length} lanes × ${S.nPanels} blots (mean ± SEM) saved${S.left.length?`; ${S.left.length} panel(s) left out`:''}`,'ok');
+  return true;
 }
 // A link's series names by panel id. A link saved before they were kept takes them from
 // the chart's own columns, in order.

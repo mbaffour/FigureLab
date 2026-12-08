@@ -1726,3 +1726,56 @@ test('Rf anchoring refuses a degenerate well=front and the CSV header states the
   expect(r.hdrAnchored).toMatch(/well|dye front/);
   expect(errors).toEqual([]);
 });
+
+// ── Replicate aggregation across N analysed blots (Phase 4) ──────────────────
+test('replicate summary: n / mean / SD (n−1) / SEM per lane across blots, reuses chart extraction, refuses <2', async ({ page }) => {
+  const errors = await setup(page);
+  // three replicate blots, one band per lane (so that band is what gets charted),
+  // lane 0 constant (the reference), lanes 1–2 varying across blots so relRef has spread
+  const rep = (a1, a2) => ({ w: 300, h: 200, pol: 'dark', bg: 230, noise: 2, lanes: [
+    { x0: 40, x1: 90, bands: [{ y: 100, s: 4, amp: 40 }] },
+    { x0: 120, x1: 170, bands: [{ y: 100, s: 4, amp: a1 }] },
+    { x0: 200, x1: 250, bands: [{ y: 100, s: 4, amp: a2 }] },
+  ] });
+  await make(page, rep(80, 120));
+  await make(page, rep(88, 108));
+  await make(page, rep(72, 132));
+  const r = await page.evaluate(() => {
+    for (let i = 0; i < 3; i++) { runGelAnalysis(i); gelSetRefLane(i, 0); } // metric = relRef
+    const S = _gelReplicateSummary(0);
+    // capture the CSV text (exportGelReplicateCSV builds it via blobUrl(text)) without downloading
+    let text = null; const ob = window.blobUrl, od = window.dl;
+    window.blobUrl = (t) => { text = t; return ob(t); }; window.dl = () => {};
+    let ok;
+    try { ok = exportGelReplicateCSV(0); } finally { window.blobUrl = ob; window.dl = od; }
+    return { S, ok, csvHead: text ? text.split('\n').slice(0, 6).join('\n') : null };
+  });
+  expect(r.S.error).toBeUndefined();
+  expect(r.S.nPanels).toBe(3);
+  expect(r.S.panels.length).toBe(3);
+  // recompute the stats from the reported per-replicate cells and check the engine agrees
+  const cond = r.S.conds.find(c => c.n >= 2 && c.sd > 1e-9); // the lane that actually varies across the blots
+  expect(cond).toBeTruthy();
+  const vals = cond.cells.filter(v => v != null && isFinite(v));
+  const mean = vals.reduce((s, v) => s + v, 0) / vals.length;
+  const sd = Math.sqrt(vals.reduce((s, v) => s + (v - mean) ** 2, 0) / (vals.length - 1));
+  const sem = sd / Math.sqrt(vals.length);
+  expect(cond.n).toBe(vals.length);
+  expect(Math.abs(cond.mean - mean)).toBeLessThan(1e-6);
+  expect(Math.abs(cond.sd - sd)).toBeLessThan(1e-6);
+  expect(Math.abs(cond.sem - sem)).toBeLessThan(1e-6);
+  expect(sd).toBeGreaterThan(0); // the engineered spread really is there
+  // the CSV states the replicate count and metric
+  expect(r.ok).toBe(true);
+  expect(r.csvHead).toMatch(/replicate summary/i);
+  expect(r.csvHead).toMatch(/n = 3/);
+  expect(errors).toEqual([]);
+});
+
+test('replicate summary refuses a single analysed blot', async ({ page }) => {
+  const errors = await setup(page);
+  await make(page, blotSpec('dark', 230, [30, 60, 120], 60));
+  const ret = await page.evaluate(() => { runGelAnalysis(0); gelSetRefLane(0, 0); return exportGelReplicateCSV(0); });
+  expect(ret).toBe(false);
+  expect(errors).toEqual([]);
+});
