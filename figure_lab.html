@@ -10372,6 +10372,86 @@ function gelSetLane(idx,li,x0,x1){
     _gelRequantLane(a,ctx,li);
   });
 }
+// ── Manual lane editing: add / delete / split / merge a whole lane ───────────
+// Band detection runs blot-wide (_gelDetectBands) with one threshold for the sheet.
+// A lane whose geometry changed (added, split, merged) needs its bands found again at
+// that SAME threshold — not the band edits re-applied, which is _gelRequantLane's job —
+// so detection stays comparable across the sheet. This finds one lane's bands the same
+// way the blot-wide pass does, using the stored blot threshold (a.detect).
+function _gelDetectLaneBands(a,ctx,L){
+  const fr=ctx.fr, m=_gelLaneModel(a,ctx,L);
+  const sig=(a.detect&&a.detect.noise)||Math.max((fr.rawRef&&fr.rawRef.format===3)?1e-9:1/Math.sqrt(12),_gelNoise(m.R));
+  let gmax=0; for(const v of m.Ds) if(v>gmax) gmax=v;
+  const thr=(a.detect&&a.detect.threshold)||Math.max(5*sig,0.02*gmax);
+  const minSep=Math.max(3,Math.round(fr.H*0.012));
+  const all=_gelPeaks(m.Ds,thr,minSep), pk=all.filter(p=>p.v>=thr&&p.i>0&&p.i<fr.H-1);
+  const valley=(i0,i1)=>{ let v=i0; for(let i=i0;i<=i1;i++) if(m.Ds[i]<m.Ds[v]) v=i; return v; };
+  const bands=[];
+  pk.forEach(p=>{ const k=all.indexOf(p);
+    const l0=k>0?valley(all[k-1].i,p.i):0, l1=k<all.length-1?valley(p.i,all[k+1].i):fr.H-1;
+    const [r0,r1,merged]=_gelBandExtent(m.Dw,p.i,sig,l0,l1);
+    bands.push({y0:fr.sy+r0, y1:fr.sy+r1+1, merged:(merged||_gelShoulders(m,r0,r1)>1)||undefined}); });
+  for(let k=1;k<bands.length;k++) if(bands[k].y0<bands[k-1].y1) bands[k].y0=bands[k-1].y1;
+  L.bands=bands.filter(b=>b.y1>b.y0);
+}
+// References (reference lane, ladder lane) shift when lanes are inserted/removed. Keep
+// them pointing at the same lane, or drop them if that lane went away.
+function _gelShiftRefs(a, at, delta){
+  if(a.refLane!=null){ if(delta<0&&a.refLane===at) a.refLane=null; else if(a.refLane>at||(delta>0&&a.refLane>=at)) a.refLane+=delta; }
+  if(a.ladder&&a.ladder.lane!=null){ if(delta<0&&a.ladder.lane===at){ a.ladder=null; } else if(a.ladder&&(a.ladder.lane>at||(delta>0&&a.ladder.lane>=at))) a.ladder.lane+=delta; }
+}
+// Insert a lane. x = crop-frame column to centre it on; omitted = the widest gap.
+function gelAddLane(idx,x){
+  return _gelEdit(idx,(a,ctx)=>{
+    const fr=a.frame, lo=fr.sx, hi=fr.sx+fr.W;
+    const widths=a.lanes.map(L=>L.x1-L.x0).sort((p,q)=>p-q);
+    const w=Math.max(4, Math.round(widths.length?widths[widths.length>>1]:fr.W/((a.lanes.length||0)+1)));
+    let cx;
+    if(x!=null){ cx=+x; }
+    else { let bestA=lo,bestB=(a.lanes[0]?a.lanes[0].x0:hi),best=bestB-lo;
+      for(let i=0;i<a.lanes.length;i++){ const g0=a.lanes[i].x1,g1=(a.lanes[i+1]?a.lanes[i+1].x0:hi); if(g1-g0>best){best=g1-g0;bestA=g0;bestB=g1;} }
+      cx=(bestA+bestB)/2; }
+    let x1=Math.round(Math.min(hi,cx+w/2)), x0=Math.round(Math.max(lo,x1-w)); x1=Math.round(Math.min(hi,x0+w));
+    if(x1-x0<2){ toast('No room for a new lane there','warn'); return false; }
+    if(a.lanes.some(L=>Math.min(L.x1,x1)-Math.max(L.x0,x0) > 0.5*(x1-x0))){ toast('That overlaps an existing lane — move or delete a neighbour first','warn'); return false; }
+    const nl={x0,x1,manual:true,inferred:false,bands:[]};
+    a.lanes.push(nl); a.lanes.sort((p,q)=>p.x0-q.x0);
+    const li=a.lanes.indexOf(nl);
+    _gelShiftRefs(a, li-1, +1);                 // everything from li onward moved up by one
+    a.edits=(a.edits||0)+1; a.lanesEdited=true;
+    _gelDetectLaneBands(a,ctx,nl); _gelRequantLane(a,ctx,li);
+  });
+}
+function gelDeleteLane(idx,li){
+  return _gelEdit(idx,a=>{ if(!a.lanes[li]||a.lanes.length<1) return false;
+    a.lanes.splice(li,1); _gelShiftRefs(a, li, -1);
+    a.edits=(a.edits||0)+1; a.lanesEdited=true;
+  });
+}
+// Split lane li in two at crop-frame column x (default: its midpoint). Both halves get
+// their bands found afresh over the narrower width.
+function gelSplitLane(idx,li,x){
+  return _gelEdit(idx,(a,ctx)=>{ const L=a.lanes[li]; if(!L) return false;
+    const cut=Math.round(x!=null?+x:(L.x0+L.x1)/2);
+    if(cut<=L.x0+1||cut>=L.x1-1){ toast('Pick a split point inside the lane','warn'); return false; }
+    const right={x0:cut,x1:L.x1,manual:true,inferred:false,bands:[]};
+    L.x1=cut; L.manual=true; L.inferred=false; L.bands=[];
+    a.lanes.splice(li+1,0,right);
+    _gelShiftRefs(a, li, +1);
+    a.edits=(a.edits||0)+1; a.lanesEdited=true;
+    _gelDetectLaneBands(a,ctx,L); _gelRequantLane(a,ctx,li);
+    _gelDetectLaneBands(a,ctx,right); _gelRequantLane(a,ctx,li+1);
+  });
+}
+// Merge lane li with the lane to its right into one wider lane; bands found afresh.
+function gelMergeLane(idx,li){
+  return _gelEdit(idx,(a,ctx)=>{ const L=a.lanes[li],R=a.lanes[li+1]; if(!L||!R) return false;
+    L.x1=R.x1; L.manual=true; L.inferred=false; L.bands=[];
+    a.lanes.splice(li+1,1); _gelShiftRefs(a, li+1, -1);
+    a.edits=(a.edits||0)+1; a.lanesEdited=true;
+    _gelDetectLaneBands(a,ctx,L); _gelRequantLane(a,ctx,li);
+  });
+}
 function gelDeleteBand(idx,li,bi){
   return _gelEdit(idx,a=>{ const L=a.lanes[li]; if(!L||!L.bands[bi]) return false;
     // Where it was, so a re-detection (a re-crop, a replaced scan) deletes it again.
@@ -11178,6 +11258,10 @@ function openGelAnalysis(idx){
           <button class="btn" style="font-size:10px" title="Undo the last change (Ctrl/⌘+Z)" onclick="undo();_gelRefresh()">↶ Undo</button>
           <button class="btn" style="font-size:10px" title="Take the lane analysis off this panel, with its MW labels (one undo step) — for an analysis opened on the wrong panel" onclick="gelRemoveAnalysis(_gelUI.idx)">✕ Remove analysis</button>
           <button class="btn" style="font-size:10px" title="Delete the selected band (Delete)" onclick="if(_gelUI&&_gelUI.sel){const s=_gelUI.sel;_gelUI.sel=null;gelDeleteBand(_gelUI.idx,s.li,s.bi);}">✕ Delete band</button>
+          <button class="btn" style="font-size:10px" title="Insert a lane in the widest gap, then drag its edges to your lane (one undo step)" onclick="gelAddLane(_gelUI.idx)">＋ Add lane</button>
+          <button class="btn" style="font-size:10px" title="Split the lane shown in the profile into two at its midpoint; each half's bands are found again (one undo step). Use when two lanes were detected as one." onclick="if(_gelUI)gelSplitLane(_gelUI.idx,_gelUI.lane)">⊟ Split lane</button>
+          <button class="btn" style="font-size:10px" title="Merge the profile lane with the lane to its right into one wider lane; bands found again (one undo step). Use when one lane was detected as two." onclick="if(_gelUI)gelMergeLane(_gelUI.idx,_gelUI.lane)">⊞ Merge with next</button>
+          <button class="btn" style="font-size:10px" title="Delete the lane shown in the profile — a scratch or a margin mistaken for a lane (one undo step)" onclick="if(_gelUI)gelDeleteLane(_gelUI.idx,_gelUI.lane)">✕ Delete lane</button>
         </div>
         <div id="gel-table" style="margin-top:8px;max-height:46vh;overflow:auto"></div>
       </div>

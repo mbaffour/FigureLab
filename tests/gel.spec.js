@@ -1576,3 +1576,86 @@ test('value overlay refuses a metric with no data and names what to set', async 
   expect(r.added).toBe(0);
   expect(errors).toEqual([]);
 });
+
+// ── Manual lane editing: add / delete / split / merge (Phase 2) ──────────────
+const laneCount = page => page.evaluate(() => images[0].gelAnalysis.lanes.length);
+const bandYCs = (page, li) => page.evaluate(i => images[0].gelAnalysis.lanes[i].bands.map(b => Math.round(b.yc)).sort((a,b)=>a-b), li);
+
+test('merge two lanes then split: lane count round-trips, bands re-found, one undo step each, undo reverses', async ({ page }) => {
+  const errors = await setup(page);
+  await make(page, blotSpec('dark', 230, [60, 60, 60], 60)); // all equal so merged/split halves are comparable
+  await page.evaluate(() => runGelAnalysis(0));
+  expect(await laneCount(page)).toBe(6);
+
+  // merge lane 0 with lane 1 -> 5 lanes; the merged lane still has bands near y=100 and y=200
+  const u0 = await page.evaluate(() => undoStack.length);
+  await page.evaluate(() => gelMergeLane(0, 0));
+  expect(await laneCount(page)).toBe(5);
+  expect(await page.evaluate(() => undoStack.length) - u0).toBe(1);
+  const merged = await bandYCs(page, 0);
+  expect(merged.some(y => Math.abs(y - 100) < 6)).toBe(true);
+  expect(merged.some(y => Math.abs(y - 200) < 6)).toBe(true);
+
+  // split it back -> 6 lanes; each half re-finds its bands
+  await page.evaluate(() => gelSplitLane(0, 0));
+  expect(await laneCount(page)).toBe(6);
+  for (const li of [0, 1]) {
+    const ys = await bandYCs(page, li);
+    expect(ys.some(y => Math.abs(y - 100) < 6)).toBe(true);
+    expect(ys.some(y => Math.abs(y - 200) < 6)).toBe(true);
+  }
+
+  // undo the split, then the merge: fully reversible
+  await page.evaluate(() => undo());
+  expect(await laneCount(page)).toBe(5);
+  await page.evaluate(() => undo());
+  expect(await laneCount(page)).toBe(6);
+  expect(errors).toEqual([]);
+});
+
+test('add and delete a lane change the count by one, one undo step, undo reverses', async ({ page }) => {
+  const errors = await setup(page);
+  await make(page, blotSpec('dark', 230, [60, 60, 60], 60));
+  await page.evaluate(() => runGelAnalysis(0));
+  const n = await laneCount(page);
+
+  // delete lane 2
+  let u = await page.evaluate(() => undoStack.length);
+  await page.evaluate(() => gelDeleteLane(0, 2));
+  expect(await laneCount(page)).toBe(n - 1);
+  expect(await page.evaluate(() => undoStack.length) - u).toBe(1);
+  await page.evaluate(() => undo());
+  expect(await laneCount(page)).toBe(n);
+
+  // add a lane (into the widest gap) -> one more
+  u = await page.evaluate(() => undoStack.length);
+  const added = await page.evaluate(() => gelAddLane(0));
+  expect(added).toBe(true);
+  expect(await laneCount(page)).toBe(n + 1);
+  expect(await page.evaluate(() => undoStack.length) - u).toBe(1);
+  await page.evaluate(() => undo());
+  expect(await laneCount(page)).toBe(n);
+  expect(errors).toEqual([]);
+});
+
+test('reference and ladder lane indices follow lane inserts and removals', async ({ page }) => {
+  const errors = await setup(page);
+  await make(page, blotSpec('dark', 230, [60, 60, 60], 60));
+  const r = await page.evaluate(() => {
+    runGelAnalysis(0);
+    gelSetRefLane(0, 3);            // reference = lane 4
+    gelSetLadder(0, 1, '100,50');   // ladder = lane 2
+    const a = () => images[0].gelAnalysis;
+    const before = { ref: a().refLane, ladder: a().ladder.lane };
+    gelDeleteLane(0, 0);            // remove lane 1: both shift down by one
+    const afterDel = { ref: a().refLane, ladder: a().ladder.lane };
+    gelDeleteLane(0, a().ladder.lane); // remove the ladder lane itself: ladder dropped
+    const afterLadderGone = { ref: a().refLane, ladder: a().ladder };
+    return { before, afterDel, afterLadderGone };
+  });
+  expect(r.before).toEqual({ ref: 3, ladder: 1 });
+  expect(r.afterDel).toEqual({ ref: 2, ladder: 0 });   // both decremented
+  expect(r.afterLadderGone.ladder).toBe(null);          // removing the ladder lane drops the fit
+  expect(r.afterLadderGone.ref).toBe(1);                // ref (was 2) shifts after removing lane 0
+  expect(errors).toEqual([]);
+});
