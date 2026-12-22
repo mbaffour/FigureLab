@@ -12,7 +12,8 @@ WebGL 2/SwiftShader, not a physical GPU or iPad.
   triangle OBJ, and PDB 1CRN (crambin, a plant protein) imported without errors.
   The PDB screenshot is a coordinate-only illustrative sphere view, not a
   validated molecular model.
-- External URL in GLTF rejected before it was requested.
+- External URL in GLTF rejected before it was requested. A genuine Khronos Box GLB reconstructed with an embedded buffer imported successfully as GLTF.
+- A DataTransfer drag/drop event imported a real OBJ; drag orbit and lowering key light each produced changed screenshots of the canvas.
 - Transparent PNG decoded at 1200 × 1247, alpha ranged from 0 to 255.
   Opaque PNG alpha = 255 throughout. Existing FigureLab composer loaded the
   transparent PNG and displayed it in one panel.
@@ -41,10 +42,11 @@ From repository root:
 python -m http.server 8049 --bind 127.0.0.1
 # In another terminal:
 STUDIO_FIXTURES=/path/to/fixtures STUDIO_RESULTS=/path/to/results python studio/tests/phase1.py
+STUDIO_FIXTURES=/path/to/fixtures python studio/tests/additional.py
 # Optional: CHROMIUM_EXECUTABLE=/path/to/chromium
 ```
 
 Full suite of existing FigureLab browser tests, physical devices, Safari/WebKit,
-Firefox, full GLTF embedded/texture compatibility, advanced GLTF compression,
+Firefox, GLTF texture compatibility and advanced compression,
 memory-pressure/load and long-duration performance are not claimed as tested
 here. The original editor HTML, service worker, and existing tests are unchanged.
