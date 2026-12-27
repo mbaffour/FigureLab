@@ -4,6 +4,17 @@ Each guide in `docs/guides/` was followed step by step on this build by its scri
 
 Severity: **blocker** (the task cannot be done), **hard** (it can, but most people would not find the way), **annoying** (works with a workaround the guide states), **polish** (cosmetic or wording).
 
+**Round 6 (27 December 2026).** After the five round-6 fixer groups, the three new features (curve fits and ELISA, row and column labels, PDF font embedding), the review fixes and the five gel tools of pull request 8, every guide was brought up to date and every script run again (11 scripts). Each of the 15 issues still open after round 5 was re-checked: **9 fixed, 6 still open** (3 of those partly fixed). Each entry now starts with a round-6 status and its evidence. Writing the round-6 guides added **30 new entries**, one line each, under [New in round 6](#new-in-round-6): what the round-6 fixers and the review left partly done or not done, the limits of the three new features, and problems met while replaying the new steps. An independent review of the five gel tools was running while these guides were written; its findings (what lane edits and Rf anchors do to a pairing or a linked chart) are tracked there and are not counted here.
+
+Open issues by severity after round 6 (still open + new):
+
+| Severity | Still open | New | Open in all |
+|---|---|---|---|
+| blocker | 0 | 0 | 0 |
+| hard | 0 | 0 | 0 |
+| annoying | 1 | 8 | 9 |
+| polish | 5 | 22 | 27 |
+
 **Round 5 (19 November 2026).** After the four round-5 fixer groups merged, every script was run again and each of the 12 issues still open after round 4 was re-checked: **4 fixed, 8 still open** (2 of those partly fixed). Each entry now starts with a round-5 status and its evidence. Verifying the round-5 guides found **7 new issues**, listed first under [New in round 5](#new-in-round-5). Several round-5 tester findings that had no entry here were also confirmed fixed by a guide step: a reopened session that regrew the key's margin (`journal-submission` 7.2, `tips`), a replaced micrograph that kept a pixel size measured on the old one (`journal-submission` 9.3, `phage-and-microbiology`), exported package panels missed by the reuse check (`journal-submission` 9.6), and an RGB photo given a greyscale key row by its file name (`journal-submission` 9.5). The guides no longer give workarounds for the fixed ones.
 
 Open issues by severity after round 5 (still open + new):
@@ -41,49 +52,91 @@ Open issues by severity after round 3 (still open + new):
 
 The first verification logged 1 hard, 18 annoying and 25 polish issues.
 
-Sections: [New in round 5](#new-in-round-5) · [New in round 4](#new-in-round-4) · [New in round 3](#new-in-round-3) · [New in round 2](#new-in-round-2) · [Across guides](#across-guides) · [Western blot](#western-blot) · [Fluorescence](#fluorescence) · [Phage and microbiology](#phage-and-microbiology) · [Charts](#charts) · [Journal submission](#journal-submission) · [Freeform](#freeform)
+Sections: [New in round 6](#new-in-round-6) · [New in round 5](#new-in-round-5) · [New in round 4](#new-in-round-4) · [New in round 3](#new-in-round-3) · [New in round 2](#new-in-round-2) · [Across guides](#across-guides) · [Western blot](#western-blot) · [Fluorescence](#fluorescence) · [Phage and microbiology](#phage-and-microbiology) · [Charts](#charts) · [Journal submission](#journal-submission) · [Freeform](#freeform)
+
+## New in round 6
+
+One line each: severity, area, what is still open. Entries with a step name were met while replaying that step; the others come from the round-6 fixers' and the review's own lists of what they left partly done or not done, and from the stated limits of the three new features.
+
+- **annoying** · fluorescence — **≡ Sync by channel** still copies a display range across fields from different cameras (fluor6-03); the guide says to set that row's ranges by hand.
+- **annoying** · fluorescence — There is no merge per time point for a multi-page time-lapse (fluor6-07): each frame's channels are merged by hand.
+- **annoying** · freeform — Drawn marks cannot be grouped into one object or panel (freeform6-06); a flow diagram's boxes are moved together only by selecting them all.
+- **annoying** · charts — A chart squeezed in its cell is warned about in the Chart dialog, but only the compliance check's **Chart room** button gives it room (charts4-05, partly fixed).
+- **annoying** · journal submission — A letter case chosen by hand is not saved in the session file, so after a reload a change of journal no longer gives "your upper-case letters A B C again" (rev6-08, partly fixed).
+- **annoying** · phage, row and column labels — Superscripts print at 70 % of the text size: under Nature's 7 pt a dilution exponent is 4.9 pt and **Text size** fails (the guide says to write exponents at full size or tell the journal).
+- **annoying** · western blot, gel tools — **⟂ Check linear range** shows its result on the toast only: R² and the flagged lanes are not written to the CSV, the caption, Methods or the compliance check.
+- **annoying** · journal submission, PDF fonts — The compliance **Font** row, which says which faces will be embedded, appears only when a journal is chosen.
+- **polish** · layout — With the key in free space at a journal's fixed width, the key is not moved to **Below** by itself when that would print the panels larger (newcomer5-01, partly fixed).
+- **polish** · charts, gene maps — Gene-map feature colours can repeat a chart's sample colours; the **Legend key colours** row flags it, but nothing keeps them apart.
+- **polish** · export — The SVG's font list still puts Helvetica Neue first when the figure's font is Helvetica.
+- **polish** · freeform — **Auto contrast** in freeform reads a picture's unadjusted pixels, so a picture darkened with Black pt / White pt can get the wrong ink.
+- **polish** · freeform — Automatic magnified insets stack on one another when no corner of the picture is free (rev6-10, partly fixed).
+- **polish** · charts, import — A BMG MARS export with several blocks is read for its first block only, and the layout was built from an imitation file, not a published one.
+- **polish** · charts, curve fits — The EC50 drop line is explained in the caption but has no row in the legend key.
+- **polish** · charts, curve fits — Fits are 4PL, unweighted, with no test between two EC50s and no profile-likelihood intervals; `charts.md` Task 9 says so.
+- **polish** · phage, row and column labels — The grid is even (one row height, one column width) and its edges are dragged in the dialog, not on the figure.
+- **polish** · phage, row and column labels — The Methods paragraph does not mention row and column names.
+- **polish** · export, PDF — Label chips are square in the PDF and rounded on the canvas.
+- **polish** · journal submission, PDF fonts — A font restored with a reopened figure is labelled "(lab style)" in the font menu.
+- **polish** · western blot, gel tools — Setting or clearing the **Rf anchor** marks the analysis as hand-edited: Methods then say "the result was then edited by hand" although no lane or band was touched (`western-blot` G.2).
+- **polish** · western blot, gel tools — **⬇ Replicate summary CSV** adds nothing to Methods: the sentence exists in the code (`_gelReplicateMethodsSentence`) but is never called.
+- **polish** · western blot, gel tools — The replicate CSV names the blots "Panel A", "Panel B", not by file or row label (`western-blot` G.5).
+- **polish** · western blot, gel tools — The linear-range toast reads "lane Lane 7 fall ≥15% below the line" (`western-blot` G.6).
+- **polish** · western blot, gel tools — **▣ Place values on bands** prints three decimals at 12 px, so values of neighbouring narrow lanes touch (`western-blot` G.3, and the guide's picture).
+- **polish** · western blot, gel tools — Ladder bands are counted as "left blank (saturated or no partner)" in the placed-values toast (`western-blot` G.3).
+- **polish** · western blot, gel tools — ＋ Add lane, ⊟ Split lane, ⊞ Merge with next and ✕ Delete lane give no toast; only the lane positions line changes (`western-blot` G.4).
+- **polish** · fluorescence — Methods name a time-lapse only when the times come from OME-TIFF DeltaT or an ImageJ frame interval; frames tagged from a TIFF DateTime get their time in the caption but no Methods sentence (`fluorescence` 21).
+- **polish** · fluorescence — The caption writes "grayscale" for a grey panel ("(A) 0 min, grayscale.") and "greyscale" for a grey channel ("(D) Cy5 (greyscale).") (`fluorescence` 20, 21).
+- **polish** · charts — A superscript that follows a digit keeps its caret in the plain spelling: `Foxp3^{KO}` is "Foxp3^(KO)" in the caption and source data, while `Il2ra^{Δ/Δ}` is "Il2raΔ/Δ" (`charts` R6.8).
 
 ## New in round 5
 
 Found while re-verifying the guides after the round-5 fixes.
 
 ### ⌘K `span` hides the warning that a panel has lost its cell
+- **Status (round 6):** partly fixed, now polish — the warning shows ("1 panel (D) has no cell in the 2 × 2 grid and is not drawn — add rows or columns, or press ⊞ Fit grid to panels"), but D's "⚠ outside the grid" marker in Images still waits for the list to be redrawn (`tips`, span step).
 - **What I tried:** clicked panel A in a full 2 × 2 grid, ⌘K `span`, typed Col span 2 (`tips`, round-5 span step).
 - **What happened:** panel D lost its cell, but its "has no cell" toast never showed: ⌘K's own hint toast ("Panel A: Set Col span and Row span…") was still up, and the render skips the warning while a toast is showing. D's "⚠ outside the grid" marker in Images does not appear until the list is redrawn. The only sign is the status bar ("3 panel(s) · 1 not drawn (no cell)"). From the panel's ⚙ the toast does appear once the previous one has gone (`phage-and-microbiology` §4.1).
 - **Severity:** annoying (the tips page points to the status bar)
 - **Suggestion:** show the no-cell warning even over an information toast, and refresh the Images row markers on a span change.
 
 ### The stale-analysis note calls an unlettered strip "panel 2"
+- **Status (round 6):** fixed — the note names it as the toasts do: "the other target, the ERK1/2 strip, has a different image now" (`western-blot` D.8).
 - **What I tried:** a pERK1/2 strip divided by an unlettered total ERK1/2 strip (row label "ERK1/2"), then ⇄ Replace image… on the ERK strip (`western-blot` D.8).
 - **What happened:** the chart dialog read "⚠ Linked to the densitometry of panel A, which has changed since: the other target's panel 2 has a different image now — …". "Panel 2" is the strip's place in the image list, shown nowhere. The toasts of the same step say "the ERK1/2 strip".
 - **Severity:** polish
 - **Suggestion:** name the strip as the toasts and compliance rows do (`formatLabel(lc.label)||li+1` near line 9654 of `figure_lab.html` is the likely place).
 
 ### An unmerged grey channel is captioned "Panel D", not by its channel
+- **Status (round 6):** fixed — "(D) Cy5 (greyscale).", and "(D) MAP2 (greyscale)." once renamed (`fluorescence` 20).
 - **What I tried:** four 16-bit files ending `_DAPI`, `_GCaMP6s`, `_mCherry` and `_Cy5`, 🎨 Auto-channels, then ✦ Generate Caption before any merge (`fluorescence` 20).
 - **What happened:** "(D) Panel D." The coloured panels read "(B) GCaMP6s (green).", the chip and the key say Cy5, and Methods says "Panels … show Cy5 in greyscale". After Split fills its caption note it reads "(D) MAP2.".
 - **Severity:** polish
 - **Suggestion:** caption a grey panel by its channel name, as the coloured ones are ("(D) Cy5.").
 
 ### The log-axis floor is written two ways
+- **Status (round 6):** fixed — the chart note and the caption both write "(10)" (`charts` R5.4).
 - **What I tried:** a kill curve with a time point whose replicates are all 0, on log Y (`charts` R5.4).
 - **What happened:** the note on the chart reads "○ 1 mean ≤ 0 drawn at the axis floor (10¹), open", while the caption says "(10)".
 - **Severity:** polish
 - **Suggestion:** write the floor value the same way in the chart note, caption and source data.
 
 ### The paper_style.json toast does not mention the font it saved
+- **Status (round 6):** fixed — the toast now ends "… and the font, Arial (font_family)" (read in `figure_lab.html`; `charts` R5.11 checks the file, not the toast).
 - **What I tried:** Look › Sample colours › ⬇ Save as paper_style.json under ASM (`charts` R5.11).
 - **What happened:** the file holds `"font_family": "Arial"`, but the toast lists only "sample_palette and N shown-as names (sample_names)".
 - **Severity:** polish
 - **Suggestion:** add "and the font (Arial)" when it is written.
 
 ### The Scale bar drawn row calls an unlettered freeform picture "object (unlabelled)"
+- **Status (round 6):** fixed — the row reads "unlettered picture “C2-HeLa_GFP.tif”" (`freeform` 2.7c).
 - **What I tried:** a calibrated GFP picture at W 60 with Clip ◯, then ✓ Check journal compliance, before any 🔤 Relabel (`freeform` 2.7c).
 - **What happened:** "✗ Scale bar drawn 1 scale bar(s) enabled but NOT drawn — object (unlabelled): its label “10 µm” is wider than the circle clip…". Freeform pictures arrive without letters, so the row does not say which picture.
 - **Severity:** polish
 - **Suggestion:** name an unlettered object by its file (`C2-HeLa_GFP.tif`), as other rows do for unlettered strips.
 
 ### A freeform gene map's labels overprint after a narrower printed width (not confirmed whether the check names it)
+- **Status (round 6):** fixed — the **Text over text** row names the map and the height it needs ("needs H 232 px (now 160)") with a **Make the map taller** button (`tests/ux6-freeform.spec.js`, freeform5-02; described in `freeform.md` §11, not replayed by a guide step).
 - **What I tried:** the freeform results figure with its 446 × 160 gene map (12 features), then Export › Printed width 183 → 89 mm (`freeform` W1c; seen in a failure screenshot of an earlier run of that step).
 - **What happened:** the gene names ran into each other ("portal", "scaffold", "tape measure" drawn over one another). The part of the **Text size** row on screen did not mention it; whether another row names it was not checked.
 - **Severity:** polish (freeform §11.2 says to raise the canvas H and enlarge the map box)
@@ -108,6 +161,7 @@ Found while re-verifying the guides after the round-4 fixes.
 - **Suggestion:** show a short "Where" label before the menu.
 
 ### A journal preset leaves a lane table between the text and heading sizes
+- **Status (round 6):** still open — under ASM the dilution row still goes 13 → 31.0 px, 8.9 pt between the text (8 pt) and the headings (9.75 pt) (`phage-and-microbiology`, ⌘K `asm` step).
 - **Status (round 5):** still open — the spot assay's dilution row still prints at 8.9 pt under ASM (text 8 pt, headings 9.75 pt) (`phage-and-microbiology`, "Check › ✓ Check journal compliance…").
 - **What I tried:** the spot assay's dilution row (Col span 2) under ⌘K `asm`, then measured on the drawn figure (`phage-and-microbiology`, compliance step).
 - **What happened:** the dilution row prints at 8.9 pt, while ASM's text is 8 pt and its headings 9.75 pt: the preset scales the lane table by the headings' factor (13 → 30.9 px) instead of giving it a size of the journal's. A round-4 tester measured 9.3 pt and 9.7 pt in another layout. Nothing fails, but the row does not match either size, and the guide used to say it took the journal's type size.
@@ -126,6 +180,7 @@ Found while re-verifying the guides after the round-3 fixes.
 - **Suggestion:** compare with the width before the preset ran, and say "kept" only when it did not change.
 
 ### Narrowing the printed width drops a lane table under 5 pt although the toast says text keeps its size
+- **Status (round 6):** fixed — at 87 mm under EMBO J the lane table keeps its point size and **Text size** passes; the **Lane tables to 7 pt** button is gone (`western-blot` 9.3).
 - **Status (round 5):** still open — at 87 mm under EMBO J the lane table still prints at 4.3 pt and **Text size** fails ("lane labels “ΔphoA” 4.3 pt"); **Lane tables to 7 pt** still fixes it (`western-blot` 9.3).
 - **Status (round 4):** still open — at 87 mm the lane table prints at 4.3 pt and **Text size** fails ("lane labels “ΔphoA” 4.3 pt"); **Lane tables to 7 pt** still fixes it (`western-blot` 9.3).
 - **What I tried:** the blot stack under EMBO J at 180 mm, then Export › Printed width 87 mm (`western-blot` 9.2–9.3).
@@ -134,6 +189,7 @@ Found while re-verifying the guides after the round-3 fixes.
 - **Suggestion:** keep lane-table sizes in points across width changes, as other text is kept.
 
 ### Look › Label format is not counted as a change
+- **Status (round 6):** still partly fixed — after an export, Label format A B C still leaves the **Export format** row at ✓ "exported as PDF (lossless) since the figure last changed" (`journal-submission`, ISSUES step).
 - **Status (round 5):** still partly fixed — one Ctrl/⌘+Z undoes the label format alone (A B C back, Columns kept at 4), but after Label format a b c the **Export format** row still reads ✓ "exported as PDF (lossless) since the figure last changed" (`quickstart`, "ISSUES: after the export, Look › Label format a b c…").
 - **Status (round 4):** partly fixed — one Ctrl/⌘+Z now undoes the label format alone (A B C back, Columns kept); but after Label format a b c the **Export format** row still reads "exported as PDF (lossless) since the figure last changed ✓" (`quickstart`, "ISSUES: after the export, Look › Label format…").
 - **What I tried:** a Nature figure exported as TIFF, then Look › Label format A B C → a b c, then ✓ Check journal compliance; also Ctrl/⌘+Z after the change (checked with a scratch script, not a guide step).
@@ -149,6 +205,7 @@ Found while re-verifying the guides after the round-3 fixes.
 - **Suggestion:** follow "but" with what was not kept, then list what was.
 
 ### MW labels keep their own size under a journal preset
+- **Status (round 6):** fixed — under EMBO J at 87 mm the MW labels print at 7 pt with the other text (`western-blot` 9.3).
 - **Status (round 5):** still open — under EMBO J at 87 mm the MW labels print at 9.3 pt while the other text is 7 pt (`western-blot` 9.3).
 - **Status (round 4):** still open — under EMBO J at 87 mm, after **Lane tables to 7 pt**, the MW labels print at 9.3 pt while the other text is 7 pt (`western-blot` 9.3).
 - **What I tried:** the blot figure under EMBO J and JBC (round-3 tester finding blot3-08; seen again on the `western-blot` journal step).
@@ -179,6 +236,7 @@ Found while re-verifying the guides after the round-3 fixes.
 - **Suggestion:** mention n.d. only when a lane is n.d., as the caption now does.
 
 ### A typed-by-hand chart is not marked in its Images row or ⚙ in a grid
+- **Status (round 6):** still partly fixed — on the figure the chart reads "⚠ typed values · not linked to panel A" (`western-blot` 11.5); its row in Images and its ⚙ still carry no mark.
 - **Status (round 5):** partly fixed — the chart on screen now reads "⚠ typed values · not linked to panel A" (`western-blot` 11.5); its row in Images and its ⚙ still say nothing (11.6).
 - **Status (round 4):** still open — the chart, caption, compliance row and package say "typed by hand"; the chart’s row in Images and its ⚙ still do not (`western-blot` 11.6).
 - **What I tried:** a densitometry chart with typed values in a grid figure (seen while writing `western-blot` §11, not a script step).
@@ -205,6 +263,7 @@ Found while re-verifying the guides after the round-2 fixes.
 - **Suggestion:** shrink to fit before giving up a label, and fail the row (not ⚠) when any label is drawn as "…".
 
 ### Charting from a blot that is not yet in the linked chart adds a second chart
+- **Status (round 6):** fixed — 📊 Chart these values in strip B's dialog updates the one chart: "Updated the linked chart (panel E)" (`western-blot` 6.1b).
 - **Status (round 5):** still open — 📊 Chart these values in strip B's dialog still gives a second chart; Ctrl/⌘+Z takes it back, and charting from strip A's dialog updates the first (`western-blot` 6.1b).
 - **Status (round 4):** still open — from blot B's own dialog a second chart is added; Ctrl/⌘+Z takes it back, and charting from strip A's dialog updates the first (`western-blot` 6.1b).
 - **Status (round 3):** still open — charting from blot B's own dialog still adds a second chart; Ctrl/⌘+Z takes it back (`western-blot` 6.1b).
@@ -423,6 +482,7 @@ From [`phage-and-microbiology.verify.js`](phage-and-microbiology.verify.js), for
 - **Suggestion:** a “Crop %” label (or % after each box) and a tooltip; keep the four boxes on one line.
 
 ### Ruler labels stick out of a panel after its span shrinks
+- **Status (round 6):** still open — "99.7 nm" and "69.9 nm" still cross panel A's left edge after 2 × 2 → 1 × 1 (`phage-and-microbiology`, span-back step; `shots/phage-rulers-1x1.png`).
 - **Status (round 5):** still open — "99.7 nm" and "69.9 nm" still cross panel A's left edge after 2 × 2 → 1 × 1 (`phage-and-microbiology`, span-back step).
 - **Status (round 4):** still open — with the rulers on, span 2 × 2 → 1 × 1 still leaves "99.7 nm" and "69.9 nm" over panel A's left edge (`phage-and-microbiology`, rulers step; `shots/phage-rulers-1x1.png`).
 - **Status (round 3):** still open, now reproduced — with the rulers still on, span 2 × 2 → 1 × 1 leaves "99.7 nm" and "69.9 nm" over panel A's left edge (`phage-and-microbiology`, rulers step; `shots/phage-rulers-1x1.png`).
@@ -581,6 +641,7 @@ From [`freeform.verify.js`](freeform.verify.js), for the [freeform guide](../fre
 - **Suggestion:** honour `fill: false` in the TextBox renderer (canvas, SVG, PPTX), as Rect and Ellipse do.
 
 ### Layered SVG places panel pictures up to 0.7 px off their typed boxes
+- **Status (round 6):** still open — gaps in the layered SVG still read 11.52 px for 12 typed (`freeform` 5.2).
 - **Status (round 5):** still open — gaps in the layered SVG read 11.52 px (A–B and C–D) for 12 typed (`freeform` 5.2); the PNG has 11.97 px (5.1).
 - **Status (round 4):** still open — gaps read 11.52 px for 12 typed (`freeform` 5.2); the PNG has 11.97 px.
 - **Status (round 3):** still open — gaps still read 11.52 px for 12 typed (`freeform` 5.2).
