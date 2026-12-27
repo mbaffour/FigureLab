@@ -38,6 +38,8 @@ test('no orphaned ids — everything the script reaches for exists in the markup
     'gel-bg', 'gel-bg-p', 'gel-bg-unit', 'gel-lc-mode', 'gel-prof-lane', 'gel-prof-info', 'gel-profile',
     // the band a chart takes from it, and the band(s) of the other blot each lane is divided by
     'gel-chart-band', 'gel-lc-band',
+    // its Rf anchors (well, dye front), the metric the on-figure overlay prints, and the linear-range loads
+    'gel-rf-well', 'gel-rf-front', 'gel-rf-basis', 'gel-val-metric', 'gel-lin-loads',
     // The lane condition table editor, built when it opens.
     'lt-modal-bg', 'lt-status', 'lt-match', 'lt-lanes', 'lt-pos', 'lt-fs', 'lt-grid', 'lt-preview',
     // The uncropped-originals (S1) dialog, built when it opens.
