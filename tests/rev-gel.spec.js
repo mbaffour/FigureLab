@@ -210,3 +210,112 @@ test('gel-20: ⊟ Split and ⊞ Merge keep a band deleted by hand deleted, and s
   expect(t[0].t).toBe('warn');
   expect(errors).toEqual([]);
 });
+
+// ── Rf anchors ───────────────────────────────────────────────────────────────
+
+// Four lanes: a dose band at y = 80 and a constant band at y = 200, on a 300 px crop.
+const rfBlot = () => ({ w: 420, h: 300, pol: 'dark', bg: 240, noise: 2,
+  lanes: lanes4(k => [{ y: 80, s: 4, amp: [40, 80, 120, 160][k] }, { y: 200, s: 4, amp: 200 }]) });
+// Which band (by its row) each lane's charted volume is.
+const charted = (page) => page.evaluate(() => { const im = images[0], a = im.gelAnalysis, T = _gelChartTable([im.id], 'volume');
+  return { chosen: T.chosen[0], rows: T.rows.map(r => { const li = +String(r[0]).replace(/\D/g, '') - 1, b = a.lanes[li].bands.find(x => Math.abs(x.volume - r[1]) < 1); return b ? Math.round(b.yc) : null; }) }; });
+
+test('gel-03: setting or clearing Rf anchors changes the Rf that is reported, never which band is charted or deleted', async ({ page }) => {
+  const errors = await setup(page);
+  await make(page, rfBlot());
+  await openGel(page, 0);
+  // Band to chart: lane 1 band 2, the y = 200 band.
+  const opt = await page.evaluate(() => [...document.getElementById('gel-chart-band').options].find(o => /lane 1 band 2/.test(o.textContent)).value);
+  await page.selectOption('#gel-chart-band', opt);
+  expect((await charted(page)).rows).toEqual([200, 200, 200, 200]);
+  await toasts(page);
+  await page.fill('#gel-rf-well', '0'); await page.fill('#gel-rf-front', '40'); await clickGel(page, 'Set');
+  const c1 = await charted(page), t1 = await said(page);
+  expect(c1.rows).toEqual([200, 200, 200, 200]);               // it used to become the y = 80 band
+  expect(c1.chosen).toMatch(/the band at Rf 1\.67 \(picked in the dialog\)/);   // named in the reported Rf: 200/120
+  expect(t1).toMatch(/Rf is now measured from the well \(0 % of the crop height\) to the dye front \(40 %\)/);
+  expect(t1).toMatch(/The bands picked, the ladder sizes and every volume are unchanged/);
+  expect(t1).toMatch(/4 bands lie outside that span/);         // the y = 200 bands: Rf above 1 is said
+  // The dialog still shows the pick, and the table and the CSV report (y − well)/(front − well).
+  const ui = await page.evaluate(() => { const im = images[0], a = im.gelAnalysis, sel = document.getElementById('gel-chart-band');
+    const row = gelCSV(0).split('\n').filter(l => /^\d/.test(l)).map(l => l.split(',')).find(c => c[0] === '1' && Math.abs(+c[7] - 200) < 3);
+    return { picked: sel.selectedOptions[0].textContent, csvRf: +row[8], yc: +row[7], stored: a.chartBand.rf, sy: a.frame.sy, sh: a.frame.sh,
+      well: a.rfAnchor.well, front: a.rfAnchor.front, fitKey: a.rfAnchor.v }; });
+  expect(ui.picked).toMatch(/lane 1 band 2, at Rf 1\.6/);
+  expect(Math.abs(ui.csvRf - (ui.yc - ui.well) / (ui.front - ui.well))).toBeLessThan(1e-5);
+  expect(Math.abs(ui.stored - (ui.yc - ui.sy) / ui.sh)).toBeLessThan(0.01);   // the pick itself is kept crop-relative
+  // A band deleted by hand is deleted again at its own place by ↻ Re-detect, anchors or not,
+  // and the anchors are still there afterwards.
+  await page.selectOption('#gel-chart-band', '');
+  await page.evaluate(() => { const a = images[0].gelAnalysis; gelDeleteBand(0, 0, a.lanes[0].bands.findIndex(b => Math.abs(b.yc - 80) < 6)); });
+  await toasts(page);
+  await clickGel(page, '↻ Re-detect');
+  const after = await page.evaluate(() => ({ lane1: images[0].gelAnalysis.lanes[0].bands.map(b => Math.round(b.yc)), anchored: _gelRfAnchored(images[0].gelAnalysis) }));
+  expect(after.lane1).toEqual([200]);                          // the y = 200 band used to go, and y = 80 come back
+  expect(after.anchored).toBe(true);
+  expect(await said(page)).toMatch(/1 band you had deleted was found again and deleted again \(lane 1 at Rf 0\.67\)/);
+  await clickGel(page, 'Clear');
+  expect(await said(page)).toMatch(/Rf is crop-relative again/);
+  expect(await page.evaluate(() => images[0].gelAnalysis.lanes[0].bands.map(b => Math.round(b.yc)))).toEqual([200]);
+  expect(errors).toEqual([]);
+});
+
+test('gel-03: a session saved before the fix opens with the band it showed (stored positions converted once)', async ({ page }) => {
+  const errors = await setup(page);
+  await make(page, rfBlot());
+  const r = await page.evaluate(async () => {
+    runGelAnalysis(0);
+    const a = images[0].gelAnalysis, fr = a.frame, well = fr.sy + 0.1 * fr.sh, front = fr.sy + 0.9 * fr.sh;
+    // As the build before the fix stored them: positions read against the anchors.
+    const old = y => (y - well) / (front - well);
+    a.rfAnchor = { well, front };
+    a.chartBand = { rf: old(200), kda: null };
+    const s = JSON.parse(JSON.stringify(serializeSession()));
+    images = []; render();
+    applySession(s, { silent: true });
+    await new Promise(res => { const t = () => (images[0] && images[0].img && images[0].img.complete) ? res() : setTimeout(t, 20); t(); });
+    const b = images[0].gelAnalysis, T = _gelChartTable([images[0].id], 'volume');
+    const y = T.rows.map(row => { const li = +String(row[0]).replace(/\D/g, '') - 1, band = b.lanes[li].bands.find(x => Math.abs(x.volume - row[1]) < 1); return band ? Math.round(band.yc) : null; });
+    return { v: b.rfAnchor.v, rf: b.chartBand.rf, want: (200 - fr.sy) / fr.sh, y, reported: _gelRfOut(b, b.chartBand.rf), wasReported: old(200) };
+  });
+  expect(r.v).toBe(2);
+  expect(Math.abs(r.rf - r.want)).toBeLessThan(1e-9);
+  expect(r.y).toEqual([200, 200, 200, 200]);
+  expect(Math.abs(r.reported - r.wasReported)).toBeLessThan(1e-9);
+  expect(errors).toEqual([]);
+});
+
+test('gel-14: the Rf anchor fields refuse what they cannot use, say what Set and Clear did, and never show stale numbers', async ({ page }) => {
+  const errors = await setup(page);
+  await make(page, rfBlot());
+  await openGel(page, 0);
+  const st = () => page.evaluate(() => { const a = images[0].gelAnalysis; return { anchor: a.rfAnchor ? [a.rfAnchor.well, a.rfAnchor.front] : null,
+    fields: [document.getElementById('gel-rf-well').value, document.getElementById('gel-rf-front').value], basis: document.getElementById('gel-rf-basis').textContent.trim() }; });
+  await toasts(page);
+  await page.fill('#gel-rf-well', ''); await page.fill('#gel-rf-front', '80'); await clickGel(page, 'Set');
+  expect((await st()).anchor).toBe(null);                      // a blank well was taken as 0 %
+  expect(await said(page)).toMatch(/Type the well as a % of the crop height, from the top \(0–100\)/);
+  await page.fill('#gel-rf-well', '90'); await page.fill('#gel-rf-front', '10'); await clickGel(page, 'Set');
+  expect((await st()).anchor).toBe(null);                      // Rf would run backwards
+  expect(await said(page)).toMatch(/The well \(90 %\) is below the dye front \(10 %\)/);
+  expect(await page.evaluate(() => gelSetRfAnchor(0, 1.5, -0.2))).toBe(false);   // was clamped to 100 / 0 and set
+  expect(await said(page)).toMatch(/The well \(150 %\) is outside the crop — type a value from 0 to 100/);
+  // Enter in a field sets; the toast says what Rf is measured between now.
+  await page.fill('#gel-rf-well', '10'); await page.fill('#gel-rf-front', '90'); await page.press('#gel-rf-front', 'Enter');
+  const on = await st();
+  expect(on.anchor).toEqual([30, 270]);
+  expect(on.basis).toMatch(/Rf: well→front/);
+  expect(await said(page)).toMatch(/Rf is now measured from the well \(10 % of the crop height\) to the dye front \(90 %\)/);
+  // Undo, and Clear: the fields are emptied with the anchors.
+  await clickGel(page, '↶ Undo');
+  expect(await st()).toMatchObject({ anchor: null, fields: ['', ''], basis: '· Rf: crop-relative' });
+  await page.evaluate(() => { redo(); _gelRefresh(); });
+  expect((await st()).fields).toEqual(['10', '90']);
+  await toasts(page);
+  await clickGel(page, 'Clear');
+  expect(await st()).toMatchObject({ anchor: null, fields: ['', ''], basis: '· Rf: crop-relative' });
+  expect(await said(page)).toMatch(/Rf is crop-relative again/);
+  await clickGel(page, 'Clear');
+  expect(await said(page)).toMatch(/No Rf anchors are set/);
+  expect(errors).toEqual([]);
+});

@@ -9612,7 +9612,7 @@ function _gelDoubletsApply(a, ctx, skip, keepOld){
 // A site in words, by size when the ladder gives one: "the doublet at 42.6–44.1 kDa".
 function _gelDoubletWhere(a, s){
   const fit=a.ladder&&a.ladder.fit, k=rf=>Math.pow(10,fit.intercept+fit.slope*rf);
-  return fit?`the doublet at ${_gelFmt(Math.min(k(s.rf1),k(s.rf2)),1)}–${_gelFmt(Math.max(k(s.rf1),k(s.rf2)),1)} kDa`:`the doublet at Rf ${_gelFmt(s.rf,2)}`;
+  return fit?`the doublet at ${_gelFmt(Math.min(k(s.rf1),k(s.rf2)),1)}–${_gelFmt(Math.max(k(s.rf1),k(s.rf2)),1)} kDa`:`the doublet at Rf ${_gelFmt(_gelRfOut(a,s.rf),2)}`;
 }
 // Lanes whose band count at a doublet differs from most lanes' (the ladder lane aside),
 // counted on the bands as they are now — after any hand edit.
@@ -9721,42 +9721,85 @@ function gelMWFit(pts){
   return {slope, intercept, r2:syy>0?1-ssr/syy:1, n, rfMin:Math.min(...xs), rfMax:Math.max(...xs),
           kdaMin:Math.min(...P.map(p=>p.kda)), kdaMax:Math.max(...P.map(p=>p.kda))};
 }
-// Rf (relative migration) of a band. By default it is measured against the crop edges
-// (0 = crop top, 1 = crop bottom) — how the tool has always worked. If the user marks the
-// well (migration origin) and the dye front, Rf becomes the textbook 0-at-well, 1-at-front
-// distance instead, so the reported Rf no longer depends on where the crop was drawn and is
-// comparable across gels. (With a fitted ladder the estimated kDa is unchanged — a
-// log-linear fit through the same markers is invariant to a linear remap of Rf — so this
-// standardises the Rf column and serves ladder-free gels, it does not move ladder sizes.)
-function _gelRf(a,b){
-  const an=a.rfAnchor;
-  if(an&&isFinite(an.well)&&isFinite(an.front)&&an.front!==an.well) return (b.yc-an.well)/(an.front-an.well);
-  return (b.yc-a.frame.sy)/a.frame.sh;
-}
+// Rf (relative migration) of a band.
+// Inside the app a band's position is ALWAYS its crop-relative Rf (0 = crop top, 1 = crop
+// bottom): _gelRfIn. Everything that is stored as a position or compared with one — the
+// Band to chart, bands deleted by hand, the Divide by pick, doublet sites, the ladder fit —
+// is in that one basis, which never changes, with tolerances in crop units.
+// What is REPORTED (the table, the CSVs, the lane profile's axis, positions named in notes)
+// is _gelRf: the same number by default, or — when the user marks the well (migration
+// origin) and the dye front — the textbook 0-at-well, 1-at-front distance, which does not
+// depend on where the crop was drawn and is comparable across gels. Marking them therefore
+// changes what is printed and nothing that is measured or picked. (Stored positions used to
+// be read in whichever basis was current: setting the anchors re-pointed the Band to chart
+// at another band, and a re-detection deleted the wrong band again.)
+function _gelRfIn(a,b){ return (b.yc-a.frame.sy)/a.frame.sh; }
+function _gelRfAnchored(a){ const an=a&&a.rfAnchor; return !!(an&&isFinite(an.well)&&isFinite(an.front)&&an.front!==an.well); }
+// A crop-relative Rf as it is reported, and back.
+function _gelRfOut(a,rf){ if(!_gelRfAnchored(a)||rf==null||!isFinite(rf)) return rf; const an=a.rfAnchor, fr=a.frame; return (fr.sy+rf*fr.sh-an.well)/(an.front-an.well); }
+function _gelRfFromOut(a,rf){ if(!_gelRfAnchored(a)) return rf; const an=a.rfAnchor, fr=a.frame; return (an.well+rf*(an.front-an.well)-fr.sy)/fr.sh; }
+function _gelRf(a,b){ return _gelRfOut(a,_gelRfIn(a,b)); }
+// The ladder fit as reported: log10(kDa) = intercept + slope·Rf in the reported Rf.
+function _gelFitOut(a){ const f=a&&a.ladder&&a.ladder.fit; if(!f) return null; if(!_gelRfAnchored(a)) return f;
+  const an=a.rfAnchor, fr=a.frame; return Object.assign({}, f, {intercept:f.intercept+f.slope*(an.well-fr.sy)/fr.sh, slope:f.slope*(an.front-an.well)/fr.sh}); }
 // Mark the well and dye front (fractions 0–1 of the crop height, top→bottom) so Rf is
-// measured between them. _gelEdit re-fits the ladder against the new Rf. One undo step.
+// reported between them. One undo step. Refused, with what to type, when a value is
+// missing, outside the crop, or the well is not above the dye front.
 function gelSetRfAnchor(idx, wellFrac, frontFrac){
-  return _gelEdit(idx,(a)=>{
-    const fr=a.frame; let w=+wellFrac, f=+frontFrac;
-    if(!isFinite(w)||!isFinite(f)) return false;
-    w=fr.sy+Math.max(0,Math.min(1,w))*fr.sh; f=fr.sy+Math.max(0,Math.min(1,f))*fr.sh;
+  const pc=v=>`${+(100*v).toFixed(1)} %`;
+  const bad=(v,name)=>v===''||v==null||!isFinite(+v)?`Type the ${name} as a % of the crop height, from the top (0–100)`:(+v<0||+v>1)?`The ${name} (${pc(+v)}) is outside the crop — type a value from 0 to 100`:'';
+  const why=bad(wellFrac,'well')||bad(frontFrac,'dye front');
+  if(why){ toast(why,'warn'); return false; }
+  return _gelEdit(idx,(a,ctx,said)=>{
+    const fr=a.frame, w=fr.sy+(+wellFrac)*fr.sh, f=fr.sy+(+frontFrac)*fr.sh;
     if(Math.abs(f-w)<2){ toast('The well and the dye front must be at least 2 px apart','warn'); return false; }
-    a.rfAnchor={well:w, front:f}; a.edits=(a.edits||0)+1;
-  });
+    if(w>f){ toast(`The well (${pc(+wellFrac)}) is below the dye front (${pc(+frontFrac)}) — the samples run down from the well: type the smaller number as the well`,'warn'); return false; }
+    if(a.rfAnchor&&Math.abs(a.rfAnchor.well-w)<1e-9&&Math.abs(a.rfAnchor.front-f)<1e-9) return false;
+    a.rfAnchor={well:w, front:f, v:2}; a.edits=(a.edits||0)+1;
+    const out=_gelRfOutside(a);
+    said.push(`Rf is now measured from the well (${pc(+wellFrac)} of the crop height) to the dye front (${pc(+frontFrac)}) — in the table, the CSVs and the lane profile. The bands picked, the ladder sizes and every volume are unchanged${out?`; ${out} band${out>1?'s lie':' lies'} outside that span (Rf below 0 or above 1)`:''}`);
+  }, {noCtx:true});
 }
 function gelClearRfAnchor(idx){
-  return _gelEdit(idx,(a)=>{ if(!a.rfAnchor) return false; delete a.rfAnchor; a.edits=(a.edits||0)+1; });
+  const im=images[idx], a=im&&im.gelAnalysis;
+  if(a&&!a.rfAnchor){ toast('No Rf anchors are set — Rf is crop-relative already','warn'); return false; }
+  return _gelEdit(idx,(a,ctx,said)=>{ if(!a.rfAnchor) return false; delete a.rfAnchor; a.edits=(a.edits||0)+1;
+    said.push('Rf is crop-relative again (0 at the top of the crop, 1 at its bottom) — the bands picked, the ladder sizes and every volume are unchanged'); }, {noCtx:true});
 }
-// How Rf is being measured, for the CSV header and the compliance note.
+// The dialog's Set: the fields as typed (a blank field is not 0 %).
+function gelSetRfAnchorUI(){
+  if(!_gelUI) return false;
+  const v=id=>{ const t=String((document.getElementById(id)||{}).value||'').trim().replace(/\s*%$/,''); return t===''?'':(isFinite(+t)?+t/100:NaN); };
+  return gelSetRfAnchor(_gelUI.idx, v('gel-rf-well'), v('gel-rf-front'));
+}
+// Bands outside the well–front span (their reported Rf is below 0 or above 1).
+function _gelRfOutside(a){ if(!_gelRfAnchored(a)) return 0; let n=0; a.lanes.forEach(L=>L.bands.forEach(b=>{ const r=_gelRf(a,b); if(r<-1e-9||r>1+1e-9) n++; })); return n; }
+// How Rf is being reported, for the CSV header and the compliance note.
 function _gelRfBasis(a){
   const an=a.rfAnchor, fr=a.frame;
-  if(an&&isFinite(an.well)&&isFinite(an.front)&&an.front!==an.well){
-    const wf=(an.well-fr.sy)/fr.sh, ff=(an.front-fr.sy)/fr.sh;
-    return `Rf = (y − well) / (dye front − well); well at ${Math.round(wf*100)}% and dye front at ${Math.round(ff*100)}% of the crop height (set by the user)`;
+  if(_gelRfAnchored(a)){
+    const wf=(an.well-fr.sy)/fr.sh, ff=(an.front-fr.sy)/fr.sh, out=_gelRfOutside(a);
+    return `Rf = (y − well) / (dye front − well); well at ${Math.round(wf*100)}% and dye front at ${Math.round(ff*100)}% of the crop height (set by the user)${out?`; ${out} band${out>1?'s lie':' lies'} outside that span (Rf below 0 or above 1)`:''}`;
   }
   return 'Rf = (y − crop top) / crop height (crop-relative; mark the well and dye front to use the standard 0-at-well / 1-at-front definition)';
 }
-function _gelRfAnchored(a){ const an=a&&a.rfAnchor; return !!(an&&isFinite(an.well)&&isFinite(an.front)&&an.front!==an.well); }
+// A session saved before stored positions were kept crop-relative (rfAnchor without v:2)
+// holds them as that build read them: against the anchors. They are converted once, so the
+// band charted, the bands deleted and the band divided by are the ones that build showed.
+function _gelMigrateRf(list){
+  const P=(list||images||[]).filter(p=>p&&p.gelAnalysis), old=A=>!!(A&&_gelRfAnchored(A)&&(A.rfAnchor.v!==2||A.rfAnchor.from1));
+  const conv=(A,rf)=>(rf==null||!isFinite(rf))?rf:_gelRfFromOut(A,+rf);
+  // A Divide by pick and its menu of places are positions on the OTHER blot.
+  P.forEach(p=>{ const a=p.gelAnalysis, L=a.loading; if(!L||L.rfv===2) return;
+    const lc=images.find(q=>q&&q.id===L.id), la=lc&&lc.gelAnalysis;
+    if(old(la)){ if(L.pick&&isFinite(L.pick.rf)) L.pick.rf=conv(la,L.pick.rf); (L.sites||[]).forEach(st=>{ st.rf=conv(la,st.rf); }); }
+    L.rfv=2; });
+  P.forEach(p=>{ const a=p.gelAnalysis; if(!_gelRfAnchored(a)||a.rfAnchor.v===2) return;
+    if(a.chartBand&&isFinite(a.chartBand.rf)) a.chartBand.rf=conv(a,a.chartBand.rf);
+    (a.deleted||[]).forEach(d=>{ d.rf=conv(a,d.rf); });
+    a.rfAnchor.v=2; a.rfAnchor.from1=true;
+    _gelApplyLadder(a); });
+}
 function _gelParseSizes(s){ const r=_gelLadderSizes(s); return r.error?[]:r.sizes; }
 // Marker sizes as typed, top → bottom. Every entry must be a size: "abc" or "-5" is a
 // typo, and skipping it would shift every size after it onto the wrong band. Sizes must
@@ -9799,7 +9842,7 @@ function _gelApplyLadder(a){
   }
   Ld.assigned=sizes.length;
   if(sizes.length<3){ Ld.error=`At least 3 ladder markers are needed for a molecular-weight fit (${sizes.length} typed)`; return; }
-  const f=gelMWFit(bands.map((b,i)=>({rf:_gelRf(a,b), kda:sizes[i]})));
+  const f=gelMWFit(bands.map((b,i)=>({rf:_gelRfIn(a,b), kda:sizes[i]})));
   if(f.error){ Ld.error=f.error; return; }
   if(!(f.slope<0)){ Ld.error=`The fit has log(kDa) rising with migration (slope ${f.slope.toFixed(3)}) — the sizes or the ladder bands are mis-assigned`; return; }
   if(!(f.r2>=GEL_MIN_R2)){ Ld.error=`The markers do not lie on one log-linear curve (R² = ${_crvR2(f.r2)}, below ${GEL_MIN_R2}) — check the sizes and the ladder lane's bands; no molecular weights are estimated`; return; }
@@ -9921,7 +9964,7 @@ function _gelLoadStamp(la,mode){
 function _gelBandSites(la){
   const fit=la.ladder&&la.ladder.fit, B=[];
   la.lanes.forEach((L,li)=>{ if(la.ladder&&li===la.ladder.lane) return;
-    L.bands.forEach(b=>{ const rf=_gelRf(la,b); B.push({li, b, rf, kda:fit?Math.pow(10,fit.intercept+fit.slope*rf):null}); }); });
+    L.bands.forEach(b=>{ const rf=_gelRfIn(la,b); B.push({li, b, rf, kda:fit?Math.pow(10,fit.intercept+fit.slope*rf):null}); }); });
   B.sort((x,y)=>x.rf-y.rf);
   const S=[];
   B.forEach(b=>{ const s=S[S.length-1];
@@ -9939,11 +9982,15 @@ function _gelBandSites(la){
 }
 // Is band b of panel la at the position T ({rf, kda})? As _gelRowAt matches a charted band.
 function _gelBandAt(la,b,T){
-  const rf=_gelRf(la,b), fit=la.ladder&&la.ladder.fit;
+  const rf=_gelRfIn(la,b), fit=la.ladder&&la.ladder.fit;
   if(T.kda>0&&fit){ const k=Math.pow(10,fit.intercept+fit.slope*rf); return Math.abs(Math.log(k/T.kda))<=Math.log(1.1); }
   return Math.abs(rf-T.rf)<=Math.max(0.03,(b.y1-b.y0)/2/la.frame.sh);
 }
-function _gelPosText(T){ return T.kda>0?`${_gelFmt(T.kda,1)} kDa`:`Rf ${_gelFmt(T.rf,2)}`; }
+// la: the analysis the position is on (its Rf is reported in that blot's basis); left out,
+// the crop-relative Rf is printed (an identity, as _gelNormKey uses it).
+function _gelPosText(T,la){ return T.kda>0?`${_gelFmt(T.kda,1)} kDa`:`Rf ${_gelFmt(la?_gelRfOut(la,T.rf):T.rf,2)}`; }
+// The normalising blot's own analysis, when it has one (positions on it are named in its Rf).
+function _gelLcA(a){ const lc=a&&a.loading?images[_gelLoadingIdx(a)]:null; return (lc&&lc.gelAnalysis&&_gelFresh(lc))?lc.gelAnalysis:null; }
 // The pick the pairing uses: the user's (sum, a band, every band but one), else the other
 // blot's own Band to chart when one was picked there, else every band summed.
 function _gelLoadPickFor(lc,pick){
@@ -9965,7 +10012,7 @@ function _gelLoadingFrom(lcIdx,nLanes,mode,pick){
     // What the pairing measured, whichever analysis it used. Only the panel's own analysis
     // used to be stamped: a control picked before it had one was never marked stale, and
     // a band deleted on it later left the old lane values in use.
-    stamp:_gelLoadStamp(la,mode) };
+    stamp:_gelLoadStamp(la,mode), rfv:2 };
   if(mode==='total'){
     const T=_gelLaneTotals(lc,la); if(T.error) return T;
     out.gapCols=T.gapCols; out.gaps=T.gaps; out.bgShift=T.bgShift; out.bgSpread=T.bgSpread;
@@ -9992,7 +10039,7 @@ function _gelLoadingFrom(lcIdx,nLanes,mode,pick){
       // The bands this lane is divided by: one band at the pick, every band but the one at
       // it, or all of them.
       let use=L.bands;
-      if(!isLad&&P.kind==='band'){ let best=null; L.bands.forEach(b=>{ if(!_gelBandAt(la,b,P)) return; const d=Math.abs(_gelRf(la,b)-P.rf); if(!best||d<best.d) best={b,d}; }); use=best?[best.b]:[]; }
+      if(!isLad&&P.kind==='band'){ let best=null; L.bands.forEach(b=>{ if(!_gelBandAt(la,b,P)) return; const d=Math.abs(_gelRfIn(la,b)-P.rf); if(!best||d<best.d) best={b,d}; }); use=best?[best.b]:[]; }
       else if(!isLad&&P.kind==='except') use=L.bands.filter(b=>!_gelBandAt(la,b,P));
       // The places this lane holds a band of any weight at (a speck under 5% of the lane is not one).
       const tot=L.bands.reduce((q,b)=>q+Math.max(0,b.volume),0), w=new Map();
@@ -10043,22 +10090,22 @@ function _gelLoadMulti(a){
   a.loading.lanes.forEach((l,i)=>{ if(sk(i)) return; if(old?(l.nBands>1):(l.sites&&l.sites.length>1)){ ls.push(i+1); (l.sites||[]).forEach(k=>at.add(k)); } });
   if(!ls.length) return null;
   if(old) return {lanes:ls, n:Math.max(...ls.map(li=>a.loading.lanes[li-1].nBands)), at:[]};
-  return {lanes:ls, n:Math.max(...a.loading.lanes.map((l,i)=>sk(i)?0:(l.sites||[]).length)), at:[...at].sort((x,y)=>x-y).map(k=>S[k]?_gelPosText(S[k]):'?')};
+  return {lanes:ls, n:Math.max(...a.loading.lanes.map((l,i)=>sk(i)?0:(l.sites||[]).length)), at:[...at].sort((x,y)=>x-y).map(k=>S[k]?_gelPosText(S[k],_gelLcA(a)):'?')};
 }
 // "lane 4 of the IP FLAG strip holds no band at Rf 0.34 (it holds bands at Rf 0.47 and 0.76)"
 function _gelLoadMissText(a){ const M=_gelLoadMissing(a); if(!M.length) return '';
-  const p=_gelLoadPick(a), S=a.loading.sites||[], w=_gelLoadingWho(a).who;
-  const holds=li=>{ const at=S.filter(st=>st.lanes.includes(li-1)).map(_gelPosText); return at.length?`${at.length>1?'bands':'a band'} at ${_listAnd(at)}`:'no bands'; };
+  const p=_gelLoadPick(a), S=a.loading.sites||[], w=_gelLoadingWho(a).who, la=_gelLcA(a);
+  const holds=li=>{ const at=S.filter(st=>st.lanes.includes(li-1)).map(st=>_gelPosText(st,la)); return at.length?`${at.length>1?'bands':'a band'} at ${_listAnd(at)}`:'no bands'; };
   const one=M.length===1;
-  return `lane${one?'':'s'} ${_gelLaneList(M)} of ${w} hold${one?'s':''} ${p.kind==='except'?`no band but the one at ${_gelPosText(p)}`:`no band at ${_gelPosText(p)}`}${M.length<=3?` (${M.map(li=>`lane ${li}: ${holds(li)}`).join('; ')})`:''}`; }
+  return `lane${one?'':'s'} ${_gelLaneList(M)} of ${w} hold${one?'s':''} ${p.kind==='except'?`no band but the one at ${_gelPosText(p,la)}`:`no band at ${_gelPosText(p,la)}`}${M.length<=3?` (${M.map(li=>`lane ${li}: ${holds(li)}`).join('; ')})`:''}`; }
 // Lanes with no band at the picked position (or none left after leaving one out): n.d.
 function _gelLoadMissing(a){ return a&&a.loading?a.loading.lanes.map((l,i)=>l.missing&&!(a.ladder&&a.ladder.lane===i)?i+1:0).filter(Boolean):[]; }
 // The denominator in words: "the band at 77.6 kDa", "the summed volume of every band except
 // the one at Rf 0.76", "the summed band volume" (+ " of the paired lane").
 function _gelDenomText(a,inLane){
-  const p=_gelLoadPick(a), w=inLane?' of the paired lane':'';
-  if(p.kind==='band') return `the band at ${_gelPosText(p)}${inLane?' in the paired lane':''}${p.auto?` (${p.auto} on that blot)`:''}`;
-  if(p.kind==='except') return `the summed volume of every band${w} except the one at ${_gelPosText(p)}`;
+  const p=_gelLoadPick(a), w=inLane?' of the paired lane':'', la=_gelLcA(a);
+  if(p.kind==='band') return `the band at ${_gelPosText(p,la)}${inLane?' in the paired lane':''}${p.auto?` (${p.auto} on that blot)`:''}`;
+  if(p.kind==='except') return `the summed volume of every band${w} except the one at ${_gelPosText(p,la)}`;
   return `the summed band volume${w}`;
 }
 // A Divide by pick that may no longer pick the band meant: made on another image or crop
@@ -10066,7 +10113,7 @@ function _gelDenomText(a,inLane){
 function _gelLoadPickWarn(a){
   const L=a&&a.loading; if(!L||_gelLoadMode(a)==='total') return '';
   const p=_gelLoadPick(a); if(p.kind==='sum') return '';
-  const w=_gelLoadingWho(a).who, what=p.kind==='band'?`the band at ${_gelPosText(p)}`:`every band except the one at ${_gelPosText(p)}`;
+  const la=_gelLcA(a), w=_gelLoadingWho(a).who, what=p.kind==='band'?`the band at ${_gelPosText(p,la)}`:`every band except the one at ${_gelPosText(p,la)}`;
   if(L.pickNone) return `Divide by is ${what} of ${w}, but no lane has a band there now${p.kind==='except'?', so every band is summed':''} — pick it again under Divide by in ⫼ Lanes & bands`;
   if(L.pickLost) return `Divide by (${what} of ${w}) was picked by position on its earlier ${'image or crop'} and it has no ladder fit to find that size again — check it, and pick it again under Divide by in ⫼ Lanes & bands (or fit the ladder on ${w})`;
   // Every band but one, and some lanes still hold bands at two or more other places: they
@@ -10078,7 +10125,7 @@ function _gelLoadPickWarn(a){
     L.lanes.forEach((l,i)=>{ if((a.ladder&&a.ladder.lane===i)||(T&&!_gelRowAt(a,R,i,T))||!l.sites) return;
       const rest=l.sites.filter(q=>q!==k); if(rest.length>1){ ls.push(i+1); rest.forEach(q=>at.add(q)); } });
     if(ls.length){ const one=ls.length===1;
-      return `Divide by is ${what} of ${w}, but lane${one?'':'s'} ${_gelLaneList(ls)} still hold${one?'s':''} bands at ${[...at].length} other places (at ${_listAnd([...at].sort((x,y)=>x-y).map(q=>S[q]?_gelPosText(S[q]):'?'))}), so ${one?'it is':'they are'} divided by their sum while other lanes are divided by one band — pick the band to divide by under Divide by in ⫼ Lanes & bands`; } }
+      return `Divide by is ${what} of ${w}, but lane${one?'':'s'} ${_gelLaneList(ls)} still hold${one?'s':''} bands at ${[...at].length} other places (at ${_listAnd([...at].sort((x,y)=>x-y).map(q=>S[q]?_gelPosText(S[q],la):'?'))}), so ${one?'it is':'they are'} divided by their sum while other lanes are divided by one band — pick the band to divide by under Divide by in ⫼ Lanes & bands`; } }
   return ''; }
 // "lanes 3–5 of the IP FLAG strip hold 2 bands (at Rf 0.34, 0.47 and 0.76) and all are summed"
 function _gelLoadMultiText(a){ const m=_gelLoadMulti(a); if(!m) return '';
@@ -10186,7 +10233,7 @@ function _gelRows(a,im){
     const sorted=L.bands.slice().sort((x,y)=>x.yc-y.yc);
     L.bands.forEach((b,bi)=>{
       const r={lane:li+1, laneIdx:li, band:bi+1, bandIdx:bi, x0:L.x0, x1:L.x1, inferred:!!L.inferred,
-        y0:b.y0, y1:b.y1, yc:b.yc, rf:_gelRf(a,b), volume:b.volume, saturated:!!b.saturated, clipped:b.clipped||0,
+        y0:b.y0, y1:b.y1, yc:b.yc, rf:_gelRfIn(a,b), rfOut:_gelRf(a,b), volume:b.volume, saturated:!!b.saturated, clipped:b.clipped||0,
         partial:!!b.partial, edge:!!b.edge, overlap:!!b.overlap, slope:!!b.slope, merged:!!b.merged, split:!!b.split, nearNoise:!!b.nearNoise, se:b.se,
         manual:!!b.manual, resized:!!b.resized, doublet:!!b.doublet, curved:b.curved||null, cut:!!b.cut, peak:b.peak, pctLane:null, relRef:null, normLC:null, normLCRef:null, kda:null, extrapolated:false, marker:null,
         // The paired loading lane could not be used (clipped or cut): no normalised value, and said so.
@@ -10326,7 +10373,7 @@ function runGelAnalysis(idx,opts){
     if(!b.error&&b.lanes.length===prev.lanes.length){ laneKept={found:a.lanes.length, n:b.lanes.length}; a=b; }
   }
   // Settings the user chose survive a re-detection; the lanes and bands do not.
-  let dropped=null;
+  let dropped=null, rfNote='', rfLost=false;
   if(prev){
     if(prev.refLane!=null&&prev.refLane<a.lanes.length) a.refLane=prev.refLane;
     if(prev.doubletOk&&prev.lanes.length===a.lanes.length) a.doubletOk=prev.doubletOk.slice();
@@ -10339,6 +10386,15 @@ function runGelAnalysis(idx,opts){
       if(prev.loading.target&&!lc.error) lc.target=true;
       if(lc.error){ dropped=`${prev.loading.target?'Normalisation to another target':'Loading control'} dropped: ${lc.error}`; a.loadingDropped={label:prev.loading.label||'', why:lc.error, ...(prev.loading.target?{target:true}:{})}; } else a.loading=lc; }
     else if(prev.loadingDropped) a.loadingDropped=prev.loadingDropped;
+    // The Rf anchors are rows of the picture (the well, the dye front). They stay on a
+    // re-detection of the same crop, and on a new crop of the same upright picture that
+    // still holds both rows; otherwise they are dropped, and said to be — never silently.
+    if(_gelRfAnchored(prev)){ const an=prev.rfAnchor, F=a.frame, k0=String(prev.cropKey||'').split('|'), k1=String(a.cropKey||'').split('|');
+      const inside=y=>y>=F.sy-0.5&&y<=F.sy+F.sh+0.5, pc=y=>`${Math.round((y-F.sy)/F.sh*100)} %`;
+      if(!moved) a.rfAnchor={well:an.well, front:an.front, v:2};
+      else if(moved==='crop'&&k0[0]===k1[0]&&k0[1]===k1[1]&&!prev.frame.angle&&!F.angle&&inside(an.well)&&inside(an.front)){
+        a.rfAnchor={well:an.well, front:an.front, v:2}; rfNote=`the Rf anchors stay on the same rows of the picture (the well is at ${pc(an.well)} and the dye front at ${pc(an.front)} of the new crop)`; }
+      else { rfLost=true; rfNote=`the Rf anchors (well and dye front) were set on the old ${moved==='image'?'image':'crop'} and are not carried over — Rf is crop-relative again: set them again under Rf anchor`; } }
   }
   _gelApplyLadder(a);
   const kept=_gelReapplyEdits(a, prev, im);
@@ -10360,7 +10416,8 @@ function runGelAnalysis(idx,opts){
     ].filter(Boolean).join('; ')+' — ↶ Undo goes back to before the re-detection');
   if(lostE) said.push(`⚠ NOT carried over: ${kept.lostWhat.join('; ')} — those lanes are measured as detected, not as you edited them: redo the edits in ⫼ Lanes & bands`);
   if(!a.lanes.length) said.push(`No lanes found in panel ${_rtText(formatLabel(im.label))||idx+1} — if the crop holds one lane, type 1 in Lanes and re-detect; otherwise check the Bands setting`);
-  else {
+  if(rfNote) said.push(rfNote);
+  if(a.lanes.length){
     if(dropped) said.push(dropped);
     // A lane table is never re-mapped onto a different number of lanes behind your back:
     // which lane gained or lost a column is not something to guess.
@@ -10371,7 +10428,7 @@ function runGelAnalysis(idx,opts){
   if(mw) said.push(mw);
   _gelRunNotes=said.slice();
   _gelRefresh();
-  if(_gelRunNotes&&_gelRunNotes.length) toast(_gelRunNotes.join('; '), (laneKept||dropped||!a.lanes.length||kept.deleted||keptN||kept.lost||kept.bandLost||lostE||/not moved|stale/.test(mw||''))?'warn':'ok');
+  if(_gelRunNotes&&_gelRunNotes.length) toast(_ucFirst(_gelRunNotes.join('; ')), (laneKept||dropped||rfLost||!a.lanes.length||kept.deleted||keptN||kept.lost||kept.bandLost||lostE||/not moved|stale/.test(mw||''))?'warn':'ok');
   _gelRunNotes=null;
   return true;
 }
@@ -10523,7 +10580,7 @@ function _gelLaneEdit(idx, fn){
 // with a ladder, else within half a band height in Rf) and about the same height.
 function _gelDeletedAt(a, L, d, skip){
   const F=a.frame, fit=a.ladder&&a.ladder.fit; let best=-1, bd=Infinity;
-  L.bands.forEach((b,bi)=>{ if(skip&&skip.includes(b)) return; const rf=_gelRf(a,b);
+  L.bands.forEach((b,bi)=>{ if(skip&&skip.includes(b)) return; const rf=_gelRfIn(a,b);
     // About the same height too: a deleted half of a doublet is not the whole doublet.
     if(d.h>0){ const h=(b.y1-b.y0)/F.sh; if(h>2*d.h||h<0.5*d.h) return; }
     let dd;
@@ -10601,7 +10658,7 @@ function gelMergeLane(idx,li){
 function gelDeleteBand(idx,li,bi){
   return _gelEdit(idx,a=>{ const L=a.lanes[li]; if(!L||!L.bands[bi]) return false;
     // Where it was, so a re-detection (a re-crop, a replaced scan) deletes it again.
-    const rf=_gelRf(a,L.bands[bi]), fit=a.ladder&&a.ladder.fit;
+    const rf=_gelRfIn(a,L.bands[bi]), fit=a.ladder&&a.ladder.fit;
     a.deleted=(a.deleted||[]).concat({lane:li, rf, kda:fit&&a.ladder.lane!==li?Math.pow(10,fit.intercept+fit.slope*rf):null, h:(L.bands[bi].y1-L.bands[bi].y0)/a.frame.sh, frame:_gelFrameKey(a)});
     L.bands.splice(bi,1); a.edits=(a.edits||0)+1; _gelTouchLane(a,li); });
 }
@@ -10633,7 +10690,7 @@ function _gelReapplyEdits(a, prev, im){
   // replaced scan, whose bands sit elsewhere).
   const sameImg=same&&prev.fp!=null&&prev.fp===a.fp;
   const rowOf=y=>{ if(pfit&&fit){ const k=kdaAt(y), rf=(Math.log10(k)-fit.intercept)/fit.slope; return F.sy+rf*F.sh; } return sameImg?y:null; };
-  const at=(li,y)=>{ const k=pfit&&!(prev.ladder&&prev.ladder.lane===li)?kdaAt(y):null; return k?`${_gelFmt(k,1)} kDa`:`Rf ${_gelFmt((y-PF.sy)/PF.sh,2)}`; };
+  const at=(li,y)=>{ const k=pfit&&!(prev.ladder&&prev.ladder.lane===li)?kdaAt(y):null; return k?`${_gelFmt(k,1)} kDa`:`Rf ${_gelFmt(_gelRfOut(prev,(y-PF.sy)/PF.sh),2)}`; };
   const ctx=im?_gelCtx(im,a):{error:'no panel'}, dirty=new Set();
   // Lane edges set by hand: only on the same image and crop (a new scan moves the lanes).
   prev.lanes.forEach((L,li)=>{ if(!L.manual) return;
@@ -10667,9 +10724,9 @@ function _gelReapplyEdits(a, prev, im){
     const mine=made.get(d.lane)||[];
     const yd=d.kda>0&&fit&&a.ladder.lane!==d.lane?F.sy+F.sh*(Math.log10(d.kda)-fit.intercept)/fit.slope:F.sy+F.sh*d.rf;
     // Inside a band re-made by hand: part of that edit (ERK1 deleted, ERK2 widened over it).
-    if(mine.some(m=>yd>=m.y0&&yd<m.y1)){ out.deleted++; out.lanes.add(d.lane); out.where.push(`lane ${d.lane+1} at ${d.kda>0?_gelFmt(d.kda,1)+' kDa':'Rf '+_gelFmt(d.rf,2)}`); return; }
+    if(mine.some(m=>yd>=m.y0&&yd<m.y1)){ out.deleted++; out.lanes.add(d.lane); out.where.push(`lane ${d.lane+1} at ${d.kda>0?_gelFmt(d.kda,1)+' kDa':'Rf '+_gelFmt(_gelRfOut(a,d.rf),2)}`); return; }
     const best=_gelDeletedAt(a,L,d,mine);
-    if(best>=0){ L.bands.splice(best,1); out.deleted++; out.lanes.add(d.lane); dirty.add(d.lane); out.where.push(`lane ${d.lane+1} at ${d.kda>0?_gelFmt(d.kda,1)+' kDa':'Rf '+_gelFmt(d.rf,2)}`); }
+    if(best>=0){ L.bands.splice(best,1); out.deleted++; out.lanes.add(d.lane); dirty.add(d.lane); out.where.push(`lane ${d.lane+1} at ${d.kda>0?_gelFmt(d.kda,1)+' kDa':'Rf '+_gelFmt(_gelRfOut(a,d.rf),2)}`); }
   });
   if(prev.deleted&&prev.deleted.length&&!out.lost) a.deleted=prev.deleted.slice();
   if(!ctx.error) dirty.forEach(li=>{ a.lanes[li].bands.sort((x,z)=>x.y0-z.y0); _gelRequantLane(a,ctx,li); a.lanes[li].bands.sort((x,z)=>x.yc-z.yc); });
@@ -10771,7 +10828,7 @@ function gelProfileCSV(idx){
     const t=_gelLaneTrace(im,a,li); if(t.error) return;
     for(let r=0;r<t.H;r++){ const y=f.sy+r+0.5;
       const bi=L.bands.findIndex(b=>y>=b.y0&&y<b.y1);
-      body.push(_csvRow([li+1,r,n(y),n((y-f.sy)/f.sh),n(t.R[r]),n(t.B[r]),n(t.R[r]-t.B[r]),bi>=0?bi+1:'',t.outside[r]?'yes':''])); }
+      body.push(_csvRow([li+1,r,n(y),n(_gelRfOut(a,(y-f.sy)/f.sh)),n(t.R[r]),n(t.B[r]),n(t.R[r]-t.B[r]),bi>=0?bi+1:'',t.outside[r]?'yes':''])); }
   });
   return H.join('\n')+'\n'+cols.join(',')+'\n'+body.join('\n')+'\n';
 }
@@ -10887,7 +10944,7 @@ function _gelClipText(a){
 function gelCSV(idx){
   const im=images[idx], a=im&&im.gelAnalysis; if(!a) return '';
   const nm=_rtText(formatLabel(im.label))||String(idx+1), rows=_gelRows(a), sat=_gelSatCount(a);
-  const f=a.frame, fit=a.ladder&&a.ladder.fit;
+  const f=a.frame, fit=_gelFitOut(a);
   const lcStale=_gelLoadingStale(a,im), lcLab=a.loading?_gelLoadingLabel(a):'';
   const part=_gelFlagCount(a,'partial'), note=_gelLaneNote(a);
   const H=[
@@ -10919,7 +10976,7 @@ function gelCSV(idx){
   ];
   const q=v=>v==null?'':(typeof v==='number'?(Number.isInteger(v)?String(v):v.toPrecision(6)):_csvCell(v));
   const cols=['lane','band','lane_x0','lane_x1','lane_inferred','y0','y1','centre_y','Rf','volume','pct_of_lane','rel_ref_lane','norm_loading','norm_loading_rel_ref','marker_kDa','est_kDa','extrapolated','saturated','clipped_samples','added_by_hand','partly_outside','merged','split_at_valley','near_noise','volume_noise_se','net_peak','boundaries_by_hand','cut_by_crop_edge','overlapping_tails','sloping_background','norm_denominator','loading_lane_flag'];
-  const body=rows.map(r=>[r.lane,r.band,r.x0,r.x1,r.inferred?'yes':'',r.y0,r.y1,r.yc,r.rf,r.volume,r.pctLane,r.relRef,r.normLC,r.normLCRef,
+  const body=rows.map(r=>[r.lane,r.band,r.x0,r.x1,r.inferred?'yes':'',r.y0,r.y1,r.yc,r.rfOut,r.volume,r.pctLane,r.relRef,r.normLC,r.normLCRef,
     r.marker,r.kda,r.kda!=null?(r.extrapolated?'yes':'no'):'',r.saturated?'SATURATED':'',r.clipped,r.manual?'yes':'',
     r.partial?'PARTIAL':'',r.merged?'merged?':r.doublet?'doublet':'',r.split?(r.cut?'cut':'yes'):'',r.nearNoise?'yes':'',r.se,r.peak,r.resized?'yes':'',
     r.edge?'CUT':'',r.overlap?'OVERLAP':'',r.slope?'yes':'',r.lcVol,r.lcFlag].map(q).join(','));
@@ -11376,10 +11433,10 @@ function openGelAnalysis(idx){
         <div id="gel-fit" style="margin-top:4px;color:var(--muted);height:15px;line-height:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title=""></div>
         <div style="display:flex;gap:6px;align-items:center;margin-top:4px;flex-wrap:wrap" title="Optional: mark the well (migration origin) and the dye front as a % of the crop height, top→bottom, so Rf is measured between them (0 at the well, 1 at the front) — the standard definition, comparable across gels — instead of against the crop edges. With a fitted ladder the estimated kDa does not change; this standardises the reported Rf.">
           <label for="gel-rf-well" style="color:var(--muted)">Rf anchor —&nbsp;well</label>
-          <input id="gel-rf-well" type="number" min="0" max="100" step="1" style="width:56px" placeholder="%">
+          <input id="gel-rf-well" type="number" min="0" max="100" step="1" style="width:56px" placeholder="%" title="Where the wells are: % of the crop height from the top (Enter sets)" onkeydown="if(event.key==='Enter'){event.preventDefault();gelSetRfAnchorUI();}">
           <label for="gel-rf-front" style="color:var(--muted)">front</label>
-          <input id="gel-rf-front" type="number" min="0" max="100" step="1" style="width:56px" placeholder="%">
-          <button class="btn" style="padding:1px 8px;font-size:10px" title="Measure Rf between the well and dye front (one undo step)" onclick="gelSetRfAnchor(_gelUI.idx, (+document.getElementById('gel-rf-well').value)/100, (+document.getElementById('gel-rf-front').value)/100)">Set</button>
+          <input id="gel-rf-front" type="number" min="0" max="100" step="1" style="width:56px" placeholder="%" title="Where the dye front is: % of the crop height from the top, below the well (Enter sets)" onkeydown="if(event.key==='Enter'){event.preventDefault();gelSetRfAnchorUI();}">
+          <button class="btn" style="padding:1px 8px;font-size:10px" title="Measure Rf between the well and dye front (one undo step)" onclick="gelSetRfAnchorUI()">Set</button>
           <button class="btn" style="padding:1px 8px;font-size:10px" title="Go back to crop-relative Rf (one undo step)" onclick="gelClearRfAnchor(_gelUI.idx)">Clear</button>
           <span id="gel-rf-basis" style="color:var(--muted)"></span>
         </div>
@@ -11542,7 +11599,8 @@ function _gelDrawProfile(){
   ctx.textAlign='center'; ctx.textBaseline='top';
   for(let r=0;r<=H;r+=step){ const x=X(r); ctx.fillRect(x,P.mt+G.ph,1,3); ctx.fillText(String(Math.round(sy+r)),x,P.mt+G.ph+4); }
   ctx.textBaseline='bottom';
-  [0,0.25,0.5,0.75,1].forEach(rf=>{ const x=X(rf*f.sh); ctx.fillRect(x,P.mt-3,1,3); ctx.fillText(rf.toFixed(2),x,P.mt-4); });
+  // The reported Rf: 0 and 1 are the crop's edges, or the well and the dye front when marked.
+  [0,0.25,0.5,0.75,1].forEach(rf=>{ const r=_gelRfFromOut(a,rf)*f.sh; if(r<-0.5||r>H+0.5) return; const x=X(r); ctx.fillRect(x,P.mt-3,1,3); ctx.fillText(rf.toFixed(2),x,P.mt-4); });
   ctx.textAlign='right'; ctx.textBaseline='middle';
   [lo+pad,hi-pad].forEach(v=>ctx.fillText(_gelFmt(v,v>=100?0:1),P.ml-4,Y(v)));
   ctx.save(); ctx.translate(11,P.mt+G.ph/2); ctx.rotate(-Math.PI/2); ctx.textAlign='center'; ctx.fillText('signal',0,0); ctx.restore();
@@ -11685,28 +11743,32 @@ function _gelRenderModal(){
   document.getElementById('gel-ladder-lane').innerHTML=opts(a.ladder?a.ladder.lane:null);
   if(a.ladder) document.getElementById('gel-ladder-sizes').value=a.ladder.sizes;
   { const fr=a.frame, wi=document.getElementById('gel-rf-well'), fi=document.getElementById('gel-rf-front'), bi=document.getElementById('gel-rf-basis');
-    if(wi&&fi){ if(_gelRfAnchored(a)){ wi.value=Math.round((a.rfAnchor.well-fr.sy)/fr.sh*100); fi.value=Math.round((a.rfAnchor.front-fr.sy)/fr.sh*100); } }
-    if(bi) bi.textContent=_gelRfAnchored(a)?'· Rf: well→front':'· Rf: crop-relative'; }
+    // The fields show the anchors in force, and nothing when none is (they kept the last
+    // numbers typed beside "Rf: crop-relative"); a field being typed in is left alone.
+    if(wi&&fi){ const on=_gelRfAnchored(a), pc=y=>String(+((y-fr.sy)/fr.sh*100).toFixed(1));
+      const key=on?`${a.rfAnchor.well}|${a.rfAnchor.front}`:'';
+      if(_gelUI.rfKey!==key){ _gelUI.rfKey=key; wi.value=on?pc(a.rfAnchor.well):''; fi.value=on?pc(a.rfAnchor.front):''; } }
+    if(bi){ const out=_gelRfOutside(a); bi.textContent=_gelRfAnchored(a)?`· Rf: well→front${out?` · ${out} band${out>1?'s':''} outside it`:''}`:'· Rf: crop-relative'; } }
   document.getElementById('gel-lc').value=a.loading&&_gelLoadingIdx(a)>=0?String(_gelLoadingIdx(a)):'';
   { const sel=document.getElementById('gel-lc-band'), on=!!(a.loading&&_gelLoadMode(a)!=='total');
     document.querySelectorAll('.gel-lc-band-row').forEach(e=>{ e.style.display=on?'':'none'; });
-    if(sel&&on){ const p=_gelLoadPick(a), S=_gelLoadSites(a), cur=p.auto?'':p.kind==='sum'?'sum':(p.kind==='band'?'b:':'x:')+p.rf;
+    if(sel&&on){ const la=_gelLcA(a), p=_gelLoadPick(a), S=_gelLoadSites(a), cur=p.auto?'':p.kind==='sum'?'sum':(p.kind==='band'?'b:':'x:')+p.rf;
       const ls=st=>`lane${st.lanes.length>1?'s':''} ${_gelLaneList(st.lanes.map(i=>i+1))}`;
-      const o=[[ '', `Divide by: auto — ${p.auto&&p.kind==='band'?`the band at ${_gelPosText(p)} (${p.auto} on that blot)`:_gelLoadMulti(a)?'every band summed ⚠ several bands per lane':'every band in the lane'}`],
+      const o=[[ '', `Divide by: auto — ${p.auto&&p.kind==='band'?`the band at ${_gelPosText(p,la)} (${p.auto} on that blot)`:_gelLoadMulti(a)?'every band summed ⚠ several bands per lane':'every band in the lane'}`],
         ['sum','Divide by every band (summed)'],
-        ...S.map(st=>[`b:${st.rf}`,`Divide by the band at ${_gelPosText(st)} (${ls(st)})`]),
-        ...(S.length>1?S.map(st=>[`x:${st.rf}`,`Divide by every band except the band at ${_gelPosText(st)} (${ls(st)})`]):[])];
-      if(cur&&!o.some(q=>q[0]===cur)) o.push([cur,`Divide by ${p.kind==='band'?'the band':'every band except the band'} at ${_gelPosText(p)} (picked)`]);
+        ...S.map(st=>[`b:${st.rf}`,`Divide by the band at ${_gelPosText(st,la)} (${ls(st)})`]),
+        ...(S.length>1?S.map(st=>[`x:${st.rf}`,`Divide by every band except the band at ${_gelPosText(st,la)} (${ls(st)})`]):[])];
+      if(cur&&!o.some(q=>q[0]===cur)) o.push([cur,`Divide by ${p.kind==='band'?'the band':'every band except the band'} at ${_gelPosText(p,la)} (picked)`]);
       sel.innerHTML=o.map(([v,t])=>`<option value="${esc(v)}"${v===cur?' selected':''}>${esc(t)}</option>`).join('');
       sel.style.color=_gelLoadMulti(a)?'var(--warn)':''; } }
   { const cb=document.getElementById('gel-chart-band');
     if(cb){ const T=_gelChartTarget(a,im), RR=_gelRows(a,im).filter(r=>!(a.ladder&&r.laneIdx===a.ladder.lane));
       const lane=a.refLane!=null?a.refLane:(RR[0]?RR[0].laneIdx:-1), pick=a.chartBand;
       const auto=a.chartBand?(()=>{ const c=Object.assign({},a); delete c.chartBand; return _gelChartTarget(c,im); })():T;
-      cb.innerHTML=`<option value="">Band to chart: ${auto?`auto — at ${esc(_gelTargetText(auto))} (${esc(auto.how)})`:'auto — none'}</option>`
-        +RR.filter(r=>r.laneIdx===lane).map(r=>`<option value="${r.rf}"${pick&&Math.abs(pick.rf-r.rf)<1e-9?' selected':''}>Band to chart: lane ${r.lane} band ${r.band}, at ${r.kda!=null?_gelFmt(r.kda,1)+' kDa':'Rf '+r.rf.toFixed(3)}</option>`).join('')
-        +(pick&&!RR.some(r=>r.laneIdx===lane&&Math.abs(pick.rf-r.rf)<1e-9)?`<option value="${pick.rf}" selected>Band to chart: at ${esc(_gelTargetText(pick))} (picked)</option>`:''); } }
-  const fit=a.ladder&&a.ladder.fit;
+      cb.innerHTML=`<option value="">Band to chart: ${auto?`auto — at ${esc(_gelTargetText(auto,a))} (${esc(auto.how)})`:'auto — none'}</option>`
+        +RR.filter(r=>r.laneIdx===lane).map(r=>`<option value="${r.rf}"${pick&&Math.abs(pick.rf-r.rf)<1e-9?' selected':''}>Band to chart: lane ${r.lane} band ${r.band}, at ${r.kda!=null?_gelFmt(r.kda,1)+' kDa':'Rf '+r.rfOut.toFixed(3)}</option>`).join('')
+        +(pick&&!RR.some(r=>r.laneIdx===lane&&Math.abs(pick.rf-r.rf)<1e-9)?`<option value="${pick.rf}" selected>Band to chart: at ${esc(_gelTargetText(pick,a))} (picked)</option>`:''); } }
+  const fit=_gelFitOut(a);
   fitEl.innerHTML=a.ladder?(fit?`MW fit: log<sub>10</sub>(kDa) = ${fit.intercept.toFixed(3)} ${fit.slope<0?'−':'+'} ${Math.abs(fit.slope).toFixed(3)}·Rf · ${fit.n} markers in lane ${a.ladder.lane+1} · R² = ${fit.r2.toFixed(4)}`
     :`<span style="color:var(--warn)">⚠ No molecular weights: ${esc(a.ladder.error||'')}</span>`):'&nbsp;';
   fitEl.title=fitEl.textContent.trim();
@@ -11737,7 +11799,7 @@ function _gelRenderModal(){
       else if(r.lcFlag) fl.push(`<span style="color:var(--warn)" title="The paired lane of the ${_gelLoadMode(a)==='total'?'total-protein image':'loading control'} has clipped samples, reaches past the image or the crop, or holds bands valley-to-valley under-measures: no normalised value is given">LC lane ${r.lcFlag==='PARTIAL'?'cut':r.lcFlag==='OVERLAP'?'overlapping bands':'saturated'}</span>`);
       const flag=fl.join(' ');
       const kd=r.marker!=null?`<b>${esc(r.marker)}</b>`:(r.kda!=null?`${r.kda.toFixed(1)}${r.extrapolated?'<span title="Outside the ladder range — extrapolated">*</span>':''}`:'—');
-      html+=`<tr style="${sel?'background:rgba(250,204,21,.15)':''}">${td(r.lane)}${td(r.band)}${td(r.rf.toFixed(3))}${td(`${Math.round(r.y0)}–${Math.round(r.y1)}`)}${td(_gelFmt(r.peak,1))}${td(_gelFmt(r.volume,0),r.saturated?'color:var(--danger)':'')}${td(_gelFmt(r.pctLane,1))}${td(_gelFmt(r.relRef,3))}${td(_gelFmt(r.normLC,4))}${a.loading&&a.refLane!=null?td(_gelFmt(r.normLCRef,3)):''}${a.loading?td(r.lcVol!=null?_gelFmt(r.lcVol,0):r.lcFlag==='NO_BAND'?'no band':'—',r.lcFlag==='NO_BAND'?'color:var(--warn)':''):''}${td(kd)}${td(flag)}<td><button class="btn" style="padding:0 5px;font-size:10px" title="Delete this band (one undo step)" onclick="gelDeleteBand(_gelUI.idx,${li},${r.bandIdx})">✕</button></td></tr>`;
+      html+=`<tr style="${sel?'background:rgba(250,204,21,.15)':''}">${td(r.lane)}${td(r.band)}${td(r.rfOut.toFixed(3))}${td(`${Math.round(r.y0)}–${Math.round(r.y1)}`)}${td(_gelFmt(r.peak,1))}${td(_gelFmt(r.volume,0),r.saturated?'color:var(--danger)':'')}${td(_gelFmt(r.pctLane,1))}${td(_gelFmt(r.relRef,3))}${td(_gelFmt(r.normLC,4))}${a.loading&&a.refLane!=null?td(_gelFmt(r.normLCRef,3)):''}${a.loading?td(r.lcVol!=null?_gelFmt(r.lcVol,0):r.lcFlag==='NO_BAND'?'no band':'—',r.lcFlag==='NO_BAND'?'color:var(--warn)':''):''}${td(kd)}${td(flag)}<td><button class="btn" style="padding:0 5px;font-size:10px" title="Delete this band (one undo step)" onclick="gelDeleteBand(_gelUI.idx,${li},${r.bandIdx})">✕</button></td></tr>`;
     });
   });
   html+='</table>';
@@ -29186,6 +29248,7 @@ function applySession(s,_opts){
           return null;
         });
         syncLinkedInsets();
+        try{ _gelMigrateRf(); }catch(e){ console.warn('Rf migration',e); }
         renderImgList();
         const waiting=_pendingPanels.filter(p=>!p.inset);
         if(waiting.length && _opts.origin!=='share'){
@@ -35816,7 +35879,7 @@ function _gelRowAt(a, R, li, T){
     if(!best||d<best.d) best={r,d}; });
   return best&&best.r;
 }
-function _gelTargetText(T){ return T.kda>0?`${_gelFmt(T.kda,1)} kDa`:`Rf ${_gelFmt(T.rf,2)}`; }
+function _gelTargetText(T,a){ return T.kda>0?`${_gelFmt(T.kda,1)} kDa`:`Rf ${_gelFmt(a?_gelRfOut(a,T.rf):T.rf,2)}`; }
 // The table a link stands for, read from the analyses as they are now. names: the
 // series' names by panel id, fixed when the chart was made (a letter cleared or changed
 // later does not rename a series or make the chart look out of date).
@@ -35847,7 +35910,7 @@ function _gelChartTable(ids, metric, names){
   const dn=im=>{ const a=im.gelAnalysis; if(!/^normLC/.test(metric)||!a.loading||_gelLoadMode(a)==='total'||_gelLoadingStale(a,im)) return '';
     const pk=_gelLoadPick(a); if(pk.kind==='sum'&&!_gelLoadMulti(a)) return '';
     return `, ÷ ${_gelLoadingWho(a).who}: ${pk.kind==='sum'?`every band summed (${_gelLoadMulti(a).n} bands in some lanes)`:_gelDenomText(a,false)}`; };
-  const chosen=P.map((im,k)=>`${im.excluded?_ucFirst(_panelWho(im)):out[k]}: the band at ${Tg[k]?_gelTargetText(Tg[k]):'— (no bands)'}${Tg[k]?` (${Tg[k].how})`:''}${dn(im)}`);
+  const chosen=P.map((im,k)=>`${im.excluded?_ucFirst(_panelWho(im)):out[k]}: the band at ${Tg[k]?_gelTargetText(Tg[k],im.gelAnalysis):'— (no bands)'}${Tg[k]?` (${Tg[k].how})`:''}${dn(im)}`);
   return {columns:['Lane',...out], rows, names:out, chosen, nd};
 }
 
