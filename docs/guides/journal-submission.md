@@ -12,7 +12,7 @@ A figure set to one journal's rules, checked row by row against that journal's f
 - The images from your other figures of the paper, or their exported panels, if you want to check for reuse across figures.
 - The journal's own figure guide open in another tab. FigureLab read each journal's page in November 2026; guides change.
 
-Every step below was run on this build by `verify/journal-submission.verify.js`, on a four-panel figure (two calibrated 16-bit fluorescence channels, a western blot and a plate photo).
+Every step below was run on this build by `verify/journal-submission.verify.js`, on a four-panel figure (two calibrated 16-bit fluorescence channels, a western blot and a plate photo). The fix buttons added in round 6 are the exception, and the section on them says which script or test covers each.
 
 ## 1. Choose the journal
 
@@ -60,6 +60,8 @@ What the icons mean:
 Each button is one undo step, and the report refreshes after it.
 
 **A fix that would make the figure worse is taken back.** Every button checks its own result. If the figure would be left worse (pictures printed smaller, a panel pushed to another cell, more overlaps than before), the change is undone at once, no undo step is used, and the toast says why: "Not changed: “Give E a taller cell” would have left the figure worse — J moved to other cells", or "Not changed: “Row labels horizontal” would have left the figure worse — the pictures printed smaller … tick Arrange › Row labels horizontal yourself". The row then does not offer the same button again unchanged. Where the trade is yours to make it offers it with its cost, **Row labels horizontal anyway** ("Row labels are written across now … — the pictures print smaller (… → … mm)"); where there is nothing better it says so and tells you what to do: "“Move tags to a clear corner” found no corner with fewer overlaps that covers no scale bar: type a shorter tag".
+
+What covers the round-6 rows below: the carried calibration is replayed by `verify/phage-and-microbiology.verify.js`, and the **Row labels horizontal** option by `verify/western-blot.verify.js` (step C.5). **Legend key colours**, the two scale bars, **Move tags to a clear corner**, **Hide E’s legend** and a fix that is taken back are not replayed by a guide script; they are covered by the app's own tests (`tests/ux6-names.spec.js`, `tests/ux6-calib.spec.js`, `tests/ux6-layout.spec.js`, `tests/rev6-fix.spec.js`), and their wording here is the app's.
 
 | Row | Button | What it does |
 |---|---|---|

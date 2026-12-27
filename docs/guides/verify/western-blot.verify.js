@@ -1191,17 +1191,21 @@ const LANE_X = [348.75, 798.75];          // two sample lanes along the band row
     return `"${t}"`;
   });
 
-  await step(T, 'G.2 Rf anchor — well 5, front 95 → Set: Rf is measured from the well to the dye front, and the CSV says so; equal values are refused; Clear goes back', async () => {
+  await step(T, 'G.2 Rf anchor — well 5, front 85 → Set: Rf is measured from the well to the dye front, the CSV says so, and Methods then call the result edited by hand; equal values are refused; Clear goes back', async () => {
     const rf = async () => +(await tableRows()).find(x => x[0] === '2' && x[1] === '1')[2];
     const b0 = (await g.locator('#gel-rf-basis').innerText()).trim(), rf0 = await rf();
-    await g.locator('#gel-rf-well').fill('5'); await g.locator('#gel-rf-front').fill('95');
+    const byHand = () => p.evaluate(() => /the result was then edited by hand/.test(_gelMethodsSentences([images[0]]).join(' ')));
+    const hand0 = await byHand();
+    await g.locator('#gel-rf-well').fill('5'); await g.locator('#gel-rf-front').fill('85');
     await g.locator('button', { hasText: /^Set$/ }).click(); await p.waitForTimeout(500);
     const b1 = (await g.locator('#gel-rf-basis').innerText()).trim(), rf1 = await rf();
+    const hand1 = await byHand();
+    expect(!hand0 && hand1, `Methods "edited by hand": before Set ${hand0}, after ${hand1}`);
     expect(b0 === '· Rf: crop-relative' && b1 === '· Rf: well→front', b0 + ' | ' + b1);
-    expect(Math.abs(rf1 - (rf0 - 0.05) / 0.9) < 0.01, `Rf ${rf0} → ${rf1}`);
+    expect(Math.abs(rf1 - (rf0 - 0.05) / 0.8) < 0.01 && Math.abs(rf1 - rf0) > 0.03, `Rf ${rf0} → ${rf1}`);   // an anchor that moves the value: 5 and 95 leave a mid-crop band where it was
     const file = await L.download(T, () => g.locator('button', { hasText: /^⬇ CSV$/ }).click(), /\.csv$/);
     const line = fs.readFileSync(file, 'utf8').split('\n').find(l => /^# Rf = /.test(l)) || '';
-    expect(line === '# Rf = (y − well) / (dye front − well); well at 5% and dye front at 95% of the crop height (set by the user)', line);
+    expect(line === '# Rf = (y − well) / (dye front − well); well at 5% and dye front at 85% of the crop height (set by the user)', line);
     await L.toasts(T);
     await g.locator('#gel-rf-well').fill('50'); await g.locator('#gel-rf-front').fill('50');
     await g.locator('button', { hasText: /^Set$/ }).click(); await p.waitForTimeout(500);
@@ -1210,7 +1214,7 @@ const LANE_X = [348.75, 798.75];          // two sample lanes along the band row
     await g.locator('button', { hasText: /^Clear$/ }).click(); await p.waitForTimeout(500);
     const b2 = (await g.locator('#gel-rf-basis').innerText()).trim(), rf2 = await rf();
     expect(b2 === '· Rf: crop-relative' && Math.abs(rf2 - rf0) < 0.002, b2 + ' ' + rf2);
-    return `lane 2's band: Rf ${rf0} (${b0}) → ${rf1} (${b1}); CSV "${line}"; 50/50 refused: "${t}"; Clear → ${rf2}`;
+    return `lane 2's band: Rf ${rf0} (${b0}) → ${rf1} (${b1}); CSV "${line}"; 50/50 refused: "${t}"; Clear → ${rf2}; Methods say "the result was then edited by hand" after Set (not before)`;
   });
 
   await step(T, 'G.3 ▣ Place values on bands and ▭ Place lane/band boxes draw the numbers and boxes on the figure; placing again replaces them; ✕ Remove overlay takes both off', async () => {
@@ -1251,6 +1255,8 @@ const LANE_X = [348.75, 798.75];          // two sample lanes along the band row
 
   await step(T, 'G.4 Lane edits on the lane shown in Lane profile: ⊞ Merge with next (7 → 6 lanes), ⊟ Split lane (→ 7), ✕ Delete lane (→ 6), ＋ Add lane (→ 7, in the gap); ↶ Undo ×4 puts the detected lanes back', async () => {
     const x0 = await laneX();
+    const edits = () => p.evaluate(() => (images[0].gelAnalysis || {}).edits || 0);
+    const e0 = await edits();
     await g.locator('#gel-prof-lane').selectOption({ label: 'lane 3' }); await p.waitForTimeout(300);
     const seq = [await laneCount()];
     await g.locator('button', { hasText: '⊞ Merge with next' }).click(); await p.waitForTimeout(700); seq.push(await laneCount());
@@ -1259,12 +1265,14 @@ const LANE_X = [348.75, 798.75];          // two sample lanes along the band row
     await g.locator('button', { hasText: '✕ Delete lane' }).click(); await p.waitForTimeout(700); seq.push(await laneCount());
     await g.locator('button', { hasText: '＋ Add lane' }).click(); await p.waitForTimeout(700); seq.push(await laneCount());
     expect(seq.join(',') === '7,6,7,6,7', seq.join(','));   // lane counts only: what a lane edit does to the reference lane, the ladder lane and a pairing is under review
+    const e1 = await edits();
+    expect(e1 === e0 + 4, `hand edits counted ${e0} → ${e1} over four lane edits`);
     const meth = await p.evaluate(() => _gelMethodsSentences([images[0]]).join(' '));
     expect(/the result was then edited by hand/.test(meth), meth.slice(0, 300));
     for (let k = 0; k < 4; k++) { await g.locator('button', { hasText: '↶ Undo' }).click(); await p.waitForTimeout(500); }
     const x1 = await laneX();
     expect(x1 === x0, `${x0} → ${x1}`);
-    return `lanes ${seq.join(' → ')}; merged lanes at x: ${merged}; Methods then say "the result was then edited by hand"; after ↶ Undo ×4: ${x1}`;
+    return `lanes ${seq.join(' → ')}; merged lanes at x: ${merged}; each of the four counted as a hand edit (${e0} → ${e1}), so Methods say "the result was then edited by hand"; after ↶ Undo ×4: ${x1}`;
   });
 
   await step(T, 'G.5 Strips B and C analysed the same way → ⬇ Replicate summary CSV: one row per lane with n, mean, SD, SEM and CV across the three blots', async () => {

@@ -846,7 +846,10 @@ const { step, expect, btn } = L;
     expect(/^Tagged 2 panels 0 min … 20 min \(TIFF DateTime\) · 1 carried no time/.test(t), t);
     const cap = await p.evaluate(() => { render(); return _captionText(); });
     expect(/\(B\) [^.]*20 min/.test(cap), cap.slice(0, 300));
-    return `chips ${chips.join(', ')}; toast "${t}"; caption "${cap.slice(0, 140)}"`;
+    // The guide's limit: Methods name a time-lapse for DeltaT and frame-interval times only, not for DateTime tags (ISSUES.md)
+    const meth = await p.evaluate(() => generateMethodsParagraph());
+    expect(meth.length > 40 && !/frames of a time-lapse/.test(meth), 'Methods: ' + meth.slice(0, 300));
+    return `chips ${chips.join(', ')}; toast "${t}"; caption "${cap.slice(0, 140)}"; Methods has no time-lapse sentence for DateTime tags`;
   });
 
   await step(T, '22. A TIFF that carries only a print resolution (118.11 px per cm, i.e. 300 dpi) is not taken as calibrated: the toast gives the value, and the row asks for a calibration', async () => {

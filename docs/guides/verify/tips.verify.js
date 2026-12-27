@@ -431,8 +431,49 @@ const PHRASES = {
   });
 
   await round5(T, clickPanel, inp);
+  await round6(T);
   await L.finish(T);
 })();
+
+// Round 6: a journal with no preset is said, not guessed; files can be dropped anywhere on the window.
+async function round6(T) {
+  const p = T.page;
+  await step(T, 'R6.1 ⌘K "nature medicine": the top hit is "Journal: no preset for Nature Medicine"; Enter says so, names the nearest preset and changes nothing', async () => {
+    await p.keyboard.press('Escape'); await L.toasts(T);
+    const before = await p.evaluate(() => [document.getElementById('target-journal').value, document.getElementById('export-width-mm').value]);
+    const hits = await L.cmdk(T, 'nature medicine');
+    await p.waitForTimeout(300);
+    const t = await L.toasts(T);
+    const after = await p.evaluate(() => [document.getElementById('target-journal').value, document.getElementById('export-width-mm').value]);
+    expect(/^Journal: no preset for Nature Medicine/.test(hits[0]), hits.join(' / '));
+    expect(/FigureLab has no Nature Medicine preset — its figure guide was not read, and nothing was changed\. The nearest preset is Nature \(the Nature Portfolio figure guide\)/.test(t), 'toast: ' + t);
+    expect(before.join() === after.join(), `journal/width ${before} → ${after}`);
+    const hits2 = await L.cmdk(T, 'nejm', { enter: false });
+    expect(/^Journal: no preset for The New England Journal of Medicine/.test(hits2[0]), hits2.join(' / '));
+    return `"${hits[0]}"; toast "${t.slice(0, 150)}…"; journal and width unchanged (${after.join(', ')}); "nejm" → "${hits2[0]}"`;
+  });
+
+  await step(T, 'R6.2 A CSV dragged over the canvas area, not the drop zone: the window reads "Drop to add to the figure", and dropping it there adds a chart panel', async () => {
+    await p.keyboard.press('Escape');
+    const n0 = await p.evaluate(() => images.filter(q => q && q.type === 'chart').length);
+    const r = await p.evaluate(() => {
+      const t = document.getElementById('canvas-wrap'); const dt = new DataTransfer();
+      dt.items.add(new File(['strain,cfu_per_ml\nWT,120\nWT,130\nmutant,40\nmutant,52\n'], 'dropped_anywhere.csv', { type: 'text/csv' }));
+      const b = t.getBoundingClientRect(), o = { bubbles: true, cancelable: true, dataTransfer: dt, clientX: b.left + 10, clientY: b.top + 10 };
+      t.dispatchEvent(new DragEvent('dragenter', o)); t.dispatchEvent(new DragEvent('dragover', o));
+      const ov = document.getElementById('win-drop-ov'), shown = !!ov && getComputedStyle(ov).display !== 'none', text = ov ? ov.innerText.trim() : '';
+      const d = new DragEvent('drop', o); t.dispatchEvent(d);
+      return { shown, text, dropPrevented: d.defaultPrevented };
+    });
+    await p.waitForFunction((n0) => images.filter(q => q && q.type === 'chart').length === n0 + 1, n0, { timeout: 15000 });
+    const m = p.locator('#chart-modal');
+    if (await m.isVisible()) await m.getByRole('button', { name: 'Apply' }).click();
+    await p.waitForTimeout(300);
+    const gone = await p.evaluate(() => { const o = document.getElementById('win-drop-ov'); return !o || getComputedStyle(o).display === 'none'; });
+    expect(r.shown && r.text === 'Drop to add to the figure' && r.dropPrevented && gone, JSON.stringify({ r, gone }));
+    return `over the canvas area the window read "${r.text}"; the CSV became a chart panel (${n0} → ${n0 + 1} charts); the overlay went away`;
+  });
+}
 
 // ---- round 5 tips (a fresh figure each) ------------------------------------------------------
 async function round5(T, clickPanel, inp) {

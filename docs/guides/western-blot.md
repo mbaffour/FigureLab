@@ -205,9 +205,9 @@ Five tools in **⫼ Lanes & bands** for marking the blot, correcting the lanes a
 
 By default Rf is measured against the crop: 0 at its top edge, 1 at its bottom. To report the standard Rf (0 at the well, 1 at the dye front):
 
-1. In the **Rf anchor — well … front …** row, type where the well and the dye front sit, each as a percentage of the crop height from the top (for example `5` and `95`).
-2. Click **Set**. The note beside the buttons changes from "· Rf: crop-relative" to "· Rf: well→front", and the **Rf** column is recalculated: with the well at 5 % and the front at 95 %, a crop-relative Rf becomes (Rf − 0.05) / 0.90. (On the test blot the band at Rf 0.501 sits midway, so it stayed 0.501.)
-3. **⬇ CSV** states the basis in its header: "# Rf = (y − well) / (dye front − well); well at 5% and dye front at 95% of the crop height (set by the user)".
+1. In the **Rf anchor — well … front …** row, type where the well and the dye front sit, each as a percentage of the crop height from the top (for example `5` and `85`).
+2. Click **Set**. The note beside the buttons changes from "· Rf: crop-relative" to "· Rf: well→front", and the **Rf** column is recalculated: with the well at 5 % and the front at 85 %, a crop-relative Rf becomes (Rf − 0.05) / 0.80. On the test blot the band at Rf 0.501 became 0.564.
+3. **⬇ CSV** states the basis in its header: "# Rf = (y − well) / (dye front − well); well at 5% and dye front at 85% of the crop height (set by the user)".
 4. **Clear** goes back to the crop.
 
 **Limits.** The two positions are typed, not clicked on the image, and apply to the whole panel (one well line, one front). Values less than 2 px apart are refused: "The well and the dye front must be at least 2 px apart". Set the anchor before you make any choice that names a band by its Rf (**Divide by**, **Band to chart**), and after setting or clearing it look at those choices and the linked chart again: the Rf numbers they were made by have changed. Setting or clearing the anchor counts as a hand edit, so Methods then say "the result was then edited by hand".
