@@ -237,7 +237,9 @@ async function shrinkPng(T, buf, maxKB) {
  * ImageJ calibration (ImageDescription unit=… and X/YResolution in pixels per unit), as
  * Fiji saves it. unit is 'micron' (default) or 'nm'.
  */
-function writeTiff16(file, w, h, fn, { umPerPx = 0, unit = 'micron' } = {}) {
+// dateTime: a TIFF DateTime tag ("2026:11:20 10:00:00"). resPerCm: a print resolution only (px per cm,
+// as a camera, scanner or Photoshop writes), with no ImageJ description.
+function writeTiff16(file, w, h, fn, { umPerPx = 0, unit = 'micron', dateTime = '', resPerCm = 0 } = {}) {
   const pix = Buffer.alloc(w * h * 2);
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
     const v = Math.max(0, Math.min(65535, Math.round(fn(x, y))));
@@ -251,6 +253,8 @@ function writeTiff16(file, w, h, fn, { umPerPx = 0, unit = 'micron' } = {}) {
   if (desc) add(270, 2, Buffer.byteLength(desc, 'latin1'), Buffer.from(desc, 'latin1'));
   add(273, 4, 1, 0); add(277, 3, 1, 1); add(278, 3, 1, h); add(279, 4, 1, pix.length);
   if (perUnit) { const num = Math.round(perUnit * 1e6); add(282, 5, 1, [num, 1e6]); add(283, 5, 1, [num, 1e6]); add(296, 3, 1, 1); }
+  else if (resPerCm) { const num = Math.round(resPerCm * 1e4); add(282, 5, 1, [num, 1e4]); add(283, 5, 1, [num, 1e4]); add(296, 3, 1, 3); }
+  if (dateTime) { const d = Buffer.from(dateTime + '\0', 'latin1'); add(306, 2, d.length, d); }
   tags.sort((a, b) => a.tag - b.tag);
   const ifdSize = 2 + tags.length * 12 + 4;
   let extra = 8 + ifdSize; const blobs = [];

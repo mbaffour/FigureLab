@@ -4,12 +4,13 @@
 
 A grid with one row per condition, each row reading DAPI | GFP | membrane | merge | zoom, with display ranges matched in camera counts, calibrated scale bars, linked insets and a channel key, set to a journal's width. At the end you swap one row for another field without redoing it.
 
-![Two condition rows of DAPI, GFP, membrane, merge and inset panels, with a channel key in the right margin](img/fluorescence-figure.png)
+![Two condition rows of DAPI, GFP, membrane, merge and inset panels, with the channel key under the panels](img/fluorescence-figure.png)
 
 ## You need
 
-- One 16-bit TIFF per channel per field, as Fiji's *Image › Color › Split Channels* saves them: `C1-HeLa_DMSO_60x_DAPI.tif`, `C2-HeLa_DMSO_60x_GFP.tif`, `C3-HeLa_DMSO_60x_CellMask.tif`, and the same for each condition. FigureLab reads the channel from the last word of the file name. Named fluorophores and indicators keep their own name: a file ending `_mScarlet.tif` gets the chip **mScarlet**, and `_GCaMP6s.tif` gets **GCaMP6s** in green (GECO, RCaMP and other indicators are recognised too).
-- Files saved by Fiji or ImageJ (or OME-TIFFs) carry their pixel size, so you do not need to calibrate. Files without it need **🔬 Calibrate from image** (see [phage-and-microbiology.md](phage-and-microbiology.md)).
+- One 16-bit TIFF per channel per field, as Fiji's *Image › Color › Split Channels* saves them: `C1-HeLa_DMSO_60x_DAPI.tif`, `C2-HeLa_DMSO_60x_GFP.tif`, `C3-HeLa_DMSO_60x_CellMask.tif`, and the same for each condition. FigureLab reads the channel from the last word of the file name. Named fluorophores and indicators keep their own name: a file ending `_mScarlet.tif` gets the chip **mScarlet**, and `_GCaMP6s.tif` gets **GCaMP6s** in green (GECO, RCaMP and other indicators are recognised too). A named dye keeps its name as well (`_FM4-64.tif` gets the chip **FM4-64**, in magenta), and transmitted-light files are named for what they are: `_Phase.tif` is **Phase** and `_DIC.tif` is **DIC**, both in grey.
+- Files saved by Fiji or ImageJ (or OME-TIFFs) carry their pixel size, so you do not need to calibrate. Fiji's own spellings of the unit are all read: `µm`, `micron`, `um`, `u`, and `nm`, `mm` or `Å`. Files without a pixel size need **🔬 Calibrate from image** (see [phage-and-microbiology.md](phage-and-microbiology.md)).
+- A TIFF that carries only a print resolution (pixels per cm or per inch, as a camera, a scanner or Photoshop writes) is not taken as calibrated, because 300 dpi is not a pixel size. The toast gives the number so you can decide: "its pixel size could not be read (only a resolution tag, 118.11 px per cm, which print programs write too — if it is the pixel size, 84.67 µm/px) — set the µm/px in ⚙". The same goes for an ImageJ file whose description names no unit.
 
 The steps below were followed on two conditions (DMSO, BafA1) of three channels each, a second DMSO field for task 10, and a four-channel field (DAPI, GCaMP6s, mCherry, Cy5) for the four-channel notes.
 
@@ -27,7 +28,7 @@ The steps below were followed on two conditions (DMSO, BafA1) of three channels 
 
 Use magenta, not red, as green's partner: magenta/green stays distinguishable for red–green colour-blind readers, and merged overlap shows as white.
 
-**Four channels.** A far-red file (`_Cy5.tif`, Alexa 647) is shown in grey, on its own panels and in merges, with the chip **Cy5**. Merging DAPI, GCaMP6s, mCherry and Cy5 gives the toast "… merged into A (blue + green + magenta + grey)". The compliance check then warns on **Channels per merge**: "A (4) — QUAREP-LiMi checklist: at most 3 channels in a merge, preferably 2; show the rest as separate greyscale panels". If your journal follows that checklist, leave the fourth channel out of the merge (its × in the merge's **⚙ › Channels**) and show it in its own grey panel. The caption calls it "Cy5 (grey)" in a merge, and Methods says it is shown "in greyscale". Rename it under **Export › Legend key › Channel names** (task 7) like any other channel.
+**Four channels.** A far-red file (`_Cy5.tif`, Alexa 647) is shown in grey, on its own panels and in merges, with the chip **Cy5**. Its own panel is captioned by its channel, "(D) Cy5 (greyscale).", or "(D) MAP2 (greyscale)." once you name the channel MAP2. Merging DAPI, GCaMP6s, mCherry and Cy5 gives the toast "… merged into A (blue + green + magenta + grey)". The compliance check then warns on **Channels per merge**: "A (4) — QUAREP-LiMi checklist: at most 3 channels in a merge, preferably 2; show the rest as separate greyscale panels". If your journal follows that checklist, leave the fourth channel out of the merge (its × in the merge's **⚙ › Channels**) and show it in its own grey panel. The caption calls it "Cy5 (grey)" in a merge, and Methods says it is shown "in greyscale". Rename it under **Export › Legend key › Channel names** (task 7) like any other channel.
 
 ## 3. Match display ranges in camera counts
 
@@ -67,7 +68,7 @@ To remove the hidden source panels for good, use **🗑 Delete hidden panels…*
 1. Click the merge panel on the canvas (D).
 2. Open **Check** (it starts collapsed: click its heading) and click **⧉ Add linked inset…**. The dialog title says "⧉ Inset of D"; check it names the panel you meant. Right-clicking the panel and choosing **⧉ Add linked inset…** opens the same dialog.
 3. Drag a box on the picture, or type the region under **px**: **X** `300`, **Y** `80`, **W** `128`, **H** `128`, pressing <kbd>Tab</kbd> to go from one field to the next. The line under the picture says how the region will print. With no journal or printed width chosen yet, the test read "region 128×128 px, prints at about 41 ppi in a cell like its panel's — under 300: 300 ppi would need a region 938 px wide, more than the 512 px image — the cell prints too large for a zoom; choose a narrower printed width … or a journal's column". A zoom always enlarges its pixels; if your journal checks resolution, choose the journal (task 8) before you size the region.
-4. Click **⧉ Add inset**. The inset is placed right after its parent, and an outline with the inset's letter appears on the parent. An inset of a panel in the middle of a row (a channel, not the merge at the row's end) would push the rest of the row along, so when the grid has a free cell the dialog shows **Put it** › **in the first free cell (no panel moves)**, and that is the default; the toast then reads "Inset … placed in the first free cell — no other panel moved". Choose **right after its panel** to keep it beside its parent.
+4. Click **⧉ Add inset**. The inset is placed right after its parent, and an outline with the inset's letter appears on the parent. An inset of a panel in the middle of a row (a channel, not the merge at the row's end) would push the rest of the row along, so when the grid has a free cell the dialog shows **Put it** with the cell named, for example **in the first free cell: after E, row 2 (no panel moves)**, and that is the default; the toast then reads "Inset … placed in the first free cell — no other panel moved". Choose **right after its panel** to keep it beside its parent.
 5. Repeat for the other merge (H).
 6. In **Arrange**, set **Columns** to `5` and **Rows** to `2`, then click **🔤 Relabel A, B, C…**. Each row now ends merge | zoom.
 
@@ -98,7 +99,7 @@ The tags on the panels, the legend key and the legend text use one name per chan
 
 ## 9. Channel key and export
 
-1. In **Export**, tick **Place the key on the figure**. The key goes into free space (a margin, an empty cell or a free corner), never over a panel, letter or heading. This figure has none, so a margin grows to make room (here the right one; under a tall grid it is the bottom one, with the key in a row under the panels) and a toast says so: "The legend key needed free space, so the right margin grew from 16 to 162 px — it sits there without covering anything." (at eLife's 183 mm).
+1. In **Export**, tick **Place the key on the figure**. The key goes into free space (a margin, an empty cell or a free corner), never over a panel, letter or heading. This figure has none, so a margin grows to make room and a toast says so. At a journal's fixed width a wider right margin would shrink every panel, so the key goes in a row under the panels and the bottom margin grows: "The legend key needed free space, so the bottom margin grew from 16 to 48 px — it sits there without covering anything." (at eLife's 183 mm; the right margin stays 16). With no printed width set, the right margin grows instead.
 2. To put it somewhere else, choose a place in the **Where** menu beside the switch: **Free space**, **Top right**, **Top left**, **Bottom right**, **Bottom left**, **Right edge** or **Below**. You can also drag it. The compliance check's **Legend key on the figure** row says whether it covers anything.
 3. Click **⬇ Download key** for the standalone key file. It is written in the format of your last export (the button shows which, e.g. "⬇ Download key (PNG)").
 4. Under the caption helper, **Legend text starter** reads "DAPI (blue); GFP (green); Membrane (magenta)." Copy it into your legend. A channel shown in grey on its own panels and in colour in the merges is one entry: with both GFP panels set to **⚙ › Fluorescence LUT › Off**, it read "DAPI (blue); Membrane (magenta); GFP (greyscale; green in merges)."
@@ -117,6 +118,31 @@ A reviewer asks for a more representative field. Swap the files and keep everyth
 4. The inset follows its merge and shows the new field. The **Display ranges by channel** row still passes, and an untouched caption keeps the ranges.
 
 Pick 16-bit files: an 8-bit file (a PNG, a JPEG) cannot hold a range in counts, and the toast says "crop and label kept, but display range 400–12000 (native values) cannot be kept: the new file has no 16-bit samples…". Press <kbd>Ctrl/⌘+Z</kbd> and pick the TIFF.
+
+## 11. Time-lapse frames and OME-TIFF pages
+
+Frames of one time-lapse can carry their time onto the figure, read from the files and not typed.
+
+1. Add the frames. A multi-page OME-TIFF adds one panel per page, and each row in **Images** says which page it is and when it was taken: "p 3/6 · t 20 min".
+2. Open **Look**. Under **Panel tags**, click **⏱ Tag from acquisition time**. Each panel whose file carried a time is tagged with the time since the earliest one: "Tagged 2 panels 0 min … 20 min (TIFF DateTime) · 1 carried no time". The unit follows the span (s, min or h).
+3. The caption gives each frame its time: for two phase frames 20 minutes apart it read "(A) 0 min, grayscale. … (B) 20 min, grayscale. …". A merge whose tag reads "Merge" gets its time too. For frames timed by OME-TIFF DeltaT or an ImageJ frame interval, **✎ Write Methods paragraph** adds "Panels A and B are frames of a time-lapse at 0 min and 20 min after the first (times from the files’ OME-TIFF DeltaT metadata)."
+4. To merge the channels of each time point, tick that time point's pages in **Images** and click **⊕ Merge**, one time point at a time. The merge keeps its page in the panel history ("(page 3 of 4)").
+
+**Limits.** The times come from the file: OME-TIFF DeltaT, an ImageJ frame interval, or the TIFF DateTime tag. Panels with no time are left alone and counted. Files that record time differently (some relative, some absolute) have no common zero and nothing is tagged: "These panels record their times differently (some relative, some absolute) — no common zero, so nothing was tagged". The Methods sentence is written for DeltaT and frame-interval times only, not for DateTime tags. There is no "merge every time point" button yet. Step 2 was replayed on two TIFFs with DateTime tags; the OME page labels and the Methods sentence are checked by the app's own tests (`tests/ux6-calib.spec.js`), not replayed here.
+
+> **Tip:** tag first, then set **Columns** to the number of frames: the row reads as a time axis with no typing.
+
+## 12. A field from another camera or another day
+
+Display ranges are kept in camera counts, so they only carry between files from one set-up. When a replacement comes from another camera, FigureLab says where the kept settings no longer fit:
+
+- **The kept range saturates the new file.** The replace toast says so ("100 % of the new file’s pixels are above White (2600) — it reads 2800–7600, so the kept range saturates it"), and the compliance check's **Adjustment sanity** row reads "display range saturates the picture — A: 100 % of pixels at or above White (2600; the file reads 2800–7600)". Set that panel's **Black pt** and **White pt** for the new camera by hand, and say in the legend that the row was acquired separately.
+- **The new base of a merge is another size.** **⇄ Replace image…** on a merge swaps its first channel only. If the new file has other pixel dimensions, the toast names the mismatch ("1 channel overlay of the old field is 256×256 px and the new picture 128×128 px — another field at another pixel size, stretched over it") and a **Merge channels match** row appears in the compliance check until you swap each remaining channel with **⇄** in **⚙ › Channels**.
+- **A kept pixel size.** A same-size replacement takes the new file's own pixel size. If the new file has none that can be read, the old one is not kept silently; see [Replace a picture and keep its calibration](phage-and-microbiology.md#2-calibrate-the-tem-from-its-burned-in-bar) in the phage guide.
+
+**Limit.** **≡ Sync by channel** matches panels by channel name only: it will copy a range from one camera's GFP panels to another's. Sync within one acquisition, not across them.
+
+These strings are checked by the app's own tests (`tests/ux6-calib.spec.js`, fluor6-02 and fluor6-03).
 
 ## Tips
 
@@ -138,6 +164,9 @@ Pick 16-bit files: an 8-bit file (a PNG, a JPEG) cannot hold a range in counts, 
 - **The caption still names a channel by its old name.** Check that panel's **⚙ › Caption note**: a note you typed yourself is kept when the channel is renamed. Retype or clear it.
 - **A merge still shows the old field after ⇄ Replace image.** Replace swaps its first channel only; swap the others with **⇄** in its **⚙ › Channels**.
 - **A replace toast says the display range "cannot be kept".** The new file is 8-bit. Undo and pick the 16-bit TIFF.
+- **A panel that should have a scale bar says "⚠ calibrate".** Its file carried no pixel size FigureLab could trust: only a print resolution, or an ImageJ description with no unit (see *You need*). Type the µm/px in **⚙ › Scale bar**.
+- **🔍 Auto-detect refuses a burned-in bar.** "A label box was found in the bottom half of the image, but not a bar inside it that could be measured": the scanner's label box was found, but no clean bar in it. Use **🔬 Calibrate from image** and draw along the bar yourself.
+- **A row from another camera looks washed out or black after ⇄ Replace.** The kept range was set in the old camera's counts; see task 12.
 - **A channel tag fails Text contrast.** Click the row's **Auto contrast**: the tag gets a dark chip and keeps its colour.
 
 More in [troubleshooting.md](troubleshooting.md).

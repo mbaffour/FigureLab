@@ -821,5 +821,45 @@ const { step, expect, btn } = L;
     return `"${tk.split(' — ')[0]}"; key under the panels, ${g.rows} entries in one row`;
   });
 
+  // ---------------------------------------------------------------- Round 6: names, times, pixel sizes
+  const rods = (seed) => { let s = seed >>> 0; const rnd = () => (s = (1664525 * s + 1013904223) >>> 0) / 4294967296;
+    const R = Array.from({ length: 14 }, () => ({ x: 20 + rnd() * 216, y: 20 + rnd() * 216, a: rnd() * Math.PI }));
+    return (x, y) => { let v = 600; for (const r of R) { const dx = x - r.x, dy = y - r.y, u = dx * Math.cos(r.a) + dy * Math.sin(r.a), w = -dx * Math.sin(r.a) + dy * Math.cos(r.a); if (Math.abs(u) < 14 && Math.abs(w) < 4) v += 2200; } return v; }; };
+
+  await step(T, '21. (new figure) Phase, a named dye and a time: _Phase is Phase and _FM4-64 stays FM4-64 under 🎨 Auto-channels; two frames with a TIFF DateTime 20 min apart › Look › ⏱ Tag from acquisition time tags them 0 min and 20 min, and the caption gives each its time', async () => {
+    await p.keyboard.press('Escape');
+    await btn(T, '✕ New').click(); await btn(T, /^Confirm/).click(); await p.waitForTimeout(500);
+    const files = [
+      L.writeTiff16(path.join(inp, 'C1-MG1655_t00_100x_Phase.tif'), 256, 256, rods(1), { umPerPx: 0.065, dateTime: '2026:11:20 10:00:00' }),
+      L.writeTiff16(path.join(inp, 'C1-MG1655_t20_100x_Phase.tif'), 256, 256, rods(2), { umPerPx: 0.065, dateTime: '2026:11:20 10:20:00' }),
+      L.writeTiff16(path.join(inp, 'C3-MG1655_t20_100x_FM4-64.tif'), 256, 256, rods(2), { umPerPx: 0.065 }),
+    ];
+    await L.pickFiles(T, p.getByText('Drop or click to add images'), files);
+    await p.waitForFunction(() => images.filter(Boolean).length === 3 && images.every(im => im.img && im.img.complete), null, { timeout: 60000 });
+    await p.waitForTimeout(600);
+    await btn(T, '🎨 Auto-channels').click(); await p.waitForTimeout(600);
+    const chips = await p.locator('#img-list .f-chan-chip').allTextContents();
+    expect(chips.join(',') === 'Phase,Phase,FM4-64', 'chips ' + chips);
+    await L.openSection(T, 'Look'); await L.toasts(T);
+    await btn(T, '⏱ Tag from acquisition time').click(); await p.waitForTimeout(600);
+    const t = await L.toasts(T);
+    expect(/^Tagged 2 panels 0 min … 20 min \(TIFF DateTime\) · 1 carried no time/.test(t), t);
+    const cap = await p.evaluate(() => { render(); return _captionText(); });
+    expect(/\(B\) [^.]*20 min/.test(cap), cap.slice(0, 300));
+    return `chips ${chips.join(', ')}; toast "${t}"; caption "${cap.slice(0, 140)}"`;
+  });
+
+  await step(T, '22. A TIFF that carries only a print resolution (118.11 px per cm, i.e. 300 dpi) is not taken as calibrated: the toast gives the value, and the row asks for a calibration', async () => {
+    const file = L.writeTiff16(path.join(inp, 'HE_section_300dpi.tif'), 256, 256, rods(5), { resPerCm: 118.11 });
+    await L.toasts(T);
+    await L.pickFiles(T, p.getByText('Drop or click to add images'), [file]);
+    await p.waitForFunction(() => images.filter(Boolean).length === 4, null, { timeout: 60000 }); await p.waitForTimeout(600);
+    const t = await L.toasts(T);
+    expect(/its pixel size could not be read \(only a resolution tag, 118\.11 px per cm, which print programs write too — if it is the pixel size, 84\.67 µm\/px\) — set the µm\/px in ⚙/.test(t), t);
+    const um = await p.evaluate(() => images[3].umPerPx || 0);
+    expect(!um, 'calibrated at ' + um);
+    return `toast "…${t.slice(t.indexOf('its pixel size'))}"; µm/px empty`;
+  });
+
   await L.finish(T);
 })();
