@@ -1,4 +1,4 @@
-// Verifies docs/guides/_new/gridlabels.md (row and column labels for a picture's own grid)
+// Verifies "Row and column names" in docs/guides/phage-and-microbiology.md (labels for a picture's own grid)
 // through the visible UI: a synthetic spot-titre plate is drawn on every run, labelled
 // through ▦ Label rows & columns…, and the export, caption and check are read back.
 'use strict';

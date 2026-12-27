@@ -306,7 +306,13 @@ const { step, expect, btn } = L;
     const c = fs.readFileSync(rulerCsv, 'utf8');
     expect(/,capsid,A,measured,/.test(c) && /,tail,A,measured,/.test(c), 'CSV lacks named rows');
     await L.shot(T, 'phage-rulers', sec, { doc: false });
-    return `capsid ${cap[1]} ± ${cap[2]} nm (true ${TRUE_CAPSID}), tail ${tail[1]} ± ${tail[2]} nm (true ${TRUE_TAIL.toFixed(1)}); ${path.basename(rulerCsv)}`;
+    // round 6 (phage6-08): named rulers reach the caption and Methods while they are on the figure
+    const rc = await p.evaluate(() => ({ cap: _captionText(), meth: generateMethodsParagraph() }));
+    const capM = rc.cap.match(/capsid [\d.]+ ± [\d.]+ nm and tail [\d.]+ ± [\d.]+ nm \(mean ± SD, n = 3\)/);
+    expect(capM, 'caption lacks the named rulers: ' + rc.cap.slice(0, 400));
+    const methM = rc.meth.match(/Lengths in panel A \(capsid and tail\) were measured in FigureLab with a ruler[^.]*\./);
+    expect(methM, 'Methods lacks the rulers: ' + rc.meth.slice(0, 400));
+    return `capsid ${cap[1]} ± ${cap[2]} nm (true ${TRUE_CAPSID}), tail ${tail[1]} ± ${tail[2]} nm (true ${TRUE_TAIL.toFixed(1)}); ${path.basename(rulerCsv)}; caption "${capM[0]}"; Methods "${methM[0]}"`;
   });
 
   // ISSUES.md "Ruler labels stick out of a panel after its span shrinks": span back to 1 × 1
