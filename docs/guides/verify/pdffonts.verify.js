@@ -1,4 +1,4 @@
-// Verifies docs/guides/_new/pdffonts.md through the visible UI: the Save dialog's two ways to
+// Verifies "Embed the figure's fonts in the PDF" in docs/guides/journal-submission.md through the visible UI: the Save dialog's two ways to
 // embed the figure's font, picking font files through the real file chooser, the toast and
 // the dialog's report, the saved PDF's fonts (embedded subset TrueType), the ⌘K entries, and
 // the Font row of a journal's compliance check.
