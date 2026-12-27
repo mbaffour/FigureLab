@@ -13,7 +13,7 @@ A stacked blot panel (target blots, a loading control and a total-protein stain,
 - The marker sizes of your ladder, top to bottom.
 - The lane order: which condition is in which lane.
 
-This guide was checked step by step on synthetic 16-bit blots by `verify/western-blot.verify.js`, and the replicate and typed-value sections on a second test figure (one blot with three WT and three R42P lanes and its loading control).
+This guide was checked step by step on synthetic 16-bit blots by `verify/western-blot.verify.js`, and the replicate and typed-value sections on a second test figure (one blot with three WT and three R42P lanes and its loading control). The co-IP section and task 12 each have their own generated blots (steps C.1–C.5 and G.1–G.6).
 
 ## 1. Bring in the scans and stack them
 
@@ -42,7 +42,7 @@ On the test blots, Level found 1.3°, −0.7° and 0.7° for true tilts of 1.2°
 2. Check what it found: the number of lanes, "dark on light" for a blot, and lanes marked *inferred* where a lane has no signal (a knock-out lane). Drag a lane edge if one is wrong.
 3. **Ladder lane**: pick the ladder's lane. The box beside it starts with a default ladder (`250,130,100,70,55,35,25`); replace it with the sizes of the markers visible in the crop, top to bottom, e.g. `75, 50, 37`, and click **Fit**. It needs at least three markers; with two it says "At least 3 ladder markers are needed for a molecular-weight fit".
 4. **Reference lane**: the lane every ratio is relative to (e.g. WT + inducer).
-5. **Loading control**: pick the loading-control panel. Choose **Loading band(s)** for a housekeeping band, or pick the stain's panel and **Total protein (whole lane)**, which JBC and ASBMB ask for. The table gains **÷ LC** and **÷LC rel ref** columns. For a phospho-protein over its total protein, see [Phospho over total](#phospho-over-total-pakt--total-akt) below.
+5. **Loading control**: pick the loading-control panel. Choose **Loading band(s)** for a housekeeping band, or pick the stain's panel and **Total protein (whole lane)**, which JBC and ASBMB ask for. The table gains **÷ LC** and **÷LC rel ref** columns. For a phospho-protein over its total protein, see [Phospho over total](#phospho-over-total-pakt--total-akt) below; for a co-IP over its bait, see [A co-IP](#a-co-ip-prey--bait-and-the-igg-chains).
 6. Click **⬇ CSV** to save the band table (`…-panelA-densitometry.csv`). **⬇ Lane profiles CSV** saves each lane's signal and background.
 7. Repeat for each target blot, with the same reference lane and loading control. A blot without them is left out of the chart (task 6).
 8. Opened the dialog on the wrong panel? **✕ Remove analysis** takes the analysis off it, with its MW labels ("Lane analysis removed from panel B (Ctrl/⌘+Z brings it back)").
@@ -57,11 +57,30 @@ A phospho-protein is usually shown over its own total protein, probed on a secon
 
 1. Add the phospho blot, the total blot and a loading control (GAPDH) as in task 1.
 2. Click the phospho strip and open **⫼ Lanes & bands** (⌘K `densitometry`). Set the **Ladder lane** with its sizes and click **Fit** (step 3 above), then the **Reference lane**.
-3. **Loading control**: pick the total-AKT blot's panel, and in the menu beside it choose **Another target (phospho/total)**. Each band is divided by the total blot's paired lane (lanes are paired by order), read as the summed volume of that lane's bands, not only the band at your band's height. The dialog says so: "Normalised to another target, AKT_total (panel B) (a phospho/total ratio: each band ÷ that blot's band volume in the paired lane) … It is no loading control: show one as well where the journal asks."
+3. **Loading control**: pick the total-AKT blot's panel, and in the menu beside it choose **Another target (phospho/total)**. Each band is divided by the total blot's paired lane (lanes are paired by order). When that lane holds one band, that band is the denominator. When it holds bands at two or more places, the default is their sum and the dialog flags it until you choose under **Divide by** (see [A co-IP](#a-co-ip-prey--bait-and-the-igg-chains)). The dialog says what is divided by what: "Normalised to another target, AKT_total (panel B) (a phospho/total ratio: each band ÷ that blot's band volume in the paired lane) … It is no loading control: show one as well where the journal asks."
 4. **📊 Chart these values**. The Y title, caption and Methods name the ratio: "Band volume ÷ AKT_total, relative to lane 3" (the total blot is named by its file); type your own **Y title** (`pAKT / total AKT`) if you like.
 5. Under EMBO J, the compliance report's **Loading control** row (ℹ) says "A is normalised to another target, AKT_total (panel B) (a phospho/total ratio), not to a loading control", so show the GAPDH strip as well.
 
 On a test pair (pAKT 0.3 / 1 / 0.6 / 1.2 / 0.2 / 0.8 over total AKT 0.6 / 1 / 1 / 1 / 0.5 / 1), the ratios relative to lane 3 came out within 0.01 of 0.5 / 1 / 0.6 / 1.2 / 0.4 / 0.8.
+
+### A co-IP (prey ÷ bait), and the IgG chains
+
+In a co-IP the prey blot is divided by the bait blot of the same IP. The bait strip nearly always holds more than the bait: the IgG heavy chain (about 50 kDa) or light chain (about 25 kDa) of the IP antibody is in every lane. Summing the lane would divide by the antibody as well.
+
+1. Analyse the prey strip (ladder, **Reference lane**). Under **Loading control** pick the bait strip's panel and **Another target (phospho/total)**.
+2. Read the line under the lane positions. With two bands per lane on the bait strip it warns: "⚠ Lanes 2–7 of panel B hold 2 bands (at Rf 0.30 and Rf 0.62) and every band is summed as the denominator — in a co-IP the IgG heavy or light chain is one of them; pick the band to divide by under Divide by in ⫼ Lanes & bands (or “every band (summed)” if that is right)."
+3. Open the **Divide by** menu that has appeared beside the loading control. It lists the bait strip's bands by position: **Divide by: auto — every band summed ⚠ several bands per lane**, **Divide by every band (summed)**, **Divide by the band at Rf 0.30 (lanes 2–7)**, and **Divide by every band except the band at Rf 0.62 (lanes 2–7)**.
+4. Pick the bait: **Divide by the band at Rf 0.30**. Use **every band except** the IgG chain when the bait runs at different sizes in different lanes (a truncation mutant), so that no single position finds it in every lane.
+5. Check the band table's **÷ by** column: it shows each lane's denominator. The CSV has the same number as `norm_denominator`, and its header, the caption and Methods name the choice ("lane value = …", "÷ panel B: …").
+6. Click **📊 Chart these values** (or leave the linked chart to update itself).
+
+Until you choose, the chart is marked "⚠ check the densitometry", the caption carries "[⚠ Check before submitting: …]" and the compliance check's **Charts from densitometry** row fails with the same sentence. An "every band except" choice that still leaves bands at two places is flagged too: "⚠ Divide by is every band except the one at Rf 0.74 of panel B, but lanes 2–7 still hold bands at 2 other places (at Rf 0.30 and Rf 0.62), so they are divided by their sum while other lanes are divided by one band".
+
+On the test co-IP (prey 0.2 / 1 / 0.3 / 0.6 / 0.15 / 1.2 over bait 1 / 1 / 0.5 / 1 / 1 / 1.2, an IgG band in every lane), **Divide by the band at Rf 0.30** gave the true prey ÷ bait ratios relative to lane 3 (0.2 / 1 / 0.6 / 0.6 / 0.15 / 1.0, each within 0.05 + 5 %). Summed with the IgG band, the lane with the half-loaded bait read 0.45 where 0.60 is true, and the last lane 1.06 for 1.00: this is the error the flag is there to catch.
+
+**Limits.** Bands are matched across lanes by position (Rf), not by size, so a bait that shifts between lanes needs "every band except". The choice is saved with the figure and comes back after a reload or an autosave restore. A figure saved by an older version, with a pairing made before **Divide by** existed, is flagged in the same way and its menu lists the bands.
+
+> **Tip:** run an IgG-only or beads-only lane. It shows you which band is the antibody chain before you choose what to divide by.
 
 ### A doublet (pERK1/2, p44/p42)
 
@@ -70,7 +89,7 @@ Some proteins run as two close bands: ERK1/2 (p44/p42), and often AKT, STAT or S
 1. Analyse the blot as above (ladder, reference lane, loading control). Under the lane positions the dialog says what it found and what it did, for example "The doublet at 41.6–43.6 kDa was split into two bands in lanes 5–10 and read as one band in lanes 2–4 and 11–16 — counted as one band (both summed) in every lane." **Count the doublet as one band** beside it is ticked, and the band table marks those rows *doublet, both bands*. **Band to chart** reads "…, a doublet: both bands summed in every lane", and the caption, Methods and CSV say how the doublet was measured.
 2. To chart one band of the pair instead, untick **Count the doublet as one band**: every lane is then cut at the valley into two bands ("counted as two bands in every lane"). Pick the band under **Band to chart**.
 3. If one lane still holds a different number of bands there (you deleted one half by hand, say), the line names it ("lane 7 holds a different number of bands there — check it on the lane profile"), and so do the chart's dialog and the compliance check. Fix it on the lane profile, or click **✓ These lanes are right** if it is meant.
-4. With **Another target (phospho/total)**, the total blot is read as its whole lane, both bands of its doublet together; summing the doublet on the phospho blot as well keeps the ratio like for like.
+4. With **Another target (phospho/total)**, the total blot's doublet is two bands in a lane, so the dialog asks what to divide by: choose **Divide by every band (summed)** to read both bands of the total doublet together; summing the doublet on the phospho blot as well keeps the ratio like for like.
 
 On a test pERK1/2 ÷ total ERK1/2 time course (15 lanes, the doublet split in 6 of them), the summed ratios relative to lane 2 came out within 6 % of the truth in every lane.
 
@@ -97,7 +116,7 @@ A row of names (not + and −) also names the lanes when you chart them, and a l
 
 1. In the **⫼ Lanes & bands** dialog, check the **Band to chart** menu beside **📊 Chart these values**. By default each blot is charted at the largest band in its reference lane, for example "Band to chart: auto — at 40.3 kDa (the largest band in reference lane 3)". If that is not your protein (a nonspecific band is stronger), pick your band from the menu ("Band to chart: lane 3 band 1, at 44.8 kDa"). Every lane is measured at that position; a lane with no band there is "n.d.".
 2. Click **📊 Chart these values**. A chart panel is added to the grid, with a toast such as "Charted 6 lanes × 1 panel: Band volume ÷ total protein, relative to lane 3; Panel A: the band at 40.3 kDa (the largest band in reference lane 3); a lane with no band there is n.d. … Linked — a re-analysis updates it. Panel E in the grid." The n.d. clause appears only when a lane is n.d.
-3. Every analysed target blot with the same normalisation becomes one series. Loading controls and the total-protein stain are not charted. A blot without the same reference lane and loading control is left out, and the toast names it: "left out Panel B (no loading control and no reference lane)". Set them on that blot, then open **⫼ Lanes & bands** on a blot already in the chart (strip A) and click **📊 Chart these values** again: the same chart is updated ("Updated the linked chart (panel E): …"), now with both blots.
+3. Every analysed target blot with the same normalisation becomes one series. Loading controls and the total-protein stain are not charted. A blot without the same reference lane and loading control is left out, and the toast names it: "left out Panel B (no loading control and no reference lane)". Set them on that blot and click **📊 Chart these values** there, or in the dialog of a blot already in the chart: either way the one chart is updated ("Updated the linked chart (panel E): …"), now with both blots. No second chart is made.
 4. Double-click the chart panel (or its **⚙ › 📊 Edit chart data and style…**) to open the **📊 Chart** dialog. The data box holds the plotted values, one column per blot; n.d. lanes are empty. Leave the numbers as they are: typing over them unlinks the chart (task 11).
 5. Under **Names & colours**, type a display name in each **shown as** box: the lanes (`Lane 2` → `WT −`, `Lane 3` → `WT +`, …) and the blots (`Panel A` → `PhoA`). The bars are named "Lane 2", "Lane 3", … until you do, unless a lane table row of names named them (task 7). A blot keeps the name it was charted under, even after you clear its letter (task 8). Click **Apply**. The default Y title ("Band volume ÷ total protein, relative to lane 3") is set on two lines when it is longer than the plot; type your own under **Y title** if you like.
 6. A change of reference lane, loading control or band in **⫼ Lanes & bands** updates the chart by itself. A Y title FigureLab wrote follows the change. One you typed is kept, and flagged until you look at it. On the test, switching the loading control from total ERK1/2 to GAPDH (**Loading band(s)**) gave the toast "Linked chart: ⚠ its Y title “pERK1/2 / total ERK1/2” was typed for “Band volume ÷ ERK1/2, relative to lane 2” — the values are now “Band volume ÷ the loading control, relative to lane 2”; edit the title, or ✓ Y title is right in the chart's dialog", and the chart's dialog, the caption and the compliance check say so too. Edit the title, or click **✓ Y title is right** in the chart's dialog.
@@ -117,18 +136,29 @@ A lane-table row that named the lanes keeps naming them: renaming a cell later (
 
 Lane names on a densitometry chart belong to that chart: naming Lane 2 "WT" there is not a figure-wide sample name, so it does not rename Lane 2 on another blot's chart.
 
+### Replicates on separate gels
+
+When each replicate is its own blot (three gels, the same lanes on each), analyse every blot the same way: the same lanes, **Reference lane** and loading control.
+
+1. **📊 Chart these values** draws one series per blot (`Panel A`, `Panel B`, `Panel C`).
+2. In the chart's dialog, under **Names & colours**, give the three blots one **shown as** name (`OmpC`). They are pooled as one sample: one bar per lane, mean ± SD of the three blots, with the points.
+3. For the numbers, click **⬇ Replicate summary CSV** in **⫼ Lanes & bands** ([Replicate summary](#replicate-blots-mean--sem-in-one-csv) below).
+4. To show only one representative blot, hide the others with the eye icon in **Images**. They stay behind the chart: the S1 dialog lists each as "“rep2_….tif” (hidden)", ticked, with "hidden, but chart B is drawn from it"; the submission package keeps its densitometry CSV in `source-data/`; and the caption and Methods name it by its file, not by a letter the figure does not print.
+
+Pooled blots must be measured alike. If one is charted at a different band, or divided by something else, the chart is flagged and says which: "“Prey/bait” pools panel A, panel C and panel E as one sample (mean ± SD), but panel C is charted at 25.0 kDa, the others at 32.0 kDa", or "they are divided by different things: panel A ÷ panel G, panel C ÷ panel D, panel E ÷ panel F".
+
 ## 8. Letters
 
 1. To make the stack one panel, clear the letter in the label box of each strip after the first (the small box in its row of the image list).
 2. Type `B` in the chart's label box.
-3. To name each strip by its antibody, open **Arrange** and tick **Row labels** (untick **Column labels** if it is on). A box appears per grid row: type the antibody in each strip's box (`pERK1/2`, `ERK1/2`, `GAPDH`) and clear the chart's box (it starts as "Row 4"). The names print beside the strips. An unlettered strip is then named by its row label everywhere else too: the chart's Y title reads "Band volume ÷ ERK1/2, relative to lane 2", and the reports say "the ERK1/2 strip".
+3. To name each strip by its antibody, open **Arrange** and tick **Row labels** (untick **Column labels** if it is on). A box appears per grid row: type the antibody in each strip's box (`pERK1/2`, `ERK1/2`, `GAPDH`) and clear the chart's box (it starts as "Row 4"). The names print beside the strips, turned 90° and centred on their row. A name longer than its strip is tall runs into the next one; tick **Row labels horizontal** (under **Row labels**) and the names are written across, beside their strips, in a column as wide as the longest name. The compliance check's **Text over text** row names labels that overprint and offers the same switch as a button (**Row labels horizontal**). An unlettered strip is then named by its row label everywhere else too: the chart's Y title reads "Band volume ÷ ERK1/2, relative to lane 2", and the reports say "the ERK1/2 strip".
 
 ## 9. Journal and printed width
 
 1. Press <kbd>⌘K</kbd>, type the journal (`embo`, `jbc`, `nature` …) and press <kbd>Enter</kbd> on **Journal: …**. The toast lists what it set, for example "EMBO J preset applied — printed width 180 mm (EMBO J allows up to 180 mm), Helvetica letters, 600 DPI — letters 10.4 pt, headings 8 pt, text 7 pt, lane table with the headings". Some presets set no width: JBC's toast reads "JBC figure guide applied — no printed width set — JBC’s data-presentation page states none …: pick the column width from JBC’s author instructions under Export › Printed width". No entry in that list is labelled JBC: read the width in JBC’s instructions and pick the entry with that number (a 7-inch figure is **177.8 mm (7 in) — widest (ASM)**).
 2. A one-column stack at a journal's full width prints very tall and its strips below 300 ppi: on the test figure, 180 mm gave a figure 323.4 mm tall and **Panel resolution** ✗ at 149 ppi. Choose a narrower width in **Export › Printed width** (here **87 mm — narrowest (EMBO J)…**). The toast warns that text now looks larger against the pictures: "Printed width 180 → 87 mm: text keeps its point size, so it is 2.07× larger against the pictures now…".
-3. Open **Check** and click **✓ Check journal compliance**. After the narrower width, the test figure's lane table printed at 4.3 pt and **Text size** failed ("Lane-table text prints at 4.3 pt…"). Click the row's **Lane tables to 7 pt** button: the lane table takes the figure's text size and the row passes.
-4. Read the blot rows. On the test figure at 87 mm: **Panel resolution** ✓ (lowest 308 ppi), **Printed height** 159.3 mm ✓, **MW markers** ✓ ("A: 3 markers, above and below every analysed band"), **Charts from densitometry** ✓ (linked and current), and, under EMBO J, two notes: **Loading control** (EMBO J asks for it on the same blot) and **Uncropped originals**, with an **S1…** button (task 10). Other journals show the rows their own guides ask for. **Panel labels** warns "2/5 panels labelled" because the stack is one panel with one letter (task 8); leave it. **Text contrast** on the letters: see [journal-submission.md](journal-submission.md).
+3. Open **Check** and click **✓ Check journal compliance**. The lane table and the MW labels keep their point size through a preset and a narrower width (on the test figure both print at 7 pt, the figure's text size, at 180 mm and at 87 mm), so **Text size** has nothing to fix here.
+4. Read the blot rows. On the test figure at 87 mm: **Panel resolution** ✓ (lowest 308 ppi), **Printed height** 161.6 mm ✓, **MW markers** ✓ ("A: 3 markers, above and below every analysed band"), **Charts from densitometry** ✓ (linked and current), and, under EMBO J, two notes: **Loading control** (EMBO J asks for it on the same blot) and **Uncropped originals**, with an **S1…** button (task 10). Other journals show the rows their own guides ask for. **Panel labels** warns "2/5 panels labelled" because the stack is one panel with one letter (task 8); leave it. **Text contrast** on the letters: see [journal-submission.md](journal-submission.md).
 
 A lane-table row prints at one size, the size its tightest cell needs. If a row's labels are too long for their lanes (here `Parkin WT`, `Parkin R42P` in a strip one column of three wide, under Nature), they are drawn smaller and **Text size** fails ("some lane-table text is drawn smaller than its table’s size to fit its lanes … 3.2 pt"). Its **Widen A** button gives the strip the whole row of the grid ("Panel A now spans all 3 columns, so its lanes are wider — Ctrl+Z undoes it"); after it the row passed at 6.7–7.0 pt. Shorter names also work.
 
@@ -167,6 +197,79 @@ If you apply typed numbers, the dialog reads "⚠ Not linked: typed by hand …"
 
 Double-click the chart: **↻ Link again** reads the current densitometry and links the chart again (Apply); on the test the re-probed lane 3 came back as 1.402 for a true 1.4, and the compliance row passed. **These are my own values** keeps your numbers and stops tying them to the blot.
 
+## 12. More from the Lanes & bands dialog
+
+Five tools in **⫼ Lanes & bands** for marking the blot, correcting the lanes and checking the numbers. Each change is one undo step (**↶ Undo** in the dialog, or <kbd>Ctrl/⌘+Z</kbd>).
+
+### Rf from the well to the dye front
+
+By default Rf is measured against the crop: 0 at its top edge, 1 at its bottom. To report the standard Rf (0 at the well, 1 at the dye front):
+
+1. In the **Rf anchor — well … front …** row, type where the well and the dye front sit, each as a percentage of the crop height from the top (for example `5` and `95`).
+2. Click **Set**. The note beside the buttons changes from "· Rf: crop-relative" to "· Rf: well→front", and the **Rf** column is recalculated: with the well at 5 % and the front at 95 %, a crop-relative Rf becomes (Rf − 0.05) / 0.90. (On the test blot the band at Rf 0.501 sits midway, so it stayed 0.501.)
+3. **⬇ CSV** states the basis in its header: "# Rf = (y − well) / (dye front − well); well at 5% and dye front at 95% of the crop height (set by the user)".
+4. **Clear** goes back to the crop.
+
+**Limits.** The two positions are typed, not clicked on the image, and apply to the whole panel (one well line, one front). Values less than 2 px apart are refused: "The well and the dye front must be at least 2 px apart". With a fitted ladder the estimated kDa does not change; only the reported Rf does. Setting or clearing the anchor counts as a hand edit, so Methods then say "the result was then edited by hand".
+
+> **Tip:** if the well or the dye front is outside your crop, leave Rf crop-relative and report sizes from the ladder instead.
+
+### Values and boxes drawn on the blot
+
+![A blot strip with a yellow box around every detected band and each band's value, relative to the reference lane, printed under it](img/western-blot-values-on-bands.png)
+
+1. Pick what to print in the value menu: **Value: auto (best available)**, **÷ loading, rel. to reference lane**, **÷ loading control**, **÷ reference lane (fold)**, **% of lane**, **estimated kDa** or **volume (raw)**. Auto takes the most processed value the analysis has (the normalised ratio when there is a loading control and a reference lane, down to % of lane when there is neither).
+2. Click **▣ Place values on bands**. Each value is printed under its band, on the figure: "Placed 6 "÷ reference lane" values on panel A — 4 bands left blank (saturated or no partner) — drag any with ↖ Select". Here the four blanks are the ladder bands, which have no ratio.
+3. Click **▭ Place lane/band boxes** to outline every detected band: "Drew 10 band boxes across 7 lanes on panel A (saturated bands in red) — editable with ↖ Select".
+4. The labels and boxes are ordinary annotations tied to the panel: they move with it, export with the figure, and can be dragged or deleted with **↖ Select**. Placing again replaces the panel's set; it never stacks a second one.
+5. **✕ Remove overlay** takes this panel's values and boxes off ("Removed 16 overlay annotations from panel A").
+
+**Limits.** A value the analysis does not have cannot be placed: "No band carries a "÷ loading" value — pick a loading control first" (or "set a reference lane first", "fit the ladder first"). The labels are a snapshot: after a re-analysis, place them again. They are printed in black at 12 px with a white halo; change one like any text annotation. On narrow lanes three-decimal values from neighbouring lanes can touch, as in the picture: drag them apart, or print a shorter value (**% of lane**).
+
+> **Tip:** boxes on the figure are a quick way to show a reviewer exactly what was integrated; take them off before the final export if the journal wants clean blots.
+
+### Replicate blots: mean ± SEM in one CSV
+
+1. Analyse each replicate blot the same way (same lanes, reference lane and loading control).
+2. In any of their dialogs click **⬇ Replicate summary CSV**. The toast says what was pooled: "Replicate summary: 6 lanes × 3 blots (mean ± SEM) saved".
+3. The file (`figure-replicate-densitometry.csv`) has one row per lane with `n`, `mean`, `SD`, `SEM`, `CV` and one column per blot. Its header names the metric and the blots, and says how the statistics are computed: SD is the sample SD (n − 1), SEM = SD/√n, CV = SD/|mean|.
+
+On three test blots (lanes loaded 1 / 0.5 / 0.25 / 1 / 0.5 / 0.25 with scatter, relative to lane 2) the means came out within 0.02 of the true means and the SDs within 0.02.
+
+**Limits.** It needs at least two analysed blots: "A replicate summary needs at least 2 analysed blots of the same layout and normalisation; this figure has 1. Analyse each replicate blot, then try again." A blot with a different normalisation, or whose analysis is out of date, is left out and named in the header. Lanes are matched by their order, so the replicates must be loaded in the same order. The blots are named by panel (`Panel A`), not by file. The reference lane is 1 in every blot, so its SD is 0. FigureLab runs no statistical test, and the Methods paragraph does not mention the summary: write that sentence yourself from the CSV header.
+
+> **Tip:** for a bar chart of the same pooling, give the blots one **shown as** name in the chart (task 7); the CSV is for the table or the statistics program.
+
+### Check the linear range with a dilution series
+
+Band ratios mean something only where signal rises in proportion to the amount loaded. Load a dilution series of one sample on the gel and check it:
+
+1. Analyse the blot. Set the **Ladder lane**, so that it is not counted as a sample.
+2. In the box beside **⟂ Check linear range** type the relative amount loaded in each sample lane, left to right, separated by commas: `1,2,4,8,16,32` for a two-fold series.
+3. Click **⟂ Check linear range**. A line through the origin is fitted to band volume against amount. The toast gives R² and names the lanes that fall 15 % or more below the line: "Linearity of panel A: R² = 0.769 over 6 lanes — lane Lane 7 fall ≥15% below the line (saturating / out of linear range)" (a test series loaded 1 to 32 whose last lane had flattened). A series that holds reads "Linearity of panel B: R² = 1.000 over 6 lanes — linear across the series".
+
+**Limits.** One amount per sample lane, or it is refused: "Give one relative amount per lane: 3 typed for 6 sample lane(s) (the ladder lane is not counted)". At least three lanes with a band are needed. The line is fitted to every lane, the saturating ones included, so a flattened top lane also drags R² down for the rest: drop the highest load and check again to find where the range ends. The result is shown on the toast only: it is not written to the CSV, the caption, Methods or the compliance report, so note the R² and the range yourself.
+
+> **Tip:** keep the amounts you quantify inside the range the series shows to be linear; a ratio taken from a flattened band understates every difference.
+
+### Add, split, merge or delete a lane
+
+When detection gets a lane wrong, correct it instead of re-running with another lane count. The buttons act on the lane chosen in the **Lane profile** menu.
+
+1. **＋ Add lane** inserts a lane in the widest gap between lanes; drag its edges onto your lane in the preview.
+2. **⊟ Split lane** cuts the profile lane in two at its middle (two lanes detected as one).
+3. **⊞ Merge with next** joins the profile lane with the lane to its right (one lane detected as two).
+4. **✕ Delete lane** removes the profile lane (a scratch or the membrane edge taken for a lane).
+5. Bands are found again in every lane that changed. The **Reference lane** and **Ladder lane** stay on their lanes as the numbering shifts; deleting the ladder lane removes the size fit.
+
+On the test blot: lane 3 merged with lane 4 (7 → 6 lanes), split again (7), deleted (6), a lane added in the gap (7), and four presses of **↶ Undo** put the detected lanes back exactly.
+
+**Limits.** A split is always at the midpoint and an added lane always goes in the widest gap; drag the edges afterwards. **＋ Add lane** refuses when there is no room ("No room for a new lane there", "That overlaps an existing lane — move or delete a neighbour first"). Lane edits count as hand edits: Methods say "the result was then edited by hand", and a lane table placed earlier keeps its old columns until you open it again.
+
+> **Tip:** after any lane edit, look at the lane positions line ("Lanes at x: 1 79–170 · 2 192–282 …") to confirm each lane sits where you expect before you chart.
+
+Every step of this task is replayed in `verify/western-blot.verify.js` (steps G.1–G.6), on generated blots whose loads are known.
+
 ## Tips
 
 - Order of work: crop → analyse every target blot (ladder, reference lane, loading control) → MW labels → lane table → chart → letters → journal and width. MW labels and lane tables follow their panel through later layout changes, but the lane table needs the analysis to find the lanes.
@@ -175,6 +278,8 @@ Double-click the chart: **↻ Link again** reads the current densitometry and li
 - Analyse the loading control or total-protein panel as well if you want its own CSV; the target blot's dialog reads it either way, and it is never charted as a series.
 - <kbd>⌘K</kbd> reaches everything here by name: `batch crop`, `densitometry`, `lane table`. They act on the panel you clicked last; with none picked they ask **Which panel?**.
 - Phospho over total: **Loading control** › the total blot › **Another target (phospho/total)**, not **Loading band(s)**: the chart, caption and Methods then call it a ratio to that blot, and the compliance check does not take it for a loading control.
+- Co-IP: after **Another target**, choose the bait under **Divide by**; left on auto, the IgG chain is summed into the denominator and the figure is flagged until you choose.
+- A dilution series on the same gel settles whether your bands are in the linear range: **⟂ Check linear range** ([task 12](#12-more-from-the-lanes--bands-dialog)).
 - A doublet (pERK1/2): leave **Count the doublet as one band** ticked unless you mean to chart one band of the pair; the ratio is then the same reading in every lane.
 - Replicate lanes: give them one name (shown as, or a lane-table row of names) rather than typing their mean into the chart. Names keep the chart linked; typed numbers do not.
 - Before submitting, run the compliance check and add the legend key and caption: [journal-submission.md](journal-submission.md). More shortcuts: [tips-and-tricks.md](tips-and-tricks.md).
@@ -185,10 +290,12 @@ Double-click the chart: **↻ Link again** reads the current densitometry and li
 - **A lane is missing or doubled.** Drag the lane edges in the preview, or change the lane count and press **↻ Re-detect**. Lanes without signal are inferred from the lane spacing and marked *inferred*.
 - **The lane table columns are evenly spaced, not on the lanes.** The panel has not been analysed; open **⫼ Lanes & bands** on it first.
 - **The analysis opened on the wrong panel.** **✕ Remove analysis** in that dialog takes it off (one undo step); click the right strip and press <kbd>⌘K</kbd> `densitometry` again.
-- **Lane-table labels print under 5 pt after a narrower width.** Click **Lane tables to 7 pt** (the figure's text size) on the compliance report's **Text size** row; if long names are squeezed into narrow lanes, its **Widen** button, or shorter names.
-- **A blot is missing from the chart.** The toast named it as "left out": it has no reference lane or loading control, or not the same ones. Set them in its **⫼ Lanes & bands**, then click **📊 Chart these values** in the dialog of a blot already in the chart.
-- **A second chart appeared.** **📊 Chart these values** in a blot that was left out makes a new chart. Press <kbd>Ctrl/⌘+Z</kbd> and click it in the dialog of a blot already in the chart; that updates the existing one.
+- **Lane-table labels are drawn small.** The table keeps the figure's text size through presets and width changes; only names too long for their lanes are drawn smaller. Use the **Text size** row's **Widen** button, or shorter names.
+- **A blot is missing from the chart.** The toast named it as "left out": it has no reference lane or loading control, or not the same ones. Set them in its **⫼ Lanes & bands**, then click **📊 Chart these values** there: the existing chart is updated.
 - **A lane reads n.d. but has a band.** The band is not at the charted position. Check **Band to chart** in **⫼ Lanes & bands** and pick the right band.
+- **A co-IP or phospho/total ratio is too low in every lane, or the chart says "every band is summed as the denominator".** The blot you divide by holds more than one band per lane (an IgG chain, a doublet). Choose under **Divide by** in **⫼ Lanes & bands** ([A co-IP](#a-co-ip-prey--bait-and-the-igg-chains)).
+- **Row labels run into each other.** Tick **Arrange › Row labels horizontal**.
+- **A value label was left off a band.** **▣ Place values on bands** leaves a band blank when it has no such value: ladder bands have no ratio, and a saturated band is not quantified. The toast counts them.
 - **MW labels sit between the ladder bands after a revision.** The scan was replaced and not yet re-analysed. **↻ Update from densitometry** in the chart moves them onto the new ladder; or click **↕ Place MW labels on the ladder bands** again.
 - **Replicates of a doublet target jump (one lane much lower than its partners).** The doublet is read as two bands in some lanes and one in others. Check the doublet line in **⫼ Lanes & bands**: with **Count the doublet as one band** ticked every lane is read the same way; a lane it still names holds a different number of bands, so fix it on the lane profile ([A doublet](#a-doublet-perk12-p44p42)).
 - **The chart says "⚠ check the densitometry".** Something needs a look before the chart is called current: hand edits not carried over, a doublet lane that differs, or a typed Y title the values no longer match. Its dialog says which. The buttons that clear it are **✓ Checked** and **✓ These lanes are right** in **⫼ Lanes & bands**, and **✓ Y title is right** in the chart's dialog.

@@ -1060,5 +1060,258 @@ const LANE_X = [348.75, 798.75];          // two sample lanes along the band row
     return `toast "…${t.slice(t.lastIndexOf('Linked chart:'), t.lastIndexOf('Linked chart:') + 330)}"; compliance ✗ "${cr.note.slice(0, 200)}"; dialog "${n.slice(0, 200)}"; after ✓ Y title is right: ${cr2.icon}`;
   });
 
+  // ---------------------------------------------------------------- Round 6: a co-IP, and Divide by
+  // Prey strip (blot: HA): one band per lane. Bait strip (blot: FLAG): the bait at Rf 0.30 and the
+  // IgG heavy chain at Rf 0.62 in every lane; the bait of lane 4 is loaded at half.
+  const COIP = { prey: [0.2, 1, 0.3, 0.6, 0.15, 1.2], bait: [1, 1, 0.5, 1, 1, 1.2] };
+  COIP.truth = COIP.prey.map((v, k) => (v / COIP.bait[k]) / (COIP.prey[1] / COIP.bait[1]));
+  const coPrey = I.blotTiff(f('IP-FLAG_blot-HA.tif'), { amounts: COIP.prey, tiltDeg: 0, seed: 51, bandY: 0.45 });
+  const coBait = I.blotTiff(f('IP-FLAG_blot-FLAG.tif'), { amounts: COIP.bait, tiltDeg: 0, seed: 52, bandY: 0.30, extraBand: 0.62 });
+  const ratioCol = async () => {
+    const head = (await g.innerText()).split('\n').find(l => /^Lane\tBand/.test(l)).split('\t'); const col = head.indexOf('÷LC rel ref');
+    const r = await tableRows();
+    return { head, got: [2, 3, 4, 5, 6, 7].map(l => { const row = r.find(x => x[0] === String(l) && x[1] === '1'); return row ? +row[col] : NaN; }) };
+  };
+
+  await step(T, 'C.1 (fifth figure) A co-IP: the prey strip ÷ the bait strip (Another target). The bait strip holds two bands per lane (bait, IgG heavy chain): the dialog says every band is summed and asks for Divide by', async () => {
+    await p.keyboard.press('Escape'); await closeGel();
+    await btn(T, '✕ New').click(); await btn(T, /^Confirm/).click(); await p.waitForTimeout(500);
+    await L.pickFiles(T, p.getByText('Drop or click to add images'), [coPrey, coBait]);
+    await p.waitForFunction(() => images.filter(Boolean).length === 2 && images.every(im => im.img && im.img.complete), null, { timeout: 60000 });
+    await p.waitForTimeout(800); await dismissTip();
+    await openGel(0);
+    await g.locator('#gel-ladder-lane').selectOption({ label: 'lane 1' }); await p.waitForTimeout(300);
+    await g.locator('#gel-ladder-sizes').fill('100, 75, 50, 37'); await g.locator('button', { hasText: /^Fit$/ }).click(); await p.waitForTimeout(500);
+    await g.locator('#gel-ref').selectOption({ label: 'lane 3' }); await p.waitForTimeout(300);
+    expect(!(await g.locator('#gel-lc-band').isVisible()), 'Divide by shown before a second target is picked');
+    await g.locator('#gel-lc').selectOption({ label: 'panel B' }); await p.waitForTimeout(300);
+    await g.locator('#gel-lc-mode').selectOption({ label: 'Another target (phospho/total)' }); await p.waitForTimeout(1500);
+    const b = await banner();
+    const warn = (b.match(/⚠ Lanes? [^⚠]*?if that is right\)\./) || [''])[0];
+    expect(/of panel B hold 2 bands \(at Rf 0\.30 and Rf 0\.62\) and every band is summed as the denominator — in a co-IP the IgG heavy or light chain is one of them; pick the band to divide by under Divide by in ⫼ Lanes & bands \(or “every band \(summed\)” if that is right\)/.test(warn), b.slice(0, 900));
+    const lab = (await g.locator('label[for=gel-lc-band]').innerText()).trim();
+    const opts = await g.locator('#gel-lc-band option').allInnerTexts();
+    expect(lab === 'Divide by' && opts[0] === 'Divide by: auto — every band summed ⚠ several bands per lane' && opts.includes('Divide by every band (summed)')
+      && opts.includes('Divide by the band at Rf 0.30 (lanes 2–7)') && opts.includes('Divide by every band except the band at Rf 0.62 (lanes 2–7)'), lab + ': ' + opts.join(' | '));
+    const { got } = await ratioCol();
+    COIP.summed = got;
+    return `"${warn}"; Divide by: ${opts.slice(0, 2).concat(opts.filter(o => /Rf 0\.(30|62) /.test(o))).join(' | ')}; summed, lane 4 reads ${got[2].toFixed(2)} (true ${COIP.truth[2].toFixed(2)})`;
+  });
+
+  await step(T, 'C.2 📊 Chart these values while every band is summed: the chart is flagged in ✓ Check journal compliance and in the caption', async () => {
+    await L.toasts(T);
+    await g.locator('button', { hasText: '📊 Chart these values' }).click(); await p.waitForTimeout(1200);
+    const t = await L.toasts(T);
+    expect(/÷ panel B: every band summed \(2 bands in some lanes\)/.test(t), t);
+    await closeGel();
+    const cr = rowOf(await check(), 'Charts from densitometry');
+    expect(cr.icon !== '✓' && /every band is summed as the denominator/.test(cr.note), JSON.stringify(cr).slice(0, 500));
+    const cap = await p.evaluate(() => { render(); return _captionText(); });
+    expect(/\[⚠ Check before submitting: .*every band is summed as the denominator/.test(cap), cap.slice(0, 500));
+    return `toast "…${t.slice(t.indexOf('÷ panel B'), t.indexOf('÷ panel B') + 60)}…"; Charts from densitometry ${cr.icon} "${cr.note.slice(0, 160)}…"; the caption carries "[⚠ Check before submitting: …]"`;
+  });
+
+  await step(T, 'C.3 Divide by › the band at Rf 0.30 (the bait): the table shows each lane\'s denominator (÷ by), the ratios are prey ÷ bait, the linked chart follows and the flag clears; Methods and the CSV name the denominator', async () => {
+    await openGel(0);
+    await g.locator('#gel-lc-band').selectOption({ label: 'Divide by the band at Rf 0.30 (lanes 2–7)' }); await p.waitForTimeout(1500);
+    const { head, got } = await ratioCol();
+    expect(head.includes('÷ by'), 'no ÷ by column: ' + head.join(' | '));
+    COIP.truth.forEach((v, k) => expect(Math.abs(got[k] - v) < 0.05 + 0.05 * v, `lane ${k + 2}: ${got[k]} vs ${v}`));
+    const b = await banner();
+    expect(!/every band is summed as the denominator/.test(b), b.slice(0, 600));
+    const file = await L.download(T, () => g.locator('button', { hasText: /^⬇ CSV$/ }).click(), /\.csv$/);
+    const csv = fs.readFileSync(file, 'utf8');
+    const line = (csv.split('\n').find(l => /lane value = /.test(l)) || '');
+    expect(/lane value = /.test(line) && /norm_denominator/.test(csv), 'csv: ' + line);
+    await closeGel();
+    const cr = rowOf(await check(), 'Charts from densitometry');
+    expect(cr.icon === '✓', JSON.stringify(cr).slice(0, 400));
+    const meth = await p.evaluate(() => _gelMethodsSentences([images[0]]).join(' '));
+    const m = (meth.match(/normalised to a second target[^;.]*\)/) || [''])[0];
+    expect(/each band divided by/.test(meth), meth.slice(0, 600));
+    return `prey ÷ bait, rel. lane 3: ${got.map(v => v.toFixed(2)).join(' / ')} (truth ${COIP.truth.map(v => v.toFixed(2)).join(' / ')}; summed it read ${COIP.summed.map(v => v.toFixed(2)).join(' / ')}); CSV "${line.slice(line.indexOf('lane value'), line.indexOf('lane value') + 90)}"; Methods "${m.slice(0, 200)}"; Charts from densitometry ✓`;
+  });
+
+  await step(T, 'C.4 "every band except" a band that leaves two others is flagged: some lanes would be divided by a sum, others by one band', async () => {
+    await openGel(0);
+    await g.locator('#gel-lc-band').selectOption({ label: 'Divide by every band except the band at Rf 0.74 (lane 1)' }); await p.waitForTimeout(1500);
+    const b = await banner();
+    const warn = (b.match(/⚠ Divide by is every band except[^⚠]*?Lanes & bands\./) || [''])[0];
+    expect(/still hold bands at 2 other places \(at Rf 0\.30 and Rf 0\.62\), so they are divided by their sum while other lanes are divided by one band/.test(warn), b.slice(0, 900));
+    await g.locator('#gel-lc-band').selectOption({ label: 'Divide by the band at Rf 0.30 (lanes 2–7)' }); await p.waitForTimeout(1200);
+    await closeGel();
+    return `"${warn}"`;
+  });
+
+  await step(T, 'C.5 Arrange › Row labels, long antibody names, then Row labels horizontal: the names are written across, beside their strips', async () => {
+    await L.openSection(T, 'Arrange');
+    for (const [lab, v] of [['Columns', '1'], ['Rows', '3']]) { const i = p.getByLabel(lab, { exact: true }); await i.fill(v); await i.press('Tab'); }
+    if (await p.locator('#show-col-labels').isChecked()) await p.locator('#show-col-labels').uncheck();
+    await p.locator('#show-row-labels').check(); await p.waitForTimeout(300);
+    const rows = p.locator('#row-label-inputs input');
+    const names = ['IP: FLAG, blot: HA', 'IP: FLAG, blot: FLAG', ''];
+    for (let k = 0; k < 3; k++) { await rows.nth(k).fill(names[k]); await rows.nth(k).press('Tab'); }
+    await btn(T, '⟳ Render').click(); await p.waitForTimeout(500);
+    const before = await p.evaluate(() => figTextItems.filter(t => t.kind === 'row').map(t => !!t.rot));
+    const tot = rowOf(await check(), 'Text over text');
+    await p.getByLabel('Row labels horizontal', { exact: true }).check(); await p.waitForTimeout(400);
+    await btn(T, '⟳ Render').click(); await p.waitForTimeout(500);
+    const r = await p.evaluate(() => { const R = figTextItems.filter(t => t.kind === 'row'); return { rot: R.map(t => !!t.rot), right: R.map(t => t.bbox.x + t.bbox.w), left: Math.min(...panelBounds.map(q => q.x)) }; });
+    expect(before.every(Boolean) && r.rot.every(x => !x) && r.right.every(x => x <= r.left + 0.5), JSON.stringify({ before, r }));
+    await L.shot(T, 'row-labels-horizontal', p.locator('#canvas-container'));   // to look at
+    return `turned 90° before (${before.length} labels; Text over text row then: ${tot.icon || 'none'} ${tot.note.slice(0, 120)}); with Row labels horizontal ticked they are written across, ending at or left of the strips' left edge`;
+  });
+
+  // ---------------------------------------------------------------- More from ⫼ Lanes & bands
+  // Three replicate blots of one layout: lanes 2–7 loaded 1 / 0.5 / 0.25 / 1 / 0.5 / 0.25 with scatter.
+  const REPS = [[1.0, 0.5, 0.25, 1.0, 0.5, 0.25], [1.0, 0.56, 0.2, 0.9, 0.45, 0.3], [1.0, 0.44, 0.3, 1.1, 0.55, 0.22]];
+  const repFiles = REPS.map((a, k) => I.blotTiff(f(`rep${k + 1}_OmpC.tif`), { amounts: a, tiltDeg: 0, seed: 40 + k }));
+  // A two-fold loading series whose top lane has run out of the linear range, and one that has not.
+  const serSat = I.blotTiff(f('GFP_load_series_film.tif'), { amounts: [0.1, 0.2, 0.4, 0.8, 1.6, 1.7], tiltDeg: 0, seed: 31 });
+  const serLin = I.blotTiff(f('GFP_load_series_imager.tif'), { amounts: [0.1, 0.2, 0.4, 0.8, 1.2, 1.6], tiltDeg: 0, seed: 32 });
+  const laneCount = () => p.evaluate(() => images[0].gelAnalysis.lanes.length);
+  const laneX = () => p.evaluate(() => images[0].gelAnalysis.lanes.map(q => Math.round(q.x0) + '–' + Math.round(q.x1)).join(' '));
+  const fitLadderRef = async (ref) => {
+    await g.locator('#gel-ladder-lane').selectOption({ label: 'lane 1' }); await p.waitForTimeout(300);
+    await g.locator('#gel-ladder-sizes').fill('100, 75, 50, 37'); await g.locator('button', { hasText: /^Fit$/ }).click(); await p.waitForTimeout(500);
+    if (ref) { await g.locator('#gel-ref').selectOption({ label: ref }); await p.waitForTimeout(400); }
+  };
+
+  await step(T, 'G.1 (sixth figure) ✕ New, three replicate blots; strip A analysed (ladder, reference lane 2). ⬇ Replicate summary CSV with one analysed blot says it needs two', async () => {
+    await p.keyboard.press('Escape'); await closeGel();
+    await btn(T, '✕ New').click(); await btn(T, /^Confirm/).click(); await p.waitForTimeout(500);
+    await L.pickFiles(T, p.getByText('Drop or click to add images'), repFiles);
+    await p.waitForFunction(() => images.filter(Boolean).length === 3 && images.every(im => im.img && im.img.complete), null, { timeout: 60000 });
+    await p.waitForTimeout(800); await dismissTip();
+    await openGel(0); await fitLadderRef('lane 2');
+    await L.toasts(T);
+    await g.locator('button', { hasText: '⬇ Replicate summary CSV' }).click(); await p.waitForTimeout(500);
+    const t = await L.toasts(T);
+    expect(/^A replicate summary needs at least 2 analysed blots of the same layout and normalisation; this figure has 1\. Analyse each replicate blot, then try again\./.test(t), t);
+    return `"${t}"`;
+  });
+
+  await step(T, 'G.2 Rf anchor — well 5, front 95 → Set: Rf is measured from the well to the dye front, and the CSV says so; equal values are refused; Clear goes back', async () => {
+    const rf = async () => +(await tableRows()).find(x => x[0] === '2' && x[1] === '1')[2];
+    const b0 = (await g.locator('#gel-rf-basis').innerText()).trim(), rf0 = await rf();
+    await g.locator('#gel-rf-well').fill('5'); await g.locator('#gel-rf-front').fill('95');
+    await g.locator('button', { hasText: /^Set$/ }).click(); await p.waitForTimeout(500);
+    const b1 = (await g.locator('#gel-rf-basis').innerText()).trim(), rf1 = await rf();
+    expect(b0 === '· Rf: crop-relative' && b1 === '· Rf: well→front', b0 + ' | ' + b1);
+    expect(Math.abs(rf1 - (rf0 - 0.05) / 0.9) < 0.01, `Rf ${rf0} → ${rf1}`);
+    const file = await L.download(T, () => g.locator('button', { hasText: /^⬇ CSV$/ }).click(), /\.csv$/);
+    const line = fs.readFileSync(file, 'utf8').split('\n').find(l => /^# Rf = /.test(l)) || '';
+    expect(line === '# Rf = (y − well) / (dye front − well); well at 5% and dye front at 95% of the crop height (set by the user)', line);
+    await L.toasts(T);
+    await g.locator('#gel-rf-well').fill('50'); await g.locator('#gel-rf-front').fill('50');
+    await g.locator('button', { hasText: /^Set$/ }).click(); await p.waitForTimeout(500);
+    const t = await L.toasts(T);
+    expect(/The well and the dye front must be at least 2 px apart/.test(t), t);
+    await g.locator('button', { hasText: /^Clear$/ }).click(); await p.waitForTimeout(500);
+    const b2 = (await g.locator('#gel-rf-basis').innerText()).trim(), rf2 = await rf();
+    expect(b2 === '· Rf: crop-relative' && Math.abs(rf2 - rf0) < 0.002, b2 + ' ' + rf2);
+    return `lane 2's band: Rf ${rf0} (${b0}) → ${rf1} (${b1}); CSV "${line}"; 50/50 refused: "${t}"; Clear → ${rf2}`;
+  });
+
+  await step(T, 'G.3 ▣ Place values on bands and ▭ Place lane/band boxes draw the numbers and boxes on the figure; placing again replaces them; ✕ Remove overlay takes both off', async () => {
+    const opts = await g.locator('#gel-val-metric option').allInnerTexts();
+    expect(opts.join(' | ') === 'Value: auto (best available) | ÷ loading, rel. to reference lane | ÷ loading control | ÷ reference lane (fold) | % of lane | estimated kDa | volume (raw)', opts.join(' | '));
+    await L.toasts(T);
+    await g.locator('#gel-val-metric').selectOption({ label: '÷ loading control' });
+    await g.locator('button', { hasText: '▣ Place values on bands' }).click(); await p.waitForTimeout(500);
+    const tNo = await L.toasts(T);
+    expect(/^No band carries a "÷ loading" value — pick a loading control first/.test(tNo), tNo);
+    await g.locator('#gel-val-metric').selectOption({ label: 'Value: auto (best available)' });
+    await g.locator('button', { hasText: '▣ Place values on bands' }).click(); await p.waitForTimeout(500);
+    const t1 = await L.toasts(T);
+    expect(/^Placed 6 "÷ reference lane" values on panel A — 4 bands left blank \(saturated or no partner\) — drag any with ↖ Select/.test(t1), t1);
+    const vals = await p.evaluate(() => annotations.filter(a => a.gelVal).map(a => +a.text));
+    REPS[0].forEach((v, k) => expect(Math.abs(vals[k] - v) < 0.03, `value ${k}: ${vals[k]} vs ${v}`));
+    await g.locator('button', { hasText: '▭ Place lane/band boxes' }).click(); await p.waitForTimeout(500);
+    const t2 = await L.toasts(T);
+    expect(/^Drew 10 band boxes across 7 lanes on panel A \(saturated bands in red\) — editable with ↖ Select/.test(t2), t2);
+    await g.locator('button', { hasText: '▣ Place values on bands' }).click(); await p.waitForTimeout(500);
+    await g.locator('button', { hasText: '▭ Place lane/band boxes' }).click(); await p.waitForTimeout(500);
+    const n = await p.evaluate(() => [annotations.filter(a => a.gelVal).length, annotations.filter(a => a.gelBox).length]);
+    expect(n[0] === 6 && n[1] === 10, 'stacked: ' + n);
+    await closeGel(); await btn(T, '⟳ Render').click(); await p.waitForTimeout(300);
+    await p.locator('#canvas-wrap').click({ position: { x: 20, y: 20 } }); await p.keyboard.press('Escape'); await p.waitForTimeout(400);   // deselect
+    const bb = await p.locator('#canvas-container').boundingBox(); const q0 = await panelPoint(0, 0, 0), q1 = await panelPoint(0, 1, 1);
+    await L.shot(T, 'western-blot-values-on-bands', { x: Math.max(bb.x, q0.x - 12), y: Math.max(bb.y, q0.y - 12), width: q1.x - q0.x + 24, height: q1.y - q0.y + 24 }, { doc: true });
+    await openGel(0); await L.toasts(T);
+    await g.locator('button', { hasText: '✕ Remove overlay' }).click(); await p.waitForTimeout(500);
+    const t3 = await L.toasts(T);
+    expect(/^Removed 16 overlay annotations from panel A/.test(t3), t3);
+    await p.keyboard.press('ControlOrMeta+z'); await p.waitForTimeout(600);
+    const back = await p.evaluate(() => annotations.filter(a => a.gelVal || a.gelBox).length);
+    expect(back === 16, 'undo brought back ' + back);
+    if (!(await g.isVisible())) await openGel(0);
+    return `no loading control: "${tNo}"; "${t1}" (${vals.join(', ')}); "${t2}"; placed twice: still ${n[0]} values and ${n[1]} boxes; "${t3}"; Ctrl/⌘+Z brings the 16 back`;
+  });
+
+  await step(T, 'G.4 Lane edits on the lane shown in Lane profile: ⊞ Merge with next (7 → 6 lanes), ⊟ Split lane (→ 7), ✕ Delete lane (→ 6), ＋ Add lane (→ 7, in the gap); the reference lane stays on its lane; ↶ Undo ×4 puts the detected lanes back', async () => {
+    const x0 = await laneX();
+    await g.locator('#gel-prof-lane').selectOption({ label: 'lane 3' }); await p.waitForTimeout(300);
+    const seq = [await laneCount()];
+    await g.locator('button', { hasText: '⊞ Merge with next' }).click(); await p.waitForTimeout(700); seq.push(await laneCount());
+    const merged = await laneX();
+    await g.locator('button', { hasText: '⊟ Split lane' }).click(); await p.waitForTimeout(700); seq.push(await laneCount());
+    await g.locator('button', { hasText: '✕ Delete lane' }).click(); await p.waitForTimeout(700); seq.push(await laneCount());
+    const ref = await g.locator('#gel-ref option:checked').innerText();
+    await g.locator('button', { hasText: '＋ Add lane' }).click(); await p.waitForTimeout(700); seq.push(await laneCount());
+    expect(seq.join(',') === '7,6,7,6,7' && /lane 2/.test(ref), seq.join(',') + ' ref ' + ref);
+    const meth = await p.evaluate(() => _gelMethodsSentences([images[0]]).join(' '));
+    expect(/the result was then edited by hand/.test(meth), meth.slice(0, 300));
+    for (let k = 0; k < 4; k++) { await g.locator('button', { hasText: '↶ Undo' }).click(); await p.waitForTimeout(500); }
+    const x1 = await laneX();
+    expect(x1 === x0, `${x0} → ${x1}`);
+    return `lanes ${seq.join(' → ')}; merged lanes at x: ${merged}; reference lane still "${ref}"; Methods then say "the result was then edited by hand"; after ↶ Undo ×4: ${x1}`;
+  });
+
+  await step(T, 'G.5 Strips B and C analysed the same way → ⬇ Replicate summary CSV: one row per lane with n, mean, SD, SEM and CV across the three blots', async () => {
+    await closeGel();
+    for (const i of [1, 2]) { await openGel(i); await fitLadderRef('lane 2'); await closeGel(); }
+    await openGel(0); await L.toasts(T);
+    const file = await L.download(T, () => g.locator('button', { hasText: '⬇ Replicate summary CSV' }).click(), /replicate-densitometry\.csv$/);
+    await p.waitForTimeout(300);
+    const t = await L.toasts(T);
+    expect(/^Replicate summary: 6 lanes × 3 blots \(mean ± SEM\) saved/.test(t), t);
+    const csv = fs.readFileSync(file, 'utf8').split('\n');
+    expect(csv[1] === '# Metric: Band volume relative to lane 2' && csv[2] === '# Replicates (n = 3): Panel A, Panel B, Panel C', csv.slice(0, 3).join(' / '));
+    const head = csv.find(l => /^lane,n,/.test(l));
+    expect(head === 'lane,n,mean,SD,SEM,CV,rep1_Panel A,rep2_Panel B,rep3_Panel C', head);
+    const rows = csv.filter(l => /^"Lane \d"/.test(l)).map(l => l.split(','));
+    const mean = k => REPS.reduce((s, a) => s + a[k] / a[0], 0) / 3;
+    const sd = k => { const v = REPS.map(a => a[k] / a[0]), m = mean(k); return Math.sqrt(v.reduce((s, x) => s + (x - m) ** 2, 0) / 2); };
+    rows.forEach((r, k) => { expect(+r[1] === 3 && Math.abs(+r[2] - mean(k)) < 0.02 && Math.abs(+r[3] - sd(k)) < 0.02 && Math.abs(+r[4] - (+r[3]) / Math.sqrt(3)) < 1e-4, `lane ${k + 2}: ${r.slice(0, 5).join(',')} vs mean ${mean(k)} sd ${sd(k)}`); });
+    return `"${t}"; ${path.basename(file)}: ${rows.map(r => `${r[0].replace(/"/g, '')} ${(+r[2]).toFixed(3)} ± ${(+r[4]).toFixed(3)}`).join(', ')} (mean ± SEM, n = 3; the true means are ${[0, 1, 2, 3, 4, 5].map(k => mean(k).toFixed(3)).join(', ')})`;
+  });
+
+  await step(T, 'G.6 (seventh figure) ⟂ Check linear range on a two-fold loading series: one load per sample lane; a series whose top lane has flattened is flagged, a linear one passes; a wrong count is refused', async () => {
+    await closeGel();
+    await btn(T, '✕ New').click(); await btn(T, /^Confirm/).click(); await p.waitForTimeout(500);
+    await L.pickFiles(T, p.getByText('Drop or click to add images'), [serSat, serLin]);
+    await p.waitForFunction(() => images.filter(Boolean).length === 2 && images.every(im => im.img && im.img.complete), null, { timeout: 60000 });
+    await p.waitForTimeout(800); await dismissTip();
+    await openGel(0); await fitLadderRef(null); await L.toasts(T);
+    const ph = await g.locator('#gel-lin-loads').getAttribute('placeholder');
+    expect(ph === 'loads e.g. 1,2,4,8', ph);
+    await g.locator('#gel-lin-loads').fill('1,2,4');
+    await g.locator('button', { hasText: '⟂ Check linear range' }).click(); await p.waitForTimeout(500);
+    const tBad = await L.toasts(T);
+    expect(/^Give one relative amount per lane: 3 typed for 6 sample lane\(s\) \(the ladder lane is not counted\)/.test(tBad), tBad);
+    await g.locator('#gel-lin-loads').fill('1,2,4,8,16,32');
+    await g.locator('button', { hasText: '⟂ Check linear range' }).click(); await p.waitForTimeout(500);
+    const tSat = await L.toasts(T);
+    expect(/^Linearity of panel A: R² = \d\.\d{3} over 6 lanes — lanes? .*Lane 7.* fall ≥15% below the line \(saturating \/ out of linear range\)/.test(tSat), tSat);
+    await closeGel(); await openGel(1); await fitLadderRef(null); await L.toasts(T);
+    await g.locator('#gel-lin-loads').fill('1,2,4,8,12,16');
+    await g.locator('button', { hasText: '⟂ Check linear range' }).click(); await p.waitForTimeout(500);
+    const tLin = await L.toasts(T);
+    expect(/^Linearity of panel B: R² = (1\.000|0\.99\d) over 6 lanes — linear across the series/.test(tLin), tLin);
+    await closeGel();
+    return `wrong count: "${tBad}"; top lane flattened: "${tSat}"; linear: "${tLin}"`;
+  });
+
   await L.finish(T);
 })();
