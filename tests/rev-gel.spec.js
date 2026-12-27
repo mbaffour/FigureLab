@@ -400,3 +400,65 @@ test('gel-12 (older code): a blot with no ladder keeps its lane 1 when another b
   expect(r.one).toEqual(['Lane 2', 'Lane 3', 'Lane 4', 'Lane 5']);   // a blot on its own still leaves its ladder lane out
   expect(errors).toEqual([]);
 });
+
+// ── ↻ Re-detect and what was set by hand ─────────────────────────────────────
+
+// Lane 1 is a faint streak; lanes 2–5 are samples with two bands each.
+const streakBlot = () => ({ w: 520, h: 300, pol: 'dark', bg: 240, noise: 2,
+  lanes: [{ x0: 30, x1: 80, bands: [{ y: 150, s: 4, amp: 40 }] }].concat([120, 60, 30, 90].map((amp, k) => ({ x0: 130 + 100 * k, x1: 180 + 100 * k, bands: [{ y: 80, s: 4, amp }, { y: 200, s: 4, amp: 100 }] }))) });
+const gelState = (page) => page.evaluate(() => { const im = images[0], a = im.gelAnalysis, c = i => i == null || !a.lanes[i] ? null : Math.round((a.lanes[i].x0 + a.lanes[i].x1) / 2);
+  return { n: a.lanes.length, xs: a.lanes.map((L, i) => c(i)), refX: c(a.refLane), anchored: _gelRfAnchored(a), bands: a.lanes.map(L => L.bands.map(b => Math.round(b.yc))),
+    rfShown: [document.getElementById('gel-rf-well'), document.getElementById('gel-rf-front')].map(e => e ? e.value : null), banner: (document.getElementById('gel-banner') || {}).textContent || '' }; });
+
+test('gel-04: ↻ Re-detect keeps a deleted lane deleted, the reference on its lane and the Rf anchors — or names what it could not keep', async ({ page }) => {
+  const errors = await setup(page);
+  await make(page, streakBlot());
+  await openGel(page, 0);
+  expect((await gelState(page)).n).toBe(5);
+  await pickLane(page, 0); await clickGel(page, '✕ Delete lane');           // the streak
+  await page.selectOption('#gel-ref', '0');                                 // the first sample, x = 155
+  await page.fill('#gel-rf-well', '10'); await page.fill('#gel-rf-front', '90'); await clickGel(page, 'Set');
+  // A band deleted by hand BEFORE the lanes are renumbered again must stay with its lane.
+  await page.evaluate(() => { const a = images[0].gelAnalysis; gelDeleteBand(0, 2, a.lanes[2].bands.findIndex(b => Math.abs(b.yc - 80) < 6)); });
+  await toasts(page);
+  await clickGel(page, '↻ Re-detect');
+  const s1 = await gelState(page), t1 = await said(page);
+  expect(s1.n).toBe(4);                                                     // the streak came back as lane 1
+  expect(s1.xs).toEqual([155, 255, 355, 455]);
+  expect(s1.refX).toBe(155);                                                // the reference moved onto the streak (x = 55)
+  expect(s1.anchored).toBe(true);                                           // the anchors were dropped, the fields still showing them
+  expect(s1.rfShown).toEqual(['10', '90']);
+  expect(s1.bands[2]).toEqual([200]);                                       // the hand deletion is still in the lane at x = 355
+  expect(t1).toMatch(/The lanes you edited by hand were kept \(the lane at x \d+–\d+ deleted\)/);
+  expect(s1.banner).toMatch(/Lanes edited by hand: the lane at x \d+–\d+ deleted/i);
+  // A lane count typed in Lanes asks for other lanes: the hand edits cannot be kept, and are named.
+  await page.fill('#gel-nlanes', '5');
+  await clickGel(page, '↻ Re-detect');
+  const s2 = await gelState(page), t2 = await toasts(page);
+  expect(s2.n).toBe(5);
+  expect(t2[0].t).toBe('warn');
+  expect(t2[0].m).toMatch(/⚠ NOT carried over: lane edits made by hand \(the lane at x \d+–\d+ deleted\) — the lanes are as detected with the lane count typed/);
+  expect(s2.refX).toBe(155);                                                // found again by where it is, not by its old number
+  expect(s2.anchored).toBe(true);
+  expect(errors).toEqual([]);
+});
+
+test('gel-04: after a crop change the edited lane count is not forced on the new crop, and the lost lane edits and anchors are said', async ({ page }) => {
+  const errors = await setup(page);
+  await make(page, streakBlot());
+  await openGel(page, 0);
+  await pickLane(page, 0); await clickGel(page, '✕ Delete lane');
+  await page.fill('#gel-rf-well', '10'); await page.fill('#gel-rf-front', '90'); await clickGel(page, 'Set');
+  await page.evaluate(() => { closeGelAnalysis(); images[0].cropT = 20; render(); });   // the well row (y = 30) is now above the crop
+  await toasts(page);
+  await openGel(page, 0);                                                   // re-analyses the stale panel
+  const s = await gelState(page), t = await said(page);
+  expect(s.n).toBe(5);                                                      // as detected — not "4 lanes kept as before", evenly pitched
+  expect(s.xs).toEqual([55, 155, 255, 355, 455]);
+  expect(t).not.toMatch(/lanes kept as before/);
+  expect(t).toMatch(/⚠ NOT carried over: lane edits made by hand \(the lane at x \d+–\d+ deleted\) — the lanes are as detected on the new crop/);
+  expect(t).toMatch(/the Rf anchors \(well and dye front\) were set on the old crop and are not carried over — Rf is crop-relative again/);
+  expect(s.anchored).toBe(false);
+  expect(s.rfShown).toEqual(['', '']);
+  expect(errors).toEqual([]);
+});

@@ -10274,6 +10274,14 @@ function _gelWideText(a){
   if(lt===a.lanes.length) return `${W.map(q=>`lane ${q.lane} is ${q.w} px wide against ${q.med} px for most lanes`).join('; ')} — the lane table has ${lt} lanes, as found, so ${W.length>1?'they are':'it is'} more likely one lane whose edges did not fall back to the background: drag ${W.length>1?'their':'its'} edges in to the lane`;
   return `${W.map(q=>`lane ${q.lane} is ${q.w} px wide against ${q.med} px for most lanes`).join('; ')} — ${W.length>1?'they':'it'} may be two lanes run together (faint lanes side by side); if so, type ${a.lanes.length+more} in Lanes and ↻ Re-detect`;
 }
+// The lane edits made by hand, in words (by where they are: lane numbers move with each edit).
+function _gelLaneEditsText(a){
+  if(!a||!a.lanesEdited) return '';
+  const E=a.laneEdits||[], x=e=>`x ${Math.round(e.x0)}–${Math.round(e.x1)}`;
+  if(!E.length) return 'lanes added, deleted, split or merged';
+  const t=E.slice(-5).map(e=>e.op==='deleted'?`the lane at ${x(e)} deleted`:e.op==='added'?`a lane added at ${x(e)}`:e.op==='split'?`the lane at ${x(e)} split in two`:`two lanes merged into one at ${x(e)}`);
+  return (E.length>5?`${E.length} edits, the last five: `:'')+t.join('; ');
+}
 // How the lanes were placed, in words: every inferred lane, and every feature set aside.
 function _gelLaneNote(a){
   const I=a.laneInfo||{}, parts=[], ls=xs=>`lane${xs.length>1?'s':''} ${_listAnd(xs.map(String))}`;
@@ -10283,6 +10291,7 @@ function _gelLaneNote(a){
   if(gap.length) parts.push(`${ls(gap)} inferred between detected lanes from the ${p}lane pitch (no signal)`);
   if(end.length) parts.push(`${ls(end)} inferred at the end of the gel from the ${p}lane pitch (no signal) — if that is margin rather than an empty lane, set the lane count`);
   { const w=_gelWideText(a); if(w) parts.push(w); }
+  if(a.lanesEdited) parts.push(`lanes edited by hand: ${_gelLaneEditsText(a)}`);
   (I.trimmed||[]).forEach(q=>{ const k=a.lanes.findIndex(L=>L.x0>=q.x0-1&&L.x1<=q.x1+1);
     if(k>=0) parts.push(`lane ${k+1}'s signal did not fall back to the background at its edges (x ${Math.round(q.x0)}–${Math.round(q.x1)}); it was given the usual lane width on the ${p}pitch — drag its edges if they are wrong`); });
   (I.rejected||[]).forEach(q=>parts.push(`${q.why==='narrow'?'a feature too narrow for a lane (a scratch or streak?)':q.why==='edge'?'a rise into the crop edge':'a feature too faint for a lane'} at x ${Math.round(q.x0)}–${Math.round(q.x1)} was not counted as a lane`));
@@ -10368,16 +10377,43 @@ function runGelAnalysis(idx,opts){
   const moved=prev?_gelStaleWhy(im):null;
   let a=_gelAnalyse(im,opts), laneKept=null;
   if(a.error){ toast(a.error,'warn'); return false; }
-  if(prev&&moved&&unnamed&&!(+opts.laneCount>0)&&prev.lanes.length>1&&a.lanes.length!==prev.lanes.length){
+  // (Not a count the user reached by adding or deleting lanes by hand: forcing it on a new
+  // picture cut the gel into that many even lanes, which were not the lanes they had left.)
+  if(prev&&moved&&unnamed&&!(+opts.laneCount>0)&&prev.lanes.length>1&&a.lanes.length!==prev.lanes.length&&!prev.lanesEdited){
     const b=_gelAnalyse(im,Object.assign({}, opts, {laneCount:prev.lanes.length}));
     if(!b.error&&b.lanes.length===prev.lanes.length){ laneKept={found:a.lanes.length, n:b.lanes.length}; a=b; }
   }
   // Settings the user chose survive a re-detection; the lanes and bands do not.
-  let dropped=null, rfNote='', rfLost=false;
+  let dropped=null, rfNote='', rfLost=false, lanesKept='', lanesLost='';
+  // Lanes added, deleted, split or merged by hand are hand edits like any other: on the
+  // same picture and crop, with the same Lanes setting, a re-detection keeps them and finds
+  // the bands again inside them (a deleted streak used to come back as lane 1, and the
+  // reference lane, kept by number, moved onto it). Otherwise they cannot be placed: the
+  // lanes are as detected, and the toast and the dialog name what was not carried over.
+  if(prev&&prev.lanesEdited){
+    const want=+opts.laneCount>0?Math.round(+opts.laneCount):0, had=prev.laneMode==='forced'?(+prev.laneCount||0):0;
+    const ctx=(!moved&&want===had)?_gelCtx(im,a):null;
+    if(ctx&&!ctx.error){
+      const det=a.lanes, redo=[];
+      a.lanes=prev.lanes.map(PL=>{ const D=det.find(L=>Math.abs(L.x0-PL.x0)<=1&&Math.abs(L.x1-PL.x1)<=1);
+        if(D){ D.x0=PL.x0; D.x1=PL.x1; if(PL.manual) D.manual=true; return D; }
+        const L={x0:PL.x0, x1:PL.x1, manual:true, inferred:false, bands:[]}; redo.push(L); return L; });
+      redo.forEach(L=>{ _gelDetectLaneBands(a,ctx,L); _gelRequantLane(a,ctx,a.lanes.indexOf(L)); });
+      a.lanesEdited=true; if(prev.laneEdits) a.laneEdits=prev.laneEdits.slice(); a.edits=Math.max(a.edits||0, prev.edits||1);
+      lanesKept=`the lanes you edited by hand were kept (${_gelLaneEditsText(prev)}), and their bands found again`;
+    } else lanesLost=`lane edits made by hand (${_gelLaneEditsText(prev)}) — the lanes are as detected ${moved?`on the new ${moved==='image'?'image':'crop'}`:'with the lane count typed'}`;
+  }
   if(prev){
-    if(prev.refLane!=null&&prev.refLane<a.lanes.length) a.refLane=prev.refLane;
-    if(prev.doubletOk&&prev.lanes.length===a.lanes.length) a.doubletOk=prev.doubletOk.slice();
-    if(prev.ladder&&prev.ladder.lane<a.lanes.length) a.ladder={lane:prev.ladder.lane, sizes:prev.ladder.sizes};
+    // The reference and ladder lanes are kept by lane number. When hand-edited lanes could
+    // not be kept, a number means another lane: on the same picture the lane is found again
+    // by where it is, else (or with no lane there) the choice is dropped and said.
+    const laneOf=(i,name)=>{ if(!lanesLost) return i<a.lanes.length?i:null;
+      const PL=prev.lanes[i], c=PL?(PL.x0+PL.x1)/2:NaN, k=moved?(a.lanes.length===prev.lanes.length?i:-1):a.lanes.findIndex(L=>c>=L.x0&&c<L.x1);
+      if(k>=0&&k<a.lanes.length) return k;
+      lanesLost+=`; the ${name} lane was lane ${i+1} of the edited lanes and is not set now`; return null; };
+    if(prev.refLane!=null){ const k=laneOf(prev.refLane,'reference'); if(k!=null) a.refLane=k; }
+    if(prev.doubletOk&&prev.lanes.length===a.lanes.length&&!lanesLost) a.doubletOk=prev.doubletOk.slice();
+    if(prev.ladder){ const k=laneOf(prev.ladder.lane,'ladder'); if(k!=null) a.ladder={lane:k, sizes:prev.ladder.sizes}; }
     // The loading control follows its panel by id. It is dropped — and said to be, in the
     // dialog, the chart's note and the update's toast — when that panel is gone, is now
     // this panel, or no longer pairs lane for lane.
@@ -10410,10 +10446,12 @@ function runGelAnalysis(idx,opts){
   const said=[];
   if(laneKept) said.push(`${laneKept.n} lanes kept as before — auto-detection found ${laneKept.found} on the ${moved==='image'?'new image':'new crop'}; if it really has ${laneKept.found}, type ${laneKept.found} in Lanes and ↻ Re-detect`);
   const keptN=kept.carried.length, lostE=kept.lostWhat.length;
+  if(lanesKept) said.push(lanesKept);
   if(kept.deleted||keptN||kept.lost||kept.bandLost) said.push([kept.deleted?`${kept.deleted} band${kept.deleted>1?'s':''} you had deleted ${kept.deleted>1?'were':'was'} found again and deleted again (${kept.where.join(', ')})`:'',
     keptN?`${keptN} band edit${keptN>1?'s':''} made by hand ${keptN>1?'were':'was'} made again (${kept.carried.join(', ')})`:'',
     kept.lost||kept.bandLost?`${kept.lost?`${kept.lost} band${kept.lost>1?'s':''} you had deleted`:''}${kept.lost&&kept.bandLost?' and ':''}${kept.bandLost?'the band picked to chart':''} could not be found again (the crop or the lane count changed, and no ladder gives sizes to place them by) — ${kept.lost&&kept.bandLost?'delete them and pick it again':kept.lost?'delete them again':'pick it again'}`:'',
     ].filter(Boolean).join('; ')+' — ↶ Undo goes back to before the re-detection');
+  if(lanesLost) said.push(`⚠ NOT carried over: ${lanesLost} — redo them in ⫼ Lanes & bands`);
   if(lostE) said.push(`⚠ NOT carried over: ${kept.lostWhat.join('; ')} — those lanes are measured as detected, not as you edited them: redo the edits in ⫼ Lanes & bands`);
   if(!a.lanes.length) said.push(`No lanes found in panel ${_rtText(formatLabel(im.label))||idx+1} — if the crop holds one lane, type 1 in Lanes and re-detect; otherwise check the Bands setting`);
   if(rfNote) said.push(rfNote);
@@ -10428,7 +10466,7 @@ function runGelAnalysis(idx,opts){
   if(mw) said.push(mw);
   _gelRunNotes=said.slice();
   _gelRefresh();
-  if(_gelRunNotes&&_gelRunNotes.length) toast(_ucFirst(_gelRunNotes.join('; ')), (laneKept||dropped||rfLost||!a.lanes.length||kept.deleted||keptN||kept.lost||kept.bandLost||lostE||/not moved|stale/.test(mw||''))?'warn':'ok');
+  if(_gelRunNotes&&_gelRunNotes.length) toast(_ucFirst(_gelRunNotes.join('; ')), (laneKept||dropped||rfLost||lanesLost||!a.lanes.length||kept.deleted||keptN||kept.lost||kept.bandLost||lostE||/not moved|stale/.test(mw||''))?'warn':'ok');
   _gelRunNotes=null;
   return true;
 }
