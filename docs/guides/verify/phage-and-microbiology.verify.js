@@ -308,7 +308,7 @@ const { step, expect, btn } = L;
     await L.shot(T, 'phage-rulers', sec, { doc: false });
     // round 6 (phage6-08): named rulers reach the caption and Methods while they are on the figure
     const rc = await p.evaluate(() => ({ cap: _captionText(), meth: generateMethodsParagraph() }));
-    const capM = rc.cap.match(/capsid [\d.]+ ± [\d.]+ nm and tail [\d.]+ ± [\d.]+ nm \(mean ± SD, n = 3\)/);
+    const capM = rc.cap.match(/Capsid [\d.]+ ± [\d.]+ nm \(mean ± SD, n = 3\) and tail [\d.]+ ± [\d.]+ nm \(mean ± SD, n = 3\)\./);
     expect(capM, 'caption lacks the named rulers: ' + rc.cap.slice(0, 400));
     const methM = rc.meth.match(/Lengths in panel A \(capsid and tail\) were measured in FigureLab with a ruler[^.]*\./);
     expect(methM, 'Methods lacks the rulers: ' + rc.meth.slice(0, 400));
