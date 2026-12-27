@@ -210,7 +210,7 @@ By default Rf is measured against the crop: 0 at its top edge, 1 at its bottom. 
 3. **⬇ CSV** states the basis in its header: "# Rf = (y − well) / (dye front − well); well at 5% and dye front at 95% of the crop height (set by the user)".
 4. **Clear** goes back to the crop.
 
-**Limits.** The two positions are typed, not clicked on the image, and apply to the whole panel (one well line, one front). Values less than 2 px apart are refused: "The well and the dye front must be at least 2 px apart". With a fitted ladder the estimated kDa does not change; only the reported Rf does. Setting or clearing the anchor counts as a hand edit, so Methods then say "the result was then edited by hand".
+**Limits.** The two positions are typed, not clicked on the image, and apply to the whole panel (one well line, one front). Values less than 2 px apart are refused: "The well and the dye front must be at least 2 px apart". Set the anchor before you make any choice that names a band by its Rf (**Divide by**, **Band to chart**), and after setting or clearing it look at those choices and the linked chart again: the Rf numbers they were made by have changed. Setting or clearing the anchor counts as a hand edit, so Methods then say "the result was then edited by hand".
 
 > **Tip:** if the well or the dye front is outside your crop, leave Rf crop-relative and report sizes from the ladder instead.
 
@@ -260,13 +260,13 @@ When detection gets a lane wrong, correct it instead of re-running with another 
 2. **⊟ Split lane** cuts the profile lane in two at its middle (two lanes detected as one).
 3. **⊞ Merge with next** joins the profile lane with the lane to its right (one lane detected as two).
 4. **✕ Delete lane** removes the profile lane (a scratch or the membrane edge taken for a lane).
-5. Bands are found again in every lane that changed. The **Reference lane** and **Ladder lane** stay on their lanes as the numbering shifts; deleting the ladder lane removes the size fit.
+5. Bands are found again in every lane that changed, and the lanes are renumbered from the left. Then check the **Reference lane**, the **Ladder lane** and the loading-control pairing, and set them again: a lane edit changes the lane numbers they were chosen by. Deleting the ladder lane removes the size fit.
 
 On the test blot: lane 3 merged with lane 4 (7 → 6 lanes), split again (7), deleted (6), a lane added in the gap (7), and four presses of **↶ Undo** put the detected lanes back exactly.
 
 **Limits.** A split is always at the midpoint and an added lane always goes in the widest gap; drag the edges afterwards. **＋ Add lane** refuses when there is no room ("No room for a new lane there", "That overlaps an existing lane — move or delete a neighbour first"). Lane edits count as hand edits: Methods say "the result was then edited by hand", and a lane table placed earlier keeps its old columns until you open it again.
 
-> **Tip:** after any lane edit, look at the lane positions line ("Lanes at x: 1 79–170 · 2 192–282 …") to confirm each lane sits where you expect before you chart.
+> **Tip:** correct the lanes first, before you choose a reference lane, pair a loading control or chart. After a lane edit on a blot that is already paired or charted, look at the lane positions line ("Lanes at x: 1 79–170 · 2 192–282 …"), choose the reference lane and the loading control again, and click **📊 Chart these values** again.
 
 Every step of this task is replayed in `verify/western-blot.verify.js` (steps G.1–G.6), on generated blots whose loads are known.
 

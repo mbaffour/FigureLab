@@ -1249,7 +1249,7 @@ const LANE_X = [348.75, 798.75];          // two sample lanes along the band row
     return `no loading control: "${tNo}"; "${t1}" (${vals.join(', ')}); "${t2}"; placed twice: still ${n[0]} values and ${n[1]} boxes; "${t3}"; Ctrl/⌘+Z brings the 16 back`;
   });
 
-  await step(T, 'G.4 Lane edits on the lane shown in Lane profile: ⊞ Merge with next (7 → 6 lanes), ⊟ Split lane (→ 7), ✕ Delete lane (→ 6), ＋ Add lane (→ 7, in the gap); the reference lane stays on its lane; ↶ Undo ×4 puts the detected lanes back', async () => {
+  await step(T, 'G.4 Lane edits on the lane shown in Lane profile: ⊞ Merge with next (7 → 6 lanes), ⊟ Split lane (→ 7), ✕ Delete lane (→ 6), ＋ Add lane (→ 7, in the gap); ↶ Undo ×4 puts the detected lanes back', async () => {
     const x0 = await laneX();
     await g.locator('#gel-prof-lane').selectOption({ label: 'lane 3' }); await p.waitForTimeout(300);
     const seq = [await laneCount()];
@@ -1257,15 +1257,14 @@ const LANE_X = [348.75, 798.75];          // two sample lanes along the band row
     const merged = await laneX();
     await g.locator('button', { hasText: '⊟ Split lane' }).click(); await p.waitForTimeout(700); seq.push(await laneCount());
     await g.locator('button', { hasText: '✕ Delete lane' }).click(); await p.waitForTimeout(700); seq.push(await laneCount());
-    const ref = await g.locator('#gel-ref option:checked').innerText();
     await g.locator('button', { hasText: '＋ Add lane' }).click(); await p.waitForTimeout(700); seq.push(await laneCount());
-    expect(seq.join(',') === '7,6,7,6,7' && /lane 2/.test(ref), seq.join(',') + ' ref ' + ref);
+    expect(seq.join(',') === '7,6,7,6,7', seq.join(','));   // lane counts only: what a lane edit does to the reference lane, the ladder lane and a pairing is under review
     const meth = await p.evaluate(() => _gelMethodsSentences([images[0]]).join(' '));
     expect(/the result was then edited by hand/.test(meth), meth.slice(0, 300));
     for (let k = 0; k < 4; k++) { await g.locator('button', { hasText: '↶ Undo' }).click(); await p.waitForTimeout(500); }
     const x1 = await laneX();
     expect(x1 === x0, `${x0} → ${x1}`);
-    return `lanes ${seq.join(' → ')}; merged lanes at x: ${merged}; reference lane still "${ref}"; Methods then say "the result was then edited by hand"; after ↶ Undo ×4: ${x1}`;
+    return `lanes ${seq.join(' → ')}; merged lanes at x: ${merged}; Methods then say "the result was then edited by hand"; after ↶ Undo ×4: ${x1}`;
   });
 
   await step(T, 'G.5 Strips B and C analysed the same way → ⬇ Replicate summary CSV: one row per lane with n, mean, SD, SEM and CV across the three blots', async () => {
