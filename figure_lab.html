@@ -35891,11 +35891,12 @@ function _gelChartTable(ids, metric, names){
   const out=[], seen=new Map();
   P.forEach((im,i)=>{ const kept=names&&names[ids[i]]; let n=kept||_gelPanelName(im); if(!kept){ const k=(seen.get(n)||0)+1; seen.set(n,k); if(k>1) n=`${n} (${k})`; } out.push(n); });
   const nL=Math.max(...P.map(im=>im.gelAnalysis.lanes.length));
-  const ladder=new Set(P.map(im=>im.gelAnalysis.ladder?im.gelAnalysis.ladder.lane:-1));
   const R=P.map(im=>_gelRows(im.gelAnalysis,im)), Tg=P.map(im=>_gelChartTarget(im.gelAnalysis,im));
   const rows=[]; let nd=false;
   for(let li=0; li<nL; li++){
-    if(ladder.has(li)&&P.every(im=>!im.gelAnalysis.ladder||im.gelAnalysis.ladder.lane===li)) continue;   // the marker lane is no sample
+    // The marker lane is no sample — where EVERY panel has its ladder there. A blot with no
+    // ladder set used to lose its lane 1 (a sample) because another blot's ladder was lane 1.
+    if(P.every(im=>im.gelAnalysis.ladder&&im.gelAnalysis.ladder.lane===li)) continue;
     const row=[`Lane ${li+1}`];
     P.forEach((im,k)=>{ const a=im.gelAnalysis;
       if(a.ladder&&a.ladder.lane===li){ row.push(''); return; }
@@ -35925,15 +35926,40 @@ function _gelReplicateSummary(idx){
   idx=_gelPanelIdx(idx); const me=images[idx];
   if(!me||!me.gelAnalysis) return {error:'analyse a blot first'};
   if(!_gelFresh(me)) return {error:_gelStaleText(me).toLowerCase()+' — re-detect first'};
-  const metric=_gelBestMetric(me), left=[];
+  const metric=_gelBestMetric(me), left=[], A=me.gelAnalysis;
+  // Replicates of THIS blot: the same normalisation, the same lanes (as many sample lanes,
+  // the ladder in the same place) and, for a value relative to a lane, the same reference
+  // lane. A blot that differs is left out and named — it used to be pooled lane by lane,
+  // a 3-lane blot under "n = 2" and "relative to lane 3" under "relative to lane 1".
+  const lad=a=>a.ladder&&a.lanes[a.ladder.lane]?a.ladder.lane:-1, nS=a=>a.lanes.length-(lad(a)>=0?1:0);
+  const needRef=metric==='relRef'||metric==='normLCRef';
   const ids=_gelChartPanels(idx).filter(i=>{ const im=images[i]; if(i===idx) return true;
     if(!im||!im.gelAnalysis) return false;
-    if(!_gelFresh(im)){ left.push(`${_gelPanelName(im)} (${_gelStaleText(im).toLowerCase()})`); return false; }
-    if(_gelBestMetric(im)!==metric){ left.push(`${_gelPanelName(im)} (a different normalisation)`); return false; }
+    const a=im.gelAnalysis, nm=_gelPanelName(im);
+    if(!_gelFresh(im)){ left.push(`${nm} (${_gelStaleText(im).toLowerCase()})`); return false; }
+    if(_gelBestMetric(im)!==metric){ left.push(`${nm} (a different normalisation)`); return false; }
+    if(nS(a)!==nS(A)){ left.push(`${nm} (${nS(a)} sample lane${nS(a)===1?'':'s'}, not ${nS(A)})`); return false; }
+    if(lad(a)!==lad(A)){ left.push(`${nm} (${lad(a)>=0?`its ladder is lane ${lad(a)+1}`:'no ladder lane'}, not ${lad(A)>=0?`lane ${lad(A)+1}`:'none'} as here)`); return false; }
+    if(needRef&&a.refLane!==A.refLane){ left.push(`${nm} (relative to lane ${a.refLane+1}, not lane ${A.refLane+1})`); return false; }
     return true; }).map(i=>images[i].id);
   const P=ids.map(id=>images.find(p=>p.id===id));
   const T=_gelChartTable(ids, metric);
   if(T.error) return {error:T.error};
+  // The band. Each blot is charted at its own Band to chart; left on auto that is the
+  // largest band of its reference lane, which on a weaker exposure can be another band.
+  // Blots charted at different places are not pooled unless the band was picked by hand
+  // in each (then they are taken as the same band, and the file says where each is).
+  const Tg=P.map(im=>_gelChartTarget(im.gelAnalysis,im)), hand=t=>!!t&&t.how==='picked in the dialog';
+  const allAnch=P.every(im=>_gelRfAnchored(im.gelAnalysis)), pos=k=>allAnch?_gelRfOut(P[k].gelAnalysis,Tg[k].rf):Tg[k].rf;
+  const off=k=>!Tg[k]||!Tg[0]?false:(Tg[k].kda>0&&Tg[0].kda>0)?Math.abs(Math.log(Tg[k].kda/Tg[0].kda))>Math.log(1.1):Math.abs(pos(k)-pos(0))>0.05;
+  const differ=P.map((im,k)=>k).filter(k=>k>0&&off(k));
+  const where=P.map((im,k)=>`${T.names[k]} at ${Tg[k]?_gelTargetText(Tg[k],im.gelAnalysis):'no band'}${Tg[k]?` (${Tg[k].how})`:''}`);
+  let bandNote='';
+  if(differ.length){
+    if(!(hand(Tg[0])&&differ.every(k=>hand(Tg[k]))))
+      return {error:`the blots are not charted at the same band — ${where.join('; ')}. Pick the band under Band to chart in each blot's ⫼ Lanes & bands (a band picked by hand in every blot is taken as the same band), then try again`, bandMismatch:true, left};
+    bandNote=`the band was picked by hand at different positions (${where.join('; ')}) and is taken to be the same band in every blot`;
+  }
   const conds=T.rows.map(row=>{
     const cells=row.slice(1).map(v=>v===''||v==null?null:+v);
     const vals=cells.filter(v=>v!=null&&isFinite(v));
@@ -35942,7 +35968,9 @@ function _gelReplicateSummary(idx){
     const sem=sd!=null?sd/Math.sqrt(n):null, cv=(sd!=null&&mean)?sd/Math.abs(mean):null;
     return {name:row[0], cells, n, mean, sd, sem, cv};
   });
-  return {metric, metricLabel:_gelChartMetricLabel(metric,P), panels:T.names, nPanels:P.length, conds, left, raw:metric==='volume'};
+  // What else sets the pooled blots apart (what they are divided by), as a linked chart says it.
+  const caution=[bandNote, P.length>1?_gelPoolMismatch(P, metric):''].filter(Boolean);
+  return {metric, metricLabel:_gelChartMetricLabel(metric,P), panels:T.names, ids, nPanels:P.length, conds, left, raw:metric==='volume', bands:T.chosen, caution};
 }
 // One Methods sentence for a replicate summary, or '' when there is only one blot.
 function _gelReplicateMethodsSentence(S){
@@ -35983,14 +36011,17 @@ function gelLinearityCheck(idx, loadsStr){
 function exportGelReplicateCSV(idx){
   const S=_gelReplicateSummary(idx);
   if(S.error){ toast('Cannot summarise replicates: '+S.error,'warn'); return false; }
-  if(S.nPanels<2){ toast('A replicate summary needs at least 2 analysed blots of the same layout and normalisation; this figure has 1. Analyse each replicate blot, then try again.','warn'); return false; }
+  if(S.nPanels<2){ toast(`A replicate summary needs at least 2 analysed blots with the same lanes and normalisation; ${S.left.length?`only ${S.panels[0]} qualifies — left out: ${S.left.join('; ')}`:'this figure has 1. Analyse each replicate blot, then try again'}`,'warn'); return false; }
   const fmt=v=>v==null||!isFinite(v)?'':String(+(+v).toPrecision(6));
   const header=[
     '# FigureLab replicate summary of blot densitometry',
     `# Metric: ${S.metricLabel}${S.raw?' — raw volumes (no reference lane or loading control; replicate blots may not be on one scale)':''}`,
     `# Replicates (n = ${S.nPanels}): ${S.panels.join(', ')}`,
+    // Which band each replicate's column is — the file used to leave it out.
+    `# Band: ${S.bands.join('; ')}`,
+    ...S.caution.map(c=>`# WARNING: ${c}`),
     '# One row per lane (condition); each replicate column is one analysed blot. mean, SD and SEM are across the replicate blots; SD is sample (n − 1); SEM = SD/√n; CV = SD/|mean|.',
-    S.left.length?`# Left out (different normalisation or stale): ${S.left.join('; ')}`:null,
+    S.left.length?`# Left out (not replicates of this blot): ${S.left.join('; ')}`:null,
   ].filter(Boolean);
   const cols=['lane','n','mean','SD','SEM','CV',...S.panels.map((p,i)=>`rep${i+1}_${String(p).replace(/[,\n]/g,' ')}`)];
   const rows=S.conds.map(c=>[JSON.stringify(c.name), c.n, fmt(c.mean), fmt(c.sd), fmt(c.sem),
@@ -35998,7 +36029,7 @@ function exportGelReplicateCSV(idx){
   const name=(gv('export-name').trim()||'figure')+'-replicate-densitometry.csv';
   dl(blobUrl(header.join('\n')+'\n'+cols.join(',')+'\n'+rows.join('\n')), name);
   logAction('gelReplicateCSV',{panels:S.nPanels,metric:S.metric});
-  toast(`Replicate summary: ${S.conds.length} lanes × ${S.nPanels} blots (mean ± SEM) saved${S.left.length?`; ${S.left.length} panel(s) left out`:''}`,'ok');
+  toast(`Replicate summary: ${S.conds.length} lanes × ${S.nPanels} blots (mean ± SEM) saved — ${S.bands.join('; ')}${S.left.length?`; left out: ${S.left.join('; ')}`:''}${S.caution.length?`; ⚠ ${S.caution.join('; ')}`:''}`, S.left.length||S.caution.length?'warn':'ok');
   return true;
 }
 // A link's series names by panel id. A link saved before they were kept takes them from

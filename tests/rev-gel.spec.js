@@ -319,3 +319,84 @@ test('gel-14: the Rf anchor fields refuse what they cannot use, say what Set and
   expect(await said(page)).toMatch(/No Rf anchors are set/);
   expect(errors).toEqual([]);
 });
+
+// ── Replicate summary ────────────────────────────────────────────────────────
+
+// The replicate CSV as the app would save it, or null when it refuses.
+// (The download is caught here rather than with _captureDownload, which silences the toast.)
+const savedText = (page, expr) => page.evaluate(async (e) => { const od = window.dl; let url = null; window.dl = (u) => { url = u; };
+  try { await (0, eval)(e); } finally { window.dl = od; } return url ? await (await fetch(url)).text() : null; }, expr);
+const repCSV = (page, idx) => savedText(page, `exportGelReplicateCSV(${idx})`);
+const csvRows = csv => csv.split('\n').filter(l => l && !l.startsWith('#')).slice(1).map(l => l.split(','));
+// Replicate blots: a target band at y = 70 (fold 1 : 0.5 : 1.5 : 0.75) and a constant band at y = 170.
+const repBlot = (T, name) => ({ w: 400, h: 240, pol: 'dark', bg: 230, noise: 2, name,
+  lanes: [0, 1, 2, 3].map(k => ({ x0: 40 + 85 * k, x1: 90 + 85 * k, bands: [{ y: 70, s: 4, amp: T[k] }, { y: 170, s: 4, amp: 90 }] })) });
+
+test('gel-12: the replicate summary pools only blots charted at the same band, with the same lanes and reference lane, and names the band', async ({ page }) => {
+  const errors = await setup(page);
+  // In blot A the target is the larger band of lane 1; in blot B, a weaker exposure, the other band is.
+  await make(page, repBlot([100, 50, 150, 75], 'rep1.png'));
+  await make(page, repBlot([80, 40, 120, 60], 'rep2.png'));
+  for (const i of [0, 1]) { await openGel(page, i); await page.selectOption('#gel-ref', '0'); await page.evaluate(() => closeGelAnalysis()); }
+  await openGel(page, 0); await toasts(page);
+  await clickGel(page, '⬇ Replicate summary CSV');
+  const t0 = await toasts(page);
+  // Left on auto the two blots are charted at different bands: refused, with where each is.
+  expect(t0[0].t).toBe('warn');
+  expect(t0[0].m).toMatch(/Cannot summarise replicates: the blots are not charted at the same band — Panel A at Rf 0\.29 \(the largest band in reference lane 1\); Panel B at Rf 0\.71/);
+  expect(t0[0].m).toMatch(/Pick the band under Band to chart in each blot/);
+  expect(await repCSV(page, 0)).toBe(null);
+  // Blot B's Band to chart picked at the target: now they agree, and the file says which band each column is.
+  await page.evaluate(() => { closeGelAnalysis(); const r = _gelRows(images[1].gelAnalysis, images[1]).find(q => q.laneIdx === 0 && Math.abs(q.yc - 70) < 6); gelSetChartBand(1, r.rf); });
+  const csv = await repCSV(page, 0);
+  expect(csv).toMatch(/^# Band: Panel A: the band at Rf 0\.29 \(the largest band in reference lane 1\); Panel B: the band at Rf 0\.29 \(picked in the dialog\)$/m);
+  expect(csv).toMatch(/^# Replicates \(n = 2\): Panel A, Panel B$/m);
+  // Independent of the app: the target band's fold-change from the band volumes themselves.
+  const V = await page.evaluate(() => images.map(im => im.gelAnalysis.lanes.map(L => L.bands.slice().sort((p, q) => p.yc - q.yc)[0].volume)));
+  const rows = csvRows(csv);
+  [0, 1, 2, 3].forEach(li => {
+    const v = V.map(b => b[li] / b[0]), m = (v[0] + v[1]) / 2, sd = Math.sqrt(((v[0] - m) ** 2 + (v[1] - m) ** 2) / 1);
+    expect(+rows[li][1]).toBe(2);
+    expect(Math.abs(+rows[li][2] - m)).toBeLessThan(2e-5);
+    expect(Math.abs(+(rows[li][3] || 0) - sd)).toBeLessThan(2e-5);
+  });
+  expect(Math.abs(+rows[1][2] - 0.5)).toBeLessThan(0.02);       // lane 2 is half of lane 1 in both blots (it read 0.752)
+  // A blot relative to another lane is no replicate of this one: left out and named.
+  await page.evaluate(() => gelSetRefLane(1, 2));
+  await toasts(page);
+  expect(await repCSV(page, 0)).toBe(null);
+  expect(await said(page)).toMatch(/only Panel A qualifies — left out: Panel B \(relative to lane 3, not lane 1\)/);
+  // Nor is a blot with another number of lanes (it was pooled with lane 4 at n = 1).
+  await page.evaluate(() => { gelSetRefLane(1, 0); gelDeleteLane(1, 3); });
+  await toasts(page);
+  expect(await repCSV(page, 0)).toBe(null);
+  expect(await said(page)).toMatch(/left out: Panel B \(3 sample lanes, not 4\)/);
+  // With a third blot that does match, the summary is made and the file names the one left out.
+  await make(page, repBlot([110, 55, 165, 82], 'rep3.png'));
+  await page.evaluate(() => { runGelAnalysis(2); gelSetRefLane(2, 0); });
+  const csv3 = await repCSV(page, 0);
+  expect(csv3).toMatch(/^# Replicates \(n = 2\): Panel A, Panel C$/m);
+  expect(csv3).toMatch(/^# Left out \(not replicates of this blot\): Panel B \(3 sample lanes, not 4\)$/m);
+  expect(csvRows(csv3).every(r => +r[1] === 2)).toBe(true);
+  // Bands picked by hand in every blot at different places are taken as the same band, and the file says so.
+  await page.evaluate(() => { const at = (i, y) => _gelRows(images[i].gelAnalysis, images[i]).find(q => q.laneIdx === 0 && Math.abs(q.yc - y) < 6).rf; gelSetChartBand(0, at(0, 70)); gelSetChartBand(2, at(2, 170)); });
+  const csv4 = await repCSV(page, 0);
+  expect(csv4).toMatch(/^# WARNING: the band was picked by hand at different positions \(Panel A at Rf 0\.29 \(picked in the dialog\); Panel C at Rf 0\.71 \(picked in the dialog\)\) and is taken to be the same band in every blot$/m);
+  expect(errors).toEqual([]);
+});
+
+test('gel-12 (older code): a blot with no ladder keeps its lane 1 when another blot\'s ladder is lane 1', async ({ page }) => {
+  const errors = await setup(page);
+  const L = (bands) => [0, 1, 2, 3, 4].map(k => ({ x0: 30 + 80 * k, x1: 80 + 80 * k, bands: bands(k) }));
+  await make(page, { w: 440, h: 300, pol: 'dark', bg: 230, noise: 2, name: 'x.png',
+    lanes: L(k => k === 0 ? [{ y: 60, s: 4, amp: 90 }, { y: 150, s: 4, amp: 90 }, { y: 240, s: 4, amp: 90 }] : [{ y: 150, s: 4, amp: 60 + 10 * k }]) });
+  await make(page, { w: 440, h: 300, pol: 'dark', bg: 230, noise: 2, name: 'y.png', lanes: L(k => [{ y: 150, s: 4, amp: 60 + 10 * k }]) });
+  const r = await page.evaluate(() => { runGelAnalysis(0); gelSetLadder(0, 0, '100,50,25'); runGelAnalysis(1);
+    const T = _gelChartTable([images[0].id, images[1].id], 'volume'), one = _gelChartTable([images[0].id], 'volume');
+    return { rows: T.rows, one: one.rows.map(q => q[0]), y1: images[1].gelAnalysis.lanes[0].bands[0].volume }; });
+  expect(r.rows.map(q => q[0])).toEqual(['Lane 1', 'Lane 2', 'Lane 3', 'Lane 4', 'Lane 5']);
+  expect(r.rows[0][1]).toBe('');                                // the ladder lane of the first blot is no sample
+  expect(Math.abs(r.rows[0][2] - r.y1)).toBeLessThan(1);        // the other blot's lane 1 is, and was dropped
+  expect(r.one).toEqual(['Lane 2', 'Lane 3', 'Lane 4', 'Lane 5']);   // a blot on its own still leaves its ladder lane out
+  expect(errors).toEqual([]);
+});
