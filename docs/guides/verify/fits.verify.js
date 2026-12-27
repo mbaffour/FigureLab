@@ -1,4 +1,4 @@
-// Verifies docs/guides/_new/fits.md through the visible UI: a dose–response table gets a
+// Verifies Tasks 9 and 10 of docs/guides/charts.md through the visible UI: a dose–response table gets a
 // four-parameter logistic fit in the Chart dialog (EC50 with its 95 % interval, in the dialog,
 // the caption, Methods and the source data), a table cut short gets no EC50, and a plate
 // reader's endpoint plate is marked in the Plate dialog and becomes a standard curve and a

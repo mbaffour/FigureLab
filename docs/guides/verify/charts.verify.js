@@ -873,5 +873,117 @@ const TRUTH = {
     return `font_family "${js.font_family}", ${Object.keys(js.sample_palette).length} colours`;
   });
 
+  // ---------------------------------------------------------------- Round 6: what a file is read as
+  // The files are the app's own synthetic test fixtures (tests/fixtures/ux6-import).
+  const FX6 = path.join(L.ROOT || path.join(__dirname, '..', '..', '..'), 'tests', 'fixtures', 'ux6-import');
+  const fx6 = n => path.join(FX6, n);
+  const addFile = async (full) => {
+    await L.toasts(T);
+    await L.pickFiles(T, dropZone(), [full]);
+    await chart.waitFor({ state: 'visible', timeout: 20000 }); await p.waitForTimeout(700);
+    return L.toasts(T);
+  };
+  const statusLine = async () => (await chart.innerText()).split('\n').filter(l => /\d+ columns · /.test(l)).join(' ').replace(/\s+/g, ' ').trim();
+
+  await step(T, 'R6.1 (new figure) A FlowJo table with Mean and SD rows under the samples: the two rows are left out and said; "Group samples by name" makes one bar per genotype, n = 4', async () => {
+    if (await chart.isVisible()) await chart.getByRole('button', { name: 'Cancel' }).click();
+    await btn(T, '✕ New').click(); await btn(T, /^Confirm/).click(); await p.waitForTimeout(500);
+    const t = await addFile(fx6('FlowJo_spleen_CD4_Treg_table.csv'));
+    expect(/2 summary rows below the samples \(Mean, SD\) left out: the chart computes its own from the samples/.test(t), t);
+    const keep = chart.getByRole('button', { name: 'Keep Mean and SD as samples' });
+    const grp = chart.getByRole('button', { name: /^Group samples by name: / });
+    expect(await keep.count() === 1 && await grp.count() === 1, 'buttons');
+    const gl = (await grp.innerText()).trim();
+    expect(gl === 'Group samples by name: WT (4), KO (4)', gl);
+    await grp.click(); await p.waitForTimeout(500);
+    const note = (await chart.locator('#chart-merge-note').innerText()).replace(/\s+/g, ' ').trim();
+    expect(/\(n = 4\)/.test(note) && /WT: /.test(note), note);
+    await apply();
+    const n = await p.evaluate(() => { const el = images.find(q => q && q.type === 'chart'); el._chartKey = ''; el._chartStat = null; const s = _chartStatsCached(el); return s.groups.map(g => g.bars[0].n); });
+    expect(n.length === 2 && n.every(v => v === 4), 'n ' + n);
+    return `toast "${t}"; button "${gl}"; note "${note.slice(0, 160)}"; bars n = ${n.join(', ')}`;
+  });
+
+  await step(T, 'R6.2 Blank, NA and n.d. cells are missing values, not zeros: the toast counts them', async () => {
+    const t = await addFile(fx6('cytokines_missing_values.csv'));
+    expect(/6 missing values \(2 blank, 2 NA, 2 n\.d\.\) left out — not counted as 0; n\.d\. \(often below detection\) is left out, not drawn at 0/.test(t), t);
+    const s = await statusLine();
+    expect(/mouse names each row once: read as the replicates’ ID, not a group/.test(s), s);
+    await apply();
+    return `toast "${t}"; status "${s.slice(0, 200)}"`;
+  });
+
+  await step(T, 'R6.3 ⇄ Replace from file… with a file of other columns guesses afresh, and the panel takes the new file\'s name', async () => {
+    await openPanel('B');
+    await L.toasts(T);
+    const [chooser] = await Promise.all([p.waitForEvent('filechooser'), chart.getByRole('button', { name: '⇄ Replace from file…' }).click()]);
+    await chooser.setFiles(fx6('Odo3_KP01_lysis_transposed_min_A1.csv')); await p.waitForTimeout(900);
+    const t = await L.toasts(T);
+    expect(/new columns: guessed afresh as a line chart of 15 columns against Time \(min\)/.test(t), t);
+    const wells = (await chart.locator('#chart-wells-lbl').innerText()).trim();
+    expect(wells === 'Plate wells (15: A1–E3)', wells);
+    await apply();
+    const nm = await p.evaluate(() => images.find(q => q && q.label === 'B').name);
+    expect(/Odo3_KP01_lysis_transposed_min_A1/.test(nm), 'panel name ' + nm);
+    return `toast "${t}"; ${wells}; panel B is now "${nm}"`;
+  });
+
+  await step(T, 'R6.4 Two columns of the same donors: a paired dot plot, each donor\'s values joined, with "Not paired" on the toast; the caption says so', async () => {
+    const t = await addFile(fx6('PBMC_IFNg_CD8_paired.csv'));
+    expect(/paired dot plot of Unstimulated, anti-CD3\/CD28, each donor’s values joined/.test(t), t);
+    expect(await p.locator('#toast').getByRole('button', { name: 'Not paired' }).count() === 1, 'no Not paired button on the toast');
+    const lbl = (await chart.locator('label', { has: p.locator('#chart-paired') }).innerText()).replace(/\s+/g, ' ').trim();
+    expect(await chart.locator('#chart-paired').isChecked(), 'paired not ticked');
+    await apply();
+    const cap = await captionNow();
+    expect(/Lines join the values of each donor \(paired\)\./.test(cap), cap.slice(0, 400));
+    return `toast "${t}"; box "${lbl}" ticked; caption "…Lines join the values of each donor (paired)."`;
+  });
+
+  await step(T, 'R6.5 A dose table with a 0 nM row on log X: the caption says the axis is logarithmic and that the x = 0 values are left out', async () => {
+    const t = await addFile(fx6('IL2_release_antiPD1_dose.csv'));
+    expect(/line chart of the mean of Rep1, Rep2, Rep3 against antiPD1_nM/.test(t), t);
+    await chart.locator('#chart-xlog').check(); await p.waitForTimeout(300);
+    await apply();
+    const cap = await captionNow();
+    expect(/, x axis on a log scale/.test(cap) && /3 values at x ≤ 0 \(x = 0\) are left out of the plot — a log x axis has no place for them\./.test(cap), cap.slice(-500));
+    return `toast "${t}"; caption "…${(cap.match(/[^.]*x axis on a log scale[^.]*\./) || [''])[0].trim().slice(0, 160)} … 3 values at x ≤ 0 (x = 0) are left out of the plot — a log x axis has no place for them."`;
+  });
+
+  await step(T, 'R6.6 Excel\'s plain "CSV" (Windows-1252) with accents and decimal commas: read, and the toast says to check the accented letters; the second number column is named', async () => {
+    const t = await addFile(fx6('grosor_epidermico.csv'));
+    expect(/bar chart of Grosor epidérmico \(µm\) by Grupo/.test(t), t);
+    expect(/not UTF-8: read as Windows-1252 \(Excel’s plain “CSV”\) — check the accented letters \(é, µ, ñ\)/.test(t), t);
+    expect(/\(also in the file: Edad \(años\) — tick it under Y columns to chart it\)/.test(t) && /24 decimal commas read as points/.test(t), t);
+    await apply();
+    return `toast "${t}"`;
+  });
+
+  await step(T, 'R6.7 A BMG MARS table export (CLARIOstar): 11 instrument lines skipped, wells turned to columns, its Content column kept to group the wells', async () => {
+    const t = await addFile(fx6('Odo3_KP01_lysis_CLARIOstar_20261117.csv'));
+    expect(/a BMG MARS table export; 11 instrument lines above the table skipped \(it starts at “Well”\)/.test(t) && /its Content column \(.*\) kept to group the wells by/.test(t), t);
+    const wells = (await chart.locator('#chart-wells-lbl').innerText()).trim();
+    expect(/^Plate wells \(15: A01–E03\)/.test(wells), wells);
+    const d = await draft();
+    await chart.getByRole('button', { name: 'Cancel' }).click(); await p.waitForTimeout(400);
+    return `toast "${t.slice(0, 420)}"; ${wells}; ${d.kind || ''}`;
+  });
+
+  await step(T, 'R6.8 A group shown under one name is one Category order row; a name typed there renames the whole group', async () => {
+    await openPanel('A');
+    const txt = await chart.locator('#chart-names').innerText();
+    expect(/Category order:/.test(txt), txt.slice(0, 300));
+    const keys = await p.evaluate(() => _chartStats({ chart: _chartDraft, w: 300, h: 200 }).catKeys.map(String));
+    expect(keys.length === 2, 'groups ' + keys.join(' | '));
+    const ko = keys.find(k => /KO/.test(k));
+    await chart.locator(`#chart-names [data-key="${ko}"]`).last().locator('input[type=text]').fill('Il2ra^{Δ/Δ}'); await p.waitForTimeout(400);
+    await apply();
+    const st = await p.evaluate(() => { const el = images.find(q => q && q.label === 'A'); el._chartKey = ''; el._chartStat = null; const s = _chartStatsCached(el); return { cats: s.categories.map(c => _rtText(String(c))), n: s.groups.map(g => g.bars[0].n) }; });
+    expect(st.cats.includes('Il2raΔ/Δ') && st.n.every(v => v === 4), JSON.stringify(st));
+    const cap = await captionNow();
+    expect(/Il2raΔ\/Δ/.test(cap) && !/Il2ra\^|Il2ra\(/.test(cap), cap.slice(0, 300));
+    return `groups ${st.cats.join(', ')} (n = ${st.n.join(', ')}); the caption writes the superscripted name plainly: "Il2raΔ/Δ"`;
+  });
+
   await L.finish(T);
 })();

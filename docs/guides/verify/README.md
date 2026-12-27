@@ -8,8 +8,11 @@ Each guide has a script here that follows its steps through the app's visible UI
 | `western-blot.verify.js` | [western-blot.md](../western-blot.md) |
 | `fluorescence.verify.js` | [fluorescence.md](../fluorescence.md) |
 | `phage-and-microbiology.verify.js` | [phage-and-microbiology.md](../phage-and-microbiology.md) |
+| `gridlabels.verify.js` | "Row and column names" in [phage-and-microbiology.md](../phage-and-microbiology.md) |
 | `charts.verify.js` | [charts.md](../charts.md) |
+| `fits.verify.js` | Tasks 9 and 10 of [charts.md](../charts.md): curve fits (EC50 / IC50) and ELISA concentrations from a plate |
 | `journal-submission.verify.js` | [journal-submission.md](../journal-submission.md) |
+| `pdffonts.verify.js` | "Embed the figure's fonts in the PDF" in [journal-submission.md](../journal-submission.md) |
 | `freeform.verify.js` | [freeform.md](../freeform.md) |
 | `tips.verify.js` | [tips-and-tricks.md](../tips-and-tricks.md) and rows of [troubleshooting.md](../troubleshooting.md) |
 
