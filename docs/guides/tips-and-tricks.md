@@ -116,7 +116,7 @@ Journals give type sizes in points at the printed size, and FigureLab keeps text
 - **Props › Clip ◯ ⬭ ▢** clips a picture to a circle, ellipse or rounded rectangle (radius beside ▢). A clip set in the grid survives **⇱ Pop out to free layout**.
 - **⬇ Behind** puts a box behind the panels; choosing a fill colour ticks Fill; **Corner R** rounds a rectangle.
 - Double-click a text mark to edit it. Overlapping objects can be picked by name in the **Elements** list.
-- **Swap two objects**: select both and click **⇄** on the floating toolbar. Each takes the other's box at its own shape and the letters stay with the places ("Swapped b and d") ([Freeform](freeform.md)).
+- **Swap two objects**: select both and click **⇄** on the floating toolbar. Each takes the other's box at its own shape and the letters stay with the places ("Swapped A and B: each keeps its shape, fitted in the other's box; the letters stay with the places") ([Freeform](freeform.md)).
 - **Move an object's letter**: the small **↖** menu beside **Label** in the Props bar puts it in another corner or **above** the picture, in every export ([Freeform](freeform.md)).
 - **Connectors**: select two objects and click **⇢** ("Connect the two selected objects") on the small toolbar that floats by the selection, or press ⌘K and type `Connect two objects`. The toast reads "Connected — the line follows both objects as they move", and it does when you move either one ([Freeform](freeform.md)).
 - **Replace a picture in place**: right-click it › **⇄ Replace image…**. It keeps its place, width, crop, letter and caption note; a file of another shape keeps the width and takes the height it needs, and the toast says so ([Freeform](freeform.md)).

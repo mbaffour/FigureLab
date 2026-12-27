@@ -919,6 +919,17 @@ const { step, expect, btn } = L;
     return row.slice(0, 200);
   });
 
+  // round 6 (freeform6-16): while nothing on the abstract is lettered, it is not asked for panel letters
+  await step(T, '7.6b The same report: the Panel labels row reads "Does not apply — a graphical abstract canvas (1328×531)"', async () => {
+    await btn(T, '✓ Check journal compliance').click();
+    const rep = p.locator('#info-modal-bg'); await rep.waitFor({ state: 'visible' });
+    const txt = await rep.innerText();
+    const row = (txt.match(/Panel labels\n([^\n]*)/) || [])[1] || '';
+    await p.keyboard.press('Escape');
+    expect(/Does not apply — a graphical abstract canvas \(1328×531\)/.test(row), 'Panel labels: ' + row + ' // ' + txt.slice(0, 300));
+    return row.slice(0, 160);
+  });
+
   await step(T, 'screenshot: the graphical abstract', async () => {
     await btn(T, '⊡ Fit').click(); await p.waitForTimeout(300);
     await L.shot(T, 'freeform-abstract', p.locator('#fig-canvas'), { doc: true, pad: 2 });
@@ -985,6 +996,116 @@ const { step, expect, btn } = L;
     const c = await p.evaluate(() => [document.getElementById('fm-canvas-w').value, document.getElementById('fm-canvas-h').value]);
     expect(c[0] === c[1], 'canvas ' + c);
     return `${c[0]}×${c[1]} px — ${(info.split('\n').find(l => /custom|check/i.test(l)) || hits[0] || '').slice(0, 120)}; toast "${tst}"`;
+  });
+
+  // =============================================================== Round 6
+  // freeform6-09: ⇄ swaps two selected objects; each keeps its shape, the letters stay with the places
+  await step(T, 'R6.1 Add a second photo; click one picture in the Elements list, Shift-click the other › ⇄ on the floating toolbar swaps their places, and the letters stay where they were', async () => {
+    await beside();
+    await L.cmdk(T, 'graphical abstract'); await p.keyboard.press('Escape'); await p.waitForTimeout(200);   // back from the square canvas of 8.4
+    await L.pickFiles(T, p.getByText('Drop or click to add images'), [bact]);
+    await p.waitForFunction(() => freeformElements.filter(e => /phase_rods/.test(e.name || '')).length === 1, null, { timeout: 15000 });
+    await p.waitForTimeout(300);
+    await pickRow('plate_MG1655'); await typeGeo({ x: 700, y: 60, w: 400 });
+    await p.locator('#ep-label').fill('A'); await p.locator('#ep-label').press('Enter'); await p.waitForTimeout(150);
+    await pickRow('phase_rods'); await typeGeo({ x: 40, y: 150, w: 320 });
+    await p.locator('#ep-label').fill('B'); await p.locator('#ep-label').press('Enter'); await p.waitForTimeout(150);
+    const a0 = await byName(/plate/), b0 = await byName(/phase_rods/);
+    await beside();
+    // picked in the Elements list: on the abstract, arrows and labels lie over the pictures
+    await pickRow('plate_MG1655'); await listRow('phase_rods').click({ modifiers: ['Shift'] }); await p.waitForTimeout(200);
+    const n = await p.evaluate(() => selectedElems.size);
+    expect(n === 2, n + ' selected');
+    const sw = p.locator('#ctx-swap'); const title = await sw.getAttribute('title');
+    await L.toasts(T); await sw.click(); await p.waitForTimeout(300);
+    const t = await L.toasts(T);
+    const a1 = await byName(/plate/), b1 = await byName(/phase_rods/);
+    const cx = e => Math.round(e.x + e.w / 2), cy = e => Math.round(e.y + e.h / 2);
+    expect(new RegExp(`^Swapped ${a0.label} and ${b0.label}`, 'i').test(t), 'toast: ' + t);
+    expect(Math.abs(cx(a1) - cx(b0)) <= 1 && Math.abs(cy(a1) - cy(b0)) <= 1 && Math.abs(cx(b1) - cx(a0)) <= 1 && Math.abs(cy(b1) - cy(a0)) <= 1, JSON.stringify({ a0, b0, a1, b1 }));
+    expect(a1.label === b0.label && b1.label === a0.label, 'letters ' + JSON.stringify([a0.label, b0.label, a1.label, b1.label]));
+    expect(near(a1.w / a1.h, a0.w / a0.h, 0.02) && near(b1.w / b1.h, b0.w / b0.h, 0.02), 'shapes changed');
+    await p.keyboard.press('ControlOrMeta+z'); await p.waitForTimeout(250);
+    const a2 = await byName(/plate/);
+    expect(a2.x === a0.x && a2.label === a0.label, 'undo: ' + JSON.stringify(a2));
+    return `⇄ "${title}"; toast "${t}"; the plate now sits where ${b0.label} was and is lettered ${a1.label}; Ctrl/⌘+Z puts both back`;
+  });
+
+  // freeform6-21: the letter-corner menu beside Label
+  await step(T, 'R6.2 Select the plate › the ↖ menu beside Label › above: its letter is drawn above the picture; ↘ puts it in the bottom right corner; back to ↖', async () => {
+    await beside(); await pickRow('plate_MG1655');
+    const sel = p.locator('#ep-lpos');
+    const aria = await sel.getAttribute('aria-label');
+    const opts = (await sel.locator('option').allTextContents()).map(s => s.trim());
+    await sel.selectOption('above'); await p.waitForTimeout(200);
+    const up = await p.evaluate(() => { const el = freeformElements.find(e => /plate/.test(e.name || '')), F = _ffFurniture(el).label; return { pos: el.letterPos, above: F.y + F.fs <= el.y + 0.5 }; });
+    await sel.selectOption('br'); await p.waitForTimeout(200);
+    const br = await p.evaluate(() => { const el = freeformElements.find(e => /plate/.test(e.name || '')), F = _ffFurniture(el).label; return { right: F.x > el.x + el.w / 2, low: F.y > el.y + el.h / 2 }; });
+    await sel.selectOption('tl'); await p.waitForTimeout(150);
+    expect(aria === 'Letter position' && up.pos === 'above' && up.above && br.right && br.low, JSON.stringify({ aria, up, br, opts }));
+    return `menu "${aria}": ${opts.join(' ')}; above → the letter is drawn over the picture's top edge, off the image; ↘ → bottom right`;
+  });
+
+  // freeform6-01: a magnified inset takes a corner clear of the scale bar; the caption states the enlargement
+  await step(T, 'R6.3 Annotate & Draw › 🔍 Inset, drag a box on the plate: the enlarged copy takes a corner (Corner: Auto) and the caption says "Inset: the boxed region enlarged …×"', async () => {
+    await beside(); await L.openSection(T, 'Annotate & Draw');
+    await btn(T, '🔍 Inset').click();
+    const pl = await byName(/plate/);
+    await drag([pl.x + pl.w * 0.40, pl.y + pl.h * 0.40], [pl.x + pl.w * 0.60, pl.y + pl.h * 0.60]);
+    const a = await p.evaluate(() => { const i = annotations.findIndex(a => a.type === 'inset'); return i < 0 ? null : { i, corner: annotations[i].corner || '' }; });
+    expect(a, 'no inset mark');
+    await p.evaluate(() => setTool('none'));
+    await p.locator('.ann-row', { hasText: 'inset' }).locator('.ann-name').first().click(); await p.waitForTimeout(200);
+    const cornerSel = p.locator('#ann-float-corner');
+    const vis = await cornerSel.isVisible();
+    const val = vis ? await cornerSel.inputValue() : '';
+    const copts = vis ? (await cornerSel.locator('option').allTextContents()).map(s => s.trim()) : [];
+    const cap = await p.evaluate(() => _captionText());
+    const m = cap.match(/Inset: the boxed region enlarged [\d.]+×[^.]*\./);
+    expect(m, 'caption: ' + cap.slice(0, 400));
+    expect(vis && val === 'auto', 'Corner ' + JSON.stringify({ vis, val, copts }));
+    await p.keyboard.press('Escape');
+    return `Corner menu: ${copts.join(' · ')} (now ${val}); caption "${m[0]}"`;
+  });
+
+  // freeform6-07: a plain click in the Elements list selects one object; Shift-click adds
+  await step(T, 'R6.4 Elements list: a plain click selects that object alone; Shift-click on another adds it', async () => {
+    await beside();
+    await pickRow('plate_MG1655');
+    const one = await p.evaluate(() => _ffSelItems().length);
+    await pickRow('phase_rods');
+    const still = await p.evaluate(() => _ffSelItems().length);
+    await listRow('plate_MG1655').click({ modifiers: ['Shift'] }); await p.waitForTimeout(150);
+    const two = await p.evaluate(() => _ffSelItems().length);
+    expect(one === 1 && still === 1 && two === 2, JSON.stringify({ one, still, two }));
+    return `click → ${one} selected; click another → ${still}; Shift-click → ${two}`;
+  });
+
+  // freeform6-18: the package without its session file
+  await step(T, 'R6.5 ⌘K "Leave the session out of the package": the ZIP has no session file, the toast says so and README.txt says there is none', async () => {
+    await beside(); await L.toasts(T);
+    let hits;
+    const zip = await L.download(T, async () => { hits = await L.cmdk(T, 'Leave the session out of the package'); }, /\.zip$/, 180000);
+    const t = await L.toasts(T);
+    const list = L.zipList(zip);
+    const readme = L.zipRead(zip, list.find(n => /README\.txt$/.test(n))).toString('utf8');
+    expect(/^Leave the session out of the package \(a smaller ZIP\)/.test(hits[0]), hits.join(' / '));
+    expect(!list.some(n => /-session\.json$/.test(n)), 'session in the ZIP: ' + list.join(', '));
+    expect(/without the session file/.test(t), 'toast: ' + t);
+    expect(/no session file/i.test(readme), 'README: ' + readme.slice(0, 300));
+    return `${list.length} files, no session; toast "${t.slice(0, 160)}"`;
+  });
+
+  // freeform6-04: the 16:9 slide
+  await step(T, 'R6.6 ⌘K "16:9 slide" → Canvas: 16:9 slide is 1920 × 1080 px at 150 DPI', async () => {
+    await beside();
+    const hits = await L.cmdk(T, '16:9 slide');
+    const info = await p.locator('#info-modal-bg').innerText().catch(() => '');
+    await p.keyboard.press('Escape'); await p.waitForTimeout(200);
+    const c = await p.evaluate(() => { const e = document.getElementById('export-dpi'); return [document.getElementById('fm-canvas-w').value, document.getElementById('fm-canvas-h').value, e.options[e.selectedIndex].textContent.trim(), document.getElementById('export-width-mm').value]; });
+    expect(/^Canvas: 16:9 slide/.test(hits[0]), hits.join(' / '));
+    expect(c[0] === '1920' && c[1] === '1080' && /150/.test(c[2]), JSON.stringify(c));
+    return `${c[0]}×${c[1]} px, DPI menu "${c[2]}", printed width ${c[3]} mm; "${(info.split('\n').find(l => /150|slide/i.test(l)) || '').slice(0, 140)}"`;
   });
 
   await L.finish(T);
