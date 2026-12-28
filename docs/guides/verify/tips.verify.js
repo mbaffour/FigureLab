@@ -21,6 +21,13 @@ const PHRASES = {
   'batch crop': /^Batch crop all images/,
   'densitometry': /^Analyse lanes & bands/,
   'lane table': /^Lane table/,
+  // the newer tools of ⫼ Lanes & bands, each found by what it does
+  'place values': /^Print the values beneath the bands of a blot/,
+  'band boxes': /^Draw boxes round the measured bands of a blot/,
+  'dye front': /^Rf anchors: measure Rf from the well to the dye front/,
+  'replicate summary': /^Replicate summary across blots/,
+  'linear range': /^Check the linear range on a dilution series/,
+  'split lane': /^Add, split, merge or delete a lane by hand/,
   'calibrate': /^Calibrate a panel/,
   'auto-detect scale bar': /^Auto-detect a burned-in scale bar/,
   'scale bar off': /^Scale bars off on uncalibrated panels/,
