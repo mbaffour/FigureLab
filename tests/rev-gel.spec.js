@@ -993,3 +993,45 @@ test('gel-16: flipping or turning a blot carries its values, boxes and lane numb
   expect((await look()).onBand).toBe(8);
   expect(errors).toEqual([]);
 });
+
+
+test('gel-13: the legend and Methods say what the printed numbers are for every value, with each kind of loading control', async ({ page }) => {
+  const errors = await setup(page);
+  const mk = (amps, name, lad) => ({ w: 520, h: 300, pol: 'dark', bg: 230, noise: 2, name,
+    lanes: amps.map((amp, k) => ({ x0: 30 + 100 * k, x1: 80 + 100 * k, bands: lad && k === 0 ? [{ y: 60, s: 4, amp: 90 }, { y: 140, s: 4, amp: 90 }, { y: 230, s: 4, amp: 90 }] : [{ y: 110, s: 4, amp }, { y: 200, s: 4, amp: 50 }] })) });
+  await make(page, mk([90, 120, 30, 90, 150], 'target.png', true)); await make(page, mk([80, 80, 82, 78, 80], 'loading.png', true));
+  const r = await page.evaluate(async () => {
+    runGelAnalysis(0); runGelAnalysis(1); gelSetLadder(0, 0, '100,50,25'); gelSetLadder(1, 0, '100,50,25'); gelSetRefLane(0, 1);
+    const out = [];
+    const each = async (how) => { for (const m of Object.keys(GEL_VAL_METRICS)) {
+      if (!gelPlaceValues(0, m)) { out.push([how, m, 'refused']); continue; }
+      const placed = annotations.find(x => x.gelVal).gelMetric;
+      const cap = await _captureDownload(() => exportSubmissionPackage());
+      out.push([how, placed, _gelValWords(images[0].gelAnalysis, placed), _captionText(), _gelMethodsSentences(images.filter(Boolean)).join(' '), !!(cap && cap.data && cap.data.length > 1000)]); } };
+    await each('none');
+    gelSetLoading(0, 1, 'bands'); await each('bands');
+    gelSetLoading(0, 1, 'total'); await each('total');
+    gelSetLoading(0, 1, 'target'); await each('target');
+    return out;
+  });
+  const seen = {};
+  for (const [how, m, words, cap, meth, zip] of r) {
+    if (words === 'refused') continue;
+    seen[how + ':' + m] = words;
+    expect(words, how + ' ' + m).not.toBe('');
+    expect(cap, how + ' ' + m).toContain(`Numbers beneath the bands: ${words}.`);
+    expect(meth, how + ' ' + m).toContain(`The numbers printed beneath the bands in the figure are ${words}.`);
+    expect(zip, how + ' ' + m).toBe(true);
+  }
+  expect(seen['none:volume']).toBe('band volume (background-subtracted integrated signal, arbitrary units)');
+  expect(seen['none:pctLane']).toBe('each band as a percentage of its lane’s total band signal');
+  expect(seen['none:kda']).toBe('apparent molecular weight in kDa, estimated from the ladder');
+  expect(seen['none:relRef']).toBe('band volume relative to the same band in lane 2');
+  expect(seen['bands:normLC']).toBe('band volume divided by the loading control in panel B');
+  expect(seen['bands:normLCRef']).toBe('band volume divided by the loading control in panel B, relative to lane 2');
+  expect(seen['total:normLC']).toBe('band volume divided by total protein in panel B');
+  expect(seen['total:normLCRef']).toBe('band volume divided by total protein in panel B, relative to lane 2');
+  expect(seen['target:normLC']).toMatch(/^band volume divided by the same lane’s .+ signal \(a phospho\/total ratio\)$/);
+  expect(seen['target:normLCRef']).toMatch(/^band volume divided by the same lane’s .+ signal \(a phospho\/total ratio\), relative to lane 2$/);
+  expect(errors).toEqual([]);
+});
