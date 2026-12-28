@@ -728,3 +728,149 @@ test('gel-05: values placed by the earlier build are updated too, and a saved se
   expect(Math.abs(r.kept - 0.03)).toBeLessThan(1e-9);
   expect(errors).toEqual([]);
 });
+
+// ── Linear-range check ───────────────────────────────────────────────────────
+
+// A dilution series: one band per lane at y = 90, amplitudes as given.
+const series = (amps, extra) => Object.assign({ w: 60 + 80 * amps.length, h: 180, pol: 'dark', bg: 250, noise: 1,
+  lanes: amps.map((amp, i) => ({ x0: 30 + 80 * i, x1: 70 + 80 * i, bands: [{ y: 90, s: 4, amp }] })) }, extra || {});
+const lin = (page, idx) => page.evaluate(i => images[i].gelAnalysis.linearity || null, idx || 0);
+
+test('gel-09: a top lane a third below proportional is named — each lane is tested against the lanes with less loaded, not against a line it pulls down', async ({ page }) => {
+  const errors = await setup(page);
+  await make(page, series([20, 40, 80, 104]));                 // the top lane at 65 % of what 1:2:4:8 predicts
+  await make(page, series([10, 20, 40, 80, 160, 200]));        // the top lane at 62 %
+  await make(page, series([20, 40, 80, 160]));                 // proportional
+  await make(page, series([20, 36, 60, 88, 112]));             // saturating from lane 3 on
+  await page.evaluate(() => { for (let i = 0; i < 4; i++) runGelAnalysis(i); });
+  await toasts(page);
+  const run = async (i, loads) => { const ok = await page.evaluate(([i, l]) => gelLinearityCheck(i, l), [i, loads]); return { ok, L: await lin(page, i), t: (await toasts(page))[0] }; };
+  // Independent of the app: the top lane against the through-origin line of the others, from the band volumes.
+  const devTop = (i, loads) => page.evaluate(([i, loads]) => { const v = images[i].gelAnalysis.lanes.map(L => L.bands[0].volume), n = v.length - 1;
+    let sxy = 0, sx2 = 0; for (let k = 0; k < n; k++) { sxy += loads[k] * v[k]; sx2 += loads[k] * loads[k]; }
+    return 100 * (v[n] - sxy / sx2 * loads[n]) / (sxy / sx2 * loads[n]); }, [i, loads]);
+  const a = await run(0, '1,2,4,8');
+  expect(a.L.offHi).toEqual([4]);                               // it was "R² = 0.823 over 4 lanes", no lane named
+  expect(Math.abs(a.L.off[0].dev - await devTop(0, [1, 2, 4, 8]))).toBeLessThan(0.06);
+  expect(a.L.off[0].dev).toBeLessThan(-30);
+  expect(a.L.linTo).toBe(3);
+  expect(a.t.t).toBe('warn');
+  expect(a.t.m).toMatch(/^Linearity of panel A, the band at Rf 0\.50 \(the largest band on the blot\), loads 1, 2, 4, 8: lane 4 falls 3\d % below the line through the lanes with less loaded — saturating, out of the linear range; linear up to lane 3 \(R² = 1\.000 over 3 lanes\)/);
+  const b = await run(1, '1,2,4,8,16,32');
+  expect(b.L.offHi).toEqual([6]);
+  expect(Math.abs(b.L.off[0].dev - await devTop(1, [1, 2, 4, 8, 16, 32]))).toBeLessThan(0.06);
+  const c = await run(2, '1,2,4,8');
+  expect(c.L.good).toBe(true);
+  expect(c.L.offHi).toEqual([]);
+  expect(c.t.t).toBe('ok');
+  expect(c.t.m).toMatch(/loads 1, 2, 4, 8: linear across the series \(R² = (1\.000|0\.99\d) over 4 lanes\)$/);
+  const d = await run(3, '1,2,4,8,16');
+  expect(d.L.offHi).toEqual([3, 4, 5]);
+  expect(d.L.linTo).toBe(2);
+  expect(d.t.m).toMatch(/lanes 3, 4 and 5 fall \d+ %, \d+ %, \d+ % below the line through the lanes with less loaded .* linear up to lane 2 \(2 lanes, too few for an R²\)/);
+  // The through-origin slope and R² over the whole series are as before (they agreed with an independent fit).
+  const fit = await page.evaluate(() => { const v = images[0].gelAnalysis.lanes.map(L => L.bands[0].volume), x = [1, 2, 4, 8];
+    const k = x.reduce((s, q, i) => s + q * v[i], 0) / x.reduce((s, q) => s + q * q, 0), m = v.reduce((s, q) => s + q, 0) / 4;
+    return { k, r2: 1 - v.reduce((s, q, i) => s + (q - k * x[i]) ** 2, 0) / v.reduce((s, q) => s + (q - m) ** 2, 0) }; });
+  expect(Math.abs(a.L.k - fit.k) / fit.k).toBeLessThan(1e-9);
+  expect(Math.abs(a.L.r2 - fit.r2)).toBeLessThan(1e-9);
+  expect(errors).toEqual([]);
+});
+
+test('gel-10: an entry of the loads that cannot be read is named, never dropped; 0 leaves a lane out', async ({ page }) => {
+  const errors = await setup(page);
+  await make(page, series([20, 40, 80, 160]));
+  await page.evaluate(() => runGelAnalysis(0));
+  await toasts(page);
+  const run = async (loads) => { const ok = await page.evaluate(l => gelLinearityCheck(0, l), loads); const L = await lin(page); return { ok, loads: L && L.loads, good: L && L.good, t: await said(page) }; };
+  const x = await run('1,2,x,4,8');                             // read as 1,2,4,8: "linear across the series"
+  expect(x.ok).toBe(false);
+  expect(x.t).toBe('Entry 3 of the loads, “x”, is not a number');
+  const dc = await run('0,5 1 2 4');                            // read as 5,1,2,4
+  expect(dc.ok).toBe(false);
+  expect(dc.t).toMatch(/^“0,5” can be read two ways \(a decimal comma, or two loads\) — write decimals with a point/);
+  expect((await run('1,2,,8')).t).toBe('Entry 3 of the loads is empty — type 0 for a lane to leave out');
+  expect((await run('1,2,-4,8')).t).toBe('Entry 3 of the loads, “-4”, is not a number above 0 (type 0 for a lane to leave out)');
+  expect((await run('1,2,4')).t).toMatch(/^Give one relative amount per sample lane: 3 typed for 4 sample lanes \(the ladder lane is not counted; type 0 for a lane to leave out\)/);
+  expect(await lin(page)).toBe(null);                           // nothing was stored by a refused check
+  const z = await run('1,2,0,8');                               // "3 typed for 4"
+  expect(z.ok).toBe(true);
+  expect(z.loads).toEqual([1, 2, 0, 8]);
+  expect(z.t).toMatch(/linear across the series \(R² = \S+ over 3 lanes\); lane 3 left out \(load 0\)/);
+  const u = await run('0.5 1 2 4µg');                           // a unit on an entry is read past
+  expect(u.loads).toEqual([0.5, 1, 2, 4]);
+  expect(u.good).toBe(true);
+  expect(errors).toEqual([]);
+});
+
+test('gel-11: with the ladder in lane 1 the check names lanes as the dialog numbers them', async ({ page }) => {
+  const errors = await setup(page);
+  // lane 1 a three-band ladder; lanes 2–5 a 1:2:4:8 series whose lane 4 is clipped
+  await make(page, { w: 460, h: 240, pol: 'dark', bg: 230, noise: 2, floor: 20,
+    lanes: [{ x0: 30, x1: 70, bands: [{ y: 50, s: 4, amp: 90 }, { y: 120, s: 4, amp: 90 }, { y: 190, s: 4, amp: 90 }] }]
+      .concat([25, 50, 320, 110].map((amp, i) => ({ x0: 110 + 80 * i, x1: 150 + 80 * i, bands: [{ y: 120, s: 4, amp }] }))) });
+  await openGel(page, 0);
+  await page.selectOption('#gel-ladder-lane', '0'); await page.fill('#gel-ladder-sizes', '100,50,25'); await clickGel(page, 'Fit');
+  expect(await page.evaluate(() => images[0].gelAnalysis.lanes.map((L, i) => L.bands.some(b => b.saturated) ? i + 1 : 0).filter(Boolean))).toEqual([4]);
+  await toasts(page);
+  await page.fill('#gel-lin-loads', '1,2,4,8'); await clickGel(page, '⟂ Check linear range');
+  const t = await said(page), L = await lin(page);
+  expect(L.clipped).toEqual([4]);
+  expect(t).toMatch(/; the band in lane 4 has clipped pixels/);  // it said "lane Lane 5 have clipped pixels"
+  expect(t).not.toMatch(/lane Lane|lanes Lane/);
+  expect(L.loads).toEqual([1, 2, 4, 8]);                         // four loads for the four sample lanes, the ladder not counted
+  expect(errors).toEqual([]);
+});
+
+test('gel-22, gel-23: the check names the band it tested, its result stays in the dialog, the CSV and Methods, and it is made again when the analysis changes', async ({ page }) => {
+  const errors = await setup(page);
+  // a 1:2:4:8 dose band at y = 150 under a constant, stronger band at y = 60 — the one charted on "auto"
+  await make(page, { w: 420, h: 240, pol: 'dark', bg: 240, noise: 1,
+    lanes: lanes4(k => [{ y: 60, s: 4, amp: 150 }, { y: 150, s: 4, amp: [15, 30, 60, 120][k] }]) });
+  await openGel(page, 0); await toasts(page);
+  // The controls can be found and used from the keyboard.
+  const ctl = await page.evaluate(() => { const li = document.getElementById('gel-lin-loads'), vm = document.getElementById('gel-val-metric'), bt = [...document.querySelectorAll('#gel-modal-bg button')].find(b => /Check linear range/.test(b.textContent));
+    return { label: (document.querySelector('label[for="gel-lin-loads"]') || {}).textContent, aria: li.getAttribute('aria-label'), title: !!li.title, metric: vm.getAttribute('aria-label'), button: bt.title.length > 40 }; });
+  expect(ctl).toEqual({ label: 'Loads', aria: 'Relative amount loaded in each sample lane, in lane order', title: true, metric: 'Value to print beneath each band', button: true });
+  await page.fill('#gel-lin-loads', '1,2,4,8'); await page.press('#gel-lin-loads', 'Enter');
+  const t1 = await toasts(page);
+  // The constant band was tested, and the toast read "R² = -7958496.831 over 4 lanes — lane Lane 4 fall ≥15% below the line".
+  expect(t1[0].t).toBe('warn');
+  expect(t1[0].m).toMatch(/^Linearity of panel A, the band at Rf 0\.25 \(the largest band on the blot\), loads 1, 2, 4, 8: not a dilution series — its volume changes ×1(\.0\d?)? from the least to the most loaded lane, for ×8 in load/);
+  expect(t1[0].m).toMatch(/the band tested is the one under Band to chart — pick the series’ band there/);
+  expect(t1[0].m).not.toMatch(/R² = -/);
+  const shown = () => page.evaluate(() => { const e = document.getElementById('gel-lin-result'); return e.style.display === 'none' ? '' : e.textContent; });
+  expect(await shown()).toMatch(/^⚠ Linear range — the band at Rf 0\.25 .*not a dilution series/);
+  // The dose band picked under Band to chart: the check is made again on it, and says so.
+  const opt = await page.evaluate(() => [...document.getElementById('gel-chart-band').options].find(o => /lane 1 band 2/.test(o.textContent)).value);
+  await page.selectOption('#gel-chart-band', opt);
+  expect(await said(page)).toMatch(/the linear-range check was made again: the band at Rf 0\.63 \(picked in the dialog\), loads 1, 2, 4, 8: linear across the series \(R² = \S+ over 4 lanes\)/i);
+  const L = await lin(page);
+  expect(L.good).toBe(true);
+  expect(L.r2).toBeGreaterThan(0.99);                           // the stored R² stayed at −7953424 after the band was changed
+  expect(await shown()).toMatch(/^✓ Linear range — the band at Rf 0\.63 \(picked in the dialog\), loads 1, 2, 4, 8: linear across the series/);
+  const out = await page.evaluate(() => ({ csv: gelCSV(0).split('\n').find(l => /^# Linear range/.test(l)) || '', methods: _gelMethodsSentences(images.filter(Boolean)).join(' ') }));
+  expect(out.csv).toMatch(/^# Linear range \(dilution series\): the band at Rf 0\.63 \(picked in the dialog\), loads 1, 2, 4, 8: linear across the series/);
+  expect(out.methods).toMatch(/Proportionality of signal to the amount loaded was checked on the dilution series of this blot \(relative loads 1, 2, 4, 8\) for the band at Rf 0\.63, against a line through the origin: band volume was proportional to load across the series \(R² = \S+, 4 lanes\)\./);
+  // Reopened, the dialog shows the loads and the result again; one undo step takes the check back.
+  await page.evaluate(() => closeGelAnalysis()); await openGel(page, 0);
+  expect(await page.inputValue('#gel-lin-loads')).toBe('1,2,4,8');
+  expect(await shown()).toMatch(/^✓ Linear range/);
+  // A lane deleted: four loads no longer fit three lanes — cleared, and said.
+  await toasts(page);
+  await pickLane(page, 3); await clickGel(page, '✕ Delete lane');
+  expect(await said(page)).toMatch(/the linear-range check was cleared: give one relative amount per sample lane: 4 typed for 3 sample lanes .* — ⟂ Check linear range again/);
+  expect(await lin(page)).toBe(null);
+  expect(await shown()).toBe('');
+  expect(await page.inputValue('#gel-lin-loads')).toBe('');
+  expect(await page.evaluate(() => /Proportionality/.test(_gelMethodsSentences(images.filter(Boolean)).join(' ')))).toBe(false);
+  await clickGel(page, '↶ Undo');
+  expect((await lin(page)).good).toBe(true);
+  expect(await page.inputValue('#gel-lin-loads')).toBe('1,2,4,8');
+  // A check stored by the earlier build (loads only, no band) is made again at the next change.
+  await page.evaluate(() => { const a = images[0].gelAnalysis; a.linearity = { loads: [1, 2, 4, 8], k: 1, r2: -5, n: 4, offHi: ['Lane 4'], when: 1 }; gelSetRefLane(0, 0); });
+  const L2 = await lin(page);
+  expect(L2.good).toBe(true);
+  expect(L2.text).toBe('1,2,4,8');
+  expect(errors).toEqual([]);
+});

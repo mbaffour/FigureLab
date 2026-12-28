@@ -10519,6 +10519,7 @@ function _gelFollow(im, prev, a, said){
   if(mw){ if(/not moved|stale/.test(mw)) said.warn=true; said.push(mw); }
   _gelLaneNoSync(im, prev, a, said);
   _gelOverlaySync(im, prev, a, said);
+  _gelLinFollow(im, prev, a, said);
 }
 function gelSetLane(idx,li,x0,x1){
   return _gelEdit(idx,(a,ctx)=>{
@@ -11025,6 +11026,7 @@ function gelCSV(idx){
       :`${_gelLoadTarget(a)?`none — normalised to another target (phospho/total), ${_gelTargetName(a)}: `:''}${_gelLcPhrase(a)}, lanes paired by order (${a.loading.from}; ${a.loading.sourceLabel}; ${a.loading.lanes.length} lanes each); lane value = ${_gelLoadPick(a).kind==='sum'?'summed band volume':_gelDenomText(a,false)}${_gelLoadMulti(a)?` — WARNING: ${_gelLoadMultiText(a)}`:''}${_gelLoadMissing(a).length?`; ${_gelLoadMissText(a)} — no normalised value there (loading_lane_flag NO_BAND)`:''}${_gelLoadSatLanes(a).length?`; lane${_gelLoadSatLanes(a).length>1?'s':''} ${_listAnd(_gelLoadSatLanes(a).map(String))} of the loading control have a saturated, cut or overlapping band — no normalised values are given for ${_gelLoadSatLanes(a).length>1?'them':'it'} (loading_lane_flag)`:''}`}`,
     `# MW fit: ${fit?`log10(kDa) = ${fit.intercept.toFixed(5)} + ${fit.slope.toFixed(5)}·Rf over ${fit.n} markers in lane ${a.ladder.lane+1}, R² = ${fit.r2.toFixed(4)}; estimates outside the ladder's Rf range are marked extrapolated`:(a.ladder&&a.ladder.error)?`REFUSED — ${a.ladder.error}; no molecular weights are given`:'none'}`,
     `# ${_gelRfBasis(a)}`,
+    ...(a.linearity&&a.linearity.band?[`# Linear range (dilution series): ${_gelLinText(a,a.linearity)}`]:[]),
     `# Edited by hand: ${a.edits||0} edit(s)`,
   ];
   const q=v=>v==null?'':(typeof v==='number'?(Number.isInteger(v)?String(v):v.toPrecision(6)):_csvCell(v));
@@ -11509,6 +11511,13 @@ function _gelMethodsSentences(P){
       else if(st.applied==='two') s+=` At ${w}, a partly resolved doublet, each band was measured separately in every lane${st.cut.length?`, lane${st.cut.length>1?'s':''} ${ls(st.cut)} being divided at the valley the other lanes show`:''}.`; });
     const fit=a.ladder&&a.ladder.fit;
     if(fit) s+=` Molecular weights were estimated from a log-linear fit of the ladder in lane ${a.ladder.lane+1} (${fit.n} markers, R² = ${fit.r2.toFixed(3)}).`;
+    // A linear-range check that was made, as it reads on the analysis now.
+    if(a.linearity&&a.linearity.band){ const L=a.linearity, r2t=v=>v<0?'below 0':v.toFixed(3), ls=xs=>`lane${xs.length>1?'s':''} ${_listAnd(xs.map(String))}`;
+      s+=` Proportionality of signal to the amount loaded was checked on the dilution series of this blot (relative loads ${L.loads.filter(v=>v>0).join(', ')}) for the band at ${_gelTargetText(L.band,a)}, against a line through the origin: `
+        +(L.good?`band volume was proportional to load across the series (R² = ${r2t(L.r2)}, ${L.n} lanes).`
+          :L.flat?`band volume did not follow the load (×${L.flat.vol} for ×${L.flat.load} in load).`
+          :L.offHi.length?`band volume was proportional to load up to lane ${L.linTo}${L.r2Lin!=null?` (R² = ${r2t(L.r2Lin)}, ${L.nLin} lanes)`:''}; ${ls(L.offHi)} fell ${L.off.map(o=>Math.round(-o.dev)+'%').join(', ')} below that line and ${L.offHi.length>1?'are':'is'} outside the linear range.`
+          :`band volume was not proportional to load (R² = ${r2t(L.r2)}, ${L.n} lanes).`); }
     s+=sat?` ${sat} band${sat===1?' was':'s were'} saturated (clipped at the ${a.polarity==='dark'?'floor':'ceiling'} of the data) and could not be quantified.`
           :' No band was saturated.';
     if(part) s+=` ${part} band${part===1?' lay':'s lay'} partly outside the image and ${part===1?'was':'were'} not quantified.`;
@@ -11690,7 +11699,7 @@ function openGelAnalysis(idx){
           <button class="btn" style="font-size:10px" title="Add lane-number labels centred on the detected lanes (one undo step)" onclick="gelPlaceLaneNumbers(_gelUI.idx)">▦ Place lane numbers on detected lanes</button>
           <button class="btn" style="font-size:10px" title="Add the ladder sizes beside the detected ladder bands (one undo step)" onclick="gelPlaceMWLabels(_gelUI.idx)">↕ Place MW labels on the ladder bands</button>
           <button class="btn" style="font-size:10px" title="Remove this panel's MW labels only (one undo step); placing them again also replaces the old set" onclick="gelRemoveMWLabels(_gelUI.idx)">✕ Remove MW labels</button>
-          <select id="gel-val-metric" style="font-size:10px;max-width:220px" title="Which measured value to print beneath each band when you place the overlay">
+          <select id="gel-val-metric" aria-label="Value to print beneath each band" style="font-size:10px;max-width:220px" title="Which measured value to print beneath each band when you place the overlay">
             <option value="auto">Value: auto (best available)</option>
             <option value="normLCRef">÷ loading, rel. to reference lane</option>
             <option value="normLC">÷ loading control</option>
@@ -11707,9 +11716,10 @@ function openGelAnalysis(idx){
           <button class="btn" style="font-size:10px" title="Download the table as CSV, with a header saying what was measured and how" onclick="exportGelCSV(_gelUI.idx)">⬇ CSV</button>
           <button class="btn" style="font-size:10px" title="Download every lane's profile as CSV: position (source px and Rf), raw signal, background and net signal per row" onclick="exportGelProfileCSV(_gelUI.idx)">⬇ Lane profiles CSV</button>
           <button class="btn" style="font-size:10px" title="Treat every analysed blot of this layout and normalisation as a replicate and download n, mean, SD, SEM and CV per lane across them (needs ≥2 analysed blots). For error-bar visuals, chart these or the replicate CSV." onclick="exportGelReplicateCSV(_gelUI.idx)">⬇ Replicate summary CSV</button>
-          <span title="Densitometry is only trustworthy where signal is linear in amount. Enter the relative load of each sample lane (ladder excluded), e.g. 1,2,4,8 for a two-fold series, and check that the charted band's volume is linear — lanes that fall ≥15% below the line are saturating / out of the linear range.">
-            <input id="gel-lin-loads" type="text" placeholder="loads e.g. 1,2,4,8" style="width:120px;font-size:10px">
-            <button class="btn" style="font-size:10px" onclick="gelLinearityCheck(_gelUI.idx, document.getElementById('gel-lin-loads').value)">⟂ Check linear range</button>
+          <span style="display:inline-flex;gap:4px;align-items:center">
+            <label for="gel-lin-loads" style="font-size:10px;color:var(--muted)">Loads</label>
+            <input id="gel-lin-loads" type="text" placeholder="e.g. 1,2,4,8" style="width:120px;font-size:10px" aria-label="Relative amount loaded in each sample lane, in lane order" title="The relative amount loaded in each sample lane, in lane order (the ladder lane is not counted), e.g. 1,2,4,8 for a two-fold series. Type 0 for a lane to leave out; decimals with a point. Enter runs the check." onkeydown="if(event.key==='Enter'){event.preventDefault();gelLinearityCheck(_gelUI.idx,this.value);}">
+            <button class="btn" style="font-size:10px" title="Densitometry is only trustworthy where signal is proportional to amount. Checks the band under Band to chart against the loads typed: starting from the most loaded lane, a lane 15 % or more below the line through the origin and the lanes with less loaded is saturating — out of the linear range. The result stays below, goes into the CSV header and Methods, and is made again when the analysis changes (one undo step)." onclick="gelLinearityCheck(_gelUI.idx, document.getElementById('gel-lin-loads').value)">⟂ Check linear range</button>
           </span>
           <button class="btn" style="font-size:10px" title="The +/− condition table over or under the blot, aligned to these detected lanes" onclick="openLaneTable(_gelUI.idx)">⊞ Lane table…</button>
           <button class="btn" style="font-size:10px" title="Undo the last change (Ctrl/⌘+Z)" onclick="undo();_gelRefresh()">↶ Undo</button>
@@ -11720,6 +11730,7 @@ function openGelAnalysis(idx){
           <button class="btn" style="font-size:10px" title="Merge the profile lane with the lane to its right into one wider lane; bands found again (one undo step). Use when one lane was detected as two." onclick="if(_gelUI)gelMergeLane(_gelUI.idx,_gelUI.lane)">⊞ Merge with next</button>
           <button class="btn" style="font-size:10px" title="Delete the lane shown in the profile — a scratch or a margin mistaken for a lane (one undo step)" onclick="if(_gelUI)gelDeleteLane(_gelUI.idx,_gelUI.lane)">✕ Delete lane</button>
         </div>
+        <div id="gel-lin-result" role="status" style="display:none;font-size:10px;margin-top:6px;line-height:1.45"></div>
         <div id="gel-table" style="margin-top:8px;max-height:46vh;overflow:auto"></div>
       </div>
     </div>
@@ -11995,6 +12006,11 @@ function _gelRenderModal(){
       const key=on?`${a.rfAnchor.well}|${a.rfAnchor.front}`:'';
       if(_gelUI.rfKey!==key){ _gelUI.rfKey=key; wi.value=on?pc(a.rfAnchor.well):''; fi.value=on?pc(a.rfAnchor.front):''; } }
     if(bi){ const out=_gelRfOutside(a); bi.textContent=_gelRfAnchored(a)?`· Rf: well→front${out?` · ${out} band${out>1?'s':''} outside it`:''}`:'· Rf: crop-relative'; } }
+  { const li=document.getElementById('gel-lin-loads'), lr=document.getElementById('gel-lin-result'), L=a.linearity&&a.linearity.band?a.linearity:null;
+    // The loads of the check in force are shown again when the dialog is reopened.
+    const key=L?String(L.text):'';
+    if(li&&_gelUI.linKey!==key){ if(key||_gelUI.linKey) li.value=key; _gelUI.linKey=key; }
+    if(lr){ lr.style.display=L?'':'none'; lr.style.color=L&&!L.good?'var(--warn)':'var(--muted)'; lr.textContent=L?`${L.good?'✓':'⚠'} Linear range — ${_gelLinText(a,L)}`:''; } }
   document.getElementById('gel-lc').value=a.loading&&_gelLoadingIdx(a)>=0?String(_gelLoadingIdx(a)):'';
   { const sel=document.getElementById('gel-lc-band'), on=!!(a.loading&&_gelLoadMode(a)!=='total');
     document.querySelectorAll('.gel-lc-band-row').forEach(e=>{ e.style.display=on?'':'none'; });
@@ -36227,35 +36243,103 @@ function _gelReplicateMethodsSentence(S){
   return `${S.metricLabel} is reported as mean ± SEM of n = ${S.nPanels} replicate blots (${S.panels.join(', ')}); SD is sample (n − 1) and SEM = SD/√n.`;
 }
 // ── Linear-range / dilution-series check (extra) ────────────────────────────
-// Densitometry is only trustworthy where signal is linear in amount; a saturated
+// Densitometry is only trustworthy where signal is proportional to amount; a saturated
 // or film-toe band breaks every ratio. Given a loading series (relative amounts per
-// lane, e.g. "1,2,4,8"), fit band volume ∝ amount through the origin and report R²
-// and the lanes that fall off the line (saturation at the top, background floor at the
-// bottom) — the check ImageJ users do by eye.
+// sample lane, e.g. "1,2,4,8"), the check asks of the most loaded lane whether it lies on
+// the line through the origin and the lanes with less loaded; if it falls 15 % or more
+// below, it is out of the linear range and set aside, and the next lane down is asked.
+// (The line used to be fitted through EVERY lane: the saturating lane, having the largest
+// load, pulled it down to itself and was only flagged once it had lost about 45 %.)
+//
+// The loads typed, one per sample lane: {loads} — 0 leaves a lane out — or {error}. An
+// entry that cannot be read is named, never dropped: dropping it moved every later load
+// onto the wrong lane.
+function _gelParseLoads(str, nLanes){
+  const s=String(str==null?'':str).trim();
+  if(!s) return {error:'type the relative amount loaded in each sample lane first, e.g. 1,2,4,8 for a two-fold series'};
+  const ws=s.split(/[\s;]+/).filter(Boolean), dc=ws.length>1?ws.find(t=>/\d,\d/.test(t)):null;
+  if(dc) return {error:`“${dc}” can be read two ways (a decimal comma, or two loads) — write decimals with a point and separate the loads with commas or spaces`};
+  const toks=s.split(/\s*[,;]\s*|\s+/); while(toks.length&&toks[toks.length-1]==='') toks.pop();
+  const loads=[];
+  for(let i=0;i<toks.length;i++){ const t=toks[i];
+    if(t==='') return {error:`entry ${i+1} of the loads is empty — type 0 for a lane to leave out`};
+    const m=/^((?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)\s*([a-zµμ%]*)$/i.exec(t);
+    if(!m) return {error:`entry ${i+1} of the loads, “${t}”, is not a number${/^-/.test(t)?' above 0 (type 0 for a lane to leave out)':''}`};
+    loads.push(+m[1]); }
+  if(loads.length!==nLanes) return {error:`give one relative amount per sample lane: ${loads.length} typed for ${nLanes} sample lane${nLanes===1?'':'s'} (the ladder lane is not counted; type 0 for a lane to leave out)`};
+  return {loads};
+}
+// The check itself, for an analysis and the loads as typed: a plain record, or {error}.
+// Lanes are numbered as in the dialog (the ladder lane keeps its number and is skipped).
+function _gelLinearity(a, im, text){
+  const lanes=a.lanes.map((L,li)=>li).filter(li=>!(a.ladder&&a.ladder.lane===li));
+  if(!lanes.length) return {error:'no sample lanes to check'};
+  const P=_gelParseLoads(text, lanes.length); if(P.error) return {error:P.error};
+  const T=_gelChartTarget(a,im); if(!T) return {error:'no band to test — detect bands first'};
+  const R=_gelRows(a,im), pts=[], noBand=[], left=[];
+  lanes.forEach((li,k)=>{ const load=P.loads[k];
+    if(!(load>0)){ left.push(li+1); return; }
+    const r=_gelRowAt(a,R,li,T);
+    if(!r||!isFinite(r.volume)){ noBand.push(li+1); return; }
+    pts.push({lane:li+1, load, vol:r.volume, clipped:!!r.saturated}); });
+  if(pts.length<3) return {error:`at least 3 lanes with a measured band and a load above 0 are needed for a linearity check — ${pts.length} here${noBand.length?` (no band at ${_gelTargetText(T,a)} in lane${noBand.length>1?'s':''} ${_listAnd(noBand.map(String))})`:''}`};
+  const fit=S=>{ const sx2=S.reduce((q,p)=>q+p.load*p.load,0), sxy=S.reduce((q,p)=>q+p.load*p.vol,0); return sx2>0?sxy/sx2:0; };   // volume ≈ k · load, through 0
+  const r2of=S=>{ const k=fit(S), mean=S.reduce((q,p)=>q+p.vol,0)/S.length;
+    const tot=S.reduce((q,p)=>q+(p.vol-mean)**2,0), res=S.reduce((q,p)=>q+(p.vol-k*p.load)**2,0); return tot>0?1-res/tot:1; };
+  const dev=(p,S)=>{ const pred=fit(S)*p.load; return pred>0?100*(p.vol-pred)/pred:0; };
+  let lin=pts.slice().sort((p,q)=>p.load-q.load||p.lane-q.lane); const off=[];
+  while(lin.length>=3){ const top=lin[lin.length-1], d=dev(top, lin.slice(0,-1));
+    if(d>-15) break;
+    off.unshift({lane:top.lane, dev:+d.toFixed(1)}); lin=lin.slice(0,-1); }
+  // The least loaded lane against the rest of the linear part: near the background a band
+  // reads off the line in either direction.
+  let low=null;
+  if(lin.length>=3){ const d=dev(lin[0], lin.slice(1)); if(Math.abs(d)>=15) low={lane:lin[0].lane, dev:+d.toFixed(1)}; }
+  const r2=r2of(pts), r2Lin=lin.length>=3?r2of(lin):null;
+  // A band that hardly changes while the load at least doubles is no dilution series: it
+  // is clipped throughout, or it is another band (a constant one read "saturating").
+  const byL=pts.slice().sort((p,q)=>p.load-q.load), lo=byL[0], hi=byL[byL.length-1];
+  const flat=hi.load/lo.load>=2&&lo.vol>0&&hi.vol/lo.vol<1.25?{vol:+(hi.vol/lo.vol).toFixed(2), load:+(hi.load/lo.load).toPrecision(3)}:null;
+  return {flat, text:String(text).trim(), loads:P.loads, band:{rf:T.rf, kda:T.kda, how:T.how}, n:pts.length, k:fit(pts), r2,
+    offHi:off.map(o=>o.lane), off, linTo:lin[lin.length-1].lane, nLin:lin.length, r2Lin, low,
+    clipped:pts.filter(p=>p.clipped).map(p=>p.lane), noBand, left, good:!off.length&&!low&&r2>=0.98};
+}
+// The result in words — the toast, the line kept in the dialog and the CSV header.
+function _gelLinText(a, L){
+  const ls=xs=>`lane${xs.length>1?'s':''} ${_listAnd(xs.map(String))}`, r2t=v=>v<0?'below 0':v.toFixed(3);
+  let s=`the band at ${_gelTargetText(L.band,a)} (${L.band.how}), loads ${L.loads.join(', ')}: `;
+  if(L.good) s+=`linear across the series (R² = ${r2t(L.r2)} over ${L.n} lanes)`;
+  else if(L.flat) return s+`not a dilution series — its volume changes ×${L.flat.vol} from the least to the most loaded lane, for ×${L.flat.load} in load. Either it is saturated in every lane, or it is not the band of the series: the band tested is the one under Band to chart — pick the series’ band there`;
+  else if(L.offHi.length) s+=`${ls(L.offHi)} fall${L.offHi.length>1?'':'s'} ${L.off.map(o=>Math.round(-o.dev)+' %').join(', ')} below the line through the lanes with less loaded — saturating, out of the linear range; linear up to lane ${L.linTo}${L.r2Lin!=null?` (R² = ${r2t(L.r2Lin)} over ${L.nLin} lanes)`:` (${L.nLin} lanes, too few for an R²)`}`;
+  else s+=`not linear — R² = ${r2t(L.r2)} over ${L.n} lanes${L.low?'':', though no lane falls 15 % or more below the line through the lanes with less loaded'}`;
+  if(L.low) s+=`; lane ${L.low.lane}, the least loaded, reads ${Math.round(Math.abs(L.low.dev))} % ${L.low.dev<0?'below':'above'} the line through the others (near the background?)`;
+  if(L.clipped.length) s+=`; the band in ${ls(L.clipped)} has clipped pixels`;
+  if(L.noBand.length) s+=`; no band there in ${ls(L.noBand)} (left out)`;
+  if(L.left.length) s+=`; ${ls(L.left)} left out (load 0)`;
+  if(!L.good) s+=` — the band tested is the one under Band to chart: pick the dilution series’ band there if this is not it`;
+  return s;
+}
 function gelLinearityCheck(idx, loadsStr){
-  idx=_gelPanelIdx(idx); const im=images[idx], a=im&&im.gelAnalysis;
-  if(!a){ toast('Analyse the blot first','warn'); return false; }
+  idx=_gelPanelIdx(idx); const im=images[idx], a0=im&&im.gelAnalysis;
+  if(!a0){ toast('Analyse the blot first','warn'); return false; }
   if(!_gelFresh(im)){ toast(_gelStaleText(im)+' — re-detect first','warn'); return false; }
-  const loads=String(loadsStr||'').split(/[\s,;]+/).map(Number).filter(v=>isFinite(v)&&v>0);
-  const T=_gelChartTable([im.id],'volume'); if(T.error){ toast('Cannot read volumes: '+T.error,'warn'); return false; }
-  const vols=T.rows.map(r=>r[1]===''||r[1]==null?null:+r[1]), laneNames=T.rows.map(r=>r[0]);
-  if(loads.length!==vols.length){ toast(`Give one relative amount per lane: ${loads.length} typed for ${vols.length} sample lane(s) (the ladder lane is not counted)`,'warn'); return false; }
-  const pairs=loads.map((load,i)=>({load, vol:vols[i], lane:laneNames[i]})).filter(p=>p.vol!=null&&isFinite(p.vol));
-  if(pairs.length<3){ toast('At least 3 lanes with a measured band are needed for a linearity check','warn'); return false; }
-  const sx2=pairs.reduce((s,p)=>s+p.load*p.load,0), sxy=pairs.reduce((s,p)=>s+p.load*p.vol,0);
-  const k=sx2>0?sxy/sx2:0;                                   // volume ≈ k · load, through 0
-  const mean=pairs.reduce((s,p)=>s+p.vol,0)/pairs.length;
-  const ssTot=pairs.reduce((s,p)=>s+(p.vol-mean)**2,0), ssRes=pairs.reduce((s,p)=>s+(p.vol-k*p.load)**2,0);
-  const r2=ssTot>0?1-ssRes/ssTot:1;
-  const rows=pairs.map(p=>({lane:p.lane, load:p.load, vol:p.vol, pred:k*p.load, devPct:k*p.load>0?100*(p.vol-k*p.load)/(k*p.load):0}));
-  const offHi=rows.filter(r=>r.devPct<=-15).map(r=>r.lane);  // below the line at high load → saturating
-  const saturated=rows.filter(r=>vols[laneNames.indexOf(r.lane)]!=null&&a.lanes.some((L,li)=>laneNames[li]===r.lane&&L.bands.some(b=>b.saturated))).map(r=>r.lane);
-  a.linearity={loads, k, r2, n:pairs.length, offHi, when:Date.now()};
-  logAction('gelLinearity',{panel:im.label,r2:+r2.toFixed(4),n:pairs.length});
-  const good=r2>=0.98&&!offHi.length;
-  toast(`Linearity of ${_chartPanelWho(im)}: R² = ${r2.toFixed(3)} over ${pairs.length} lanes${offHi.length?` — lane${offHi.length>1?'s':''} ${_listAnd(offHi)} fall ≥15% below the line (saturating / out of linear range)`:good?' — linear across the series':''}${saturated.length?`; lane${saturated.length>1?'s':''} ${_listAnd(saturated)} have clipped pixels`:''}`, good?'ok':'warn');
-  if(typeof _gelRefresh==='function') _gelRefresh();
-  return true;
+  const L=_gelLinearity(a0, im, loadsStr);
+  if(L.error){ toast(_ucFirst(L.error),'warn'); return false; }
+  logAction('gelLinearity',{panel:im.label,r2:+L.r2.toFixed(4),n:L.n});
+  // Kept with the analysis (one undo step): shown in the dialog, written to the CSV header
+  // and Methods, and checked again whenever the analysis changes (see _gelLinFollow).
+  return _gelEdit(idx,(a,ctx,said)=>{ a.linearity=L; said.warn=!L.good; said.push(`linearity of ${_chartPanelWho(im)}, ${_gelLinText(a,L)}`); },{noCtx:true});
+}
+// The analysis changed: the check is made again on it with the loads as typed — its result
+// used to stay as it was after another band was picked — or cleared, and said to be.
+function _gelLinFollow(im, prev, a, said){
+  const was=a.linearity||(prev&&prev.linearity); if(!was) return;
+  const text=was.text!=null?was.text:(was.loads||[]).join(',');
+  const L=a.lanes.length?_gelLinearity(a, im, text):{error:'no lanes now'};
+  if(L.error){ delete a.linearity; said.warn=true; said.push(`the linear-range check was cleared: ${L.error} — ⟂ Check linear range again`); return; }
+  const v=x=>JSON.stringify([!!x.good, !!x.flat, x.offHi||[], x.linTo||0, x.band?_gelTargetText(x.band,a):'']);
+  a.linearity=L;
+  if(v(was)!==v(L)){ if(!L.good) said.warn=true; said.push(`the linear-range check was made again: ${_gelLinText(a,L)}`); }
 }
 function exportGelReplicateCSV(idx){
   const S=_gelReplicateSummary(idx);
