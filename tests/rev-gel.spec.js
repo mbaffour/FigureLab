@@ -907,6 +907,7 @@ test('gel-21: the band boxes\' colours are in the figure key, the legend text an
 });
 
 test('gel-13: caption, alt text, Methods, the submission package and ⌘K know the values, the boxes, the replicate summary and the lane tools', async ({ page }) => {
+  test.setTimeout(120000);   // builds the submission package and every text; 20–24 s on CI, over the 30 s default under load
   const errors = await setup(page);
   const mk = (amps, name) => ({ w: 520, h: 300, pol: 'dark', bg: 230, noise: 2, name,
     lanes: amps.map((amp, k) => ({ x0: 30 + 100 * k, x1: 80 + 100 * k, bands: [{ y: 80, s: 4, amp }, { y: 200, s: 4, amp: 50 }] })) });
@@ -996,6 +997,7 @@ test('gel-16: flipping or turning a blot carries its values, boxes and lane numb
 
 
 test('gel-13: the legend and Methods say what the printed numbers are for every value, with each kind of loading control', async ({ page }) => {
+  test.setTimeout(120000);   // builds the submission package and every text; 20–24 s on CI, over the 30 s default under load
   const errors = await setup(page);
   const mk = (amps, name, lad) => ({ w: 520, h: 300, pol: 'dark', bg: 230, noise: 2, name,
     lanes: amps.map((amp, k) => ({ x0: 30 + 100 * k, x1: 80 + 100 * k, bands: lad && k === 0 ? [{ y: 60, s: 4, amp: 90 }, { y: 140, s: 4, amp: 90 }, { y: 230, s: 4, amp: 90 }] : [{ y: 110, s: 4, amp }, { y: 200, s: 4, amp: 50 }] })) });
