@@ -36520,7 +36520,16 @@ function exportGelReplicateCSV(idx){
   // That a summary was made from this blot, and of which blots, is kept with its analysis
   // (a copy, not an edit: an undo snapshot may hold the old object), so Methods can state
   // the replicate statistics and the submission package carry the file — while it holds.
-  { const me=images[_gelPanelIdx(idx)]; if(me&&me.gelAnalysis) me.gelAnalysis={...me.gelAnalysis, replicate:{ids:S.ids.slice(), metric:S.metric}}; }
+  // Saving it is an undo step of its own, named in the undo toast ("Undone: replicate
+  // summary"). It was none: it rode on the step made just before it, so ↶ Undo of a panel
+  // letter typed earlier also took the Methods sentence and the package file, and said only
+  // "Undo (7 left)". A summary saved again unchanged changes nothing and adds no step.
+  { const me=images[_gelPanelIdx(idx)];
+    if(me&&me.gelAnalysis){ const R=me.gelAnalysis.replicate;
+      const same=!!(R&&Array.isArray(R.ids)&&R.metric===S.metric&&R.ids.length===S.ids.length&&R.ids.every((id,i)=>id===S.ids[i]));
+      if(!same){ const n0=undoStack.length; pushUndo();
+        const top=undoStack[undoStack.length-1]; if(undoStack.length>n0&&top&&typeof top==='object'&&!top._what) top._what=_undoName('gelReplicateCSV');
+        me.gelAnalysis={...me.gelAnalysis, replicate:{ids:S.ids.slice(), metric:S.metric}}; } } }
   if(typeof _scheduleGenSync==='function') _scheduleGenSync();
   logAction('gelReplicateCSV',{panels:S.nPanels,metric:S.metric});
   toast(`Replicate summary: ${S.conds.length} lanes × ${S.nPanels} blots (mean ± SEM) saved; Methods now states it and the submission package includes it — ${S.bands.join('; ')}${S.left.length?`; left out: ${S.left.join('; ')}`:''}${S.caution.length?`; ⚠ ${S.caution.join('; ')}`:''}`, S.left.length||S.caution.length?'warn':'ok');
@@ -43874,12 +43883,13 @@ const _UNDO_NAMES={linkedInset:'linked inset', replaceImage:'replace image', rep
   splitChannels:'split channels', mergeTicked:'merge', newFigure:'new figure', preset:'journal preset', keyOnFigure:'legend key on the figure',
   keyWhere:'legend key place', chartLegendOff:'hide chart legend', tagsMoved:'move tags', autoScaleBar:'scale bar from the image', copyCalibration:'copy calibration', clipShape:'clip shape',
   rotatePanel:'rotate panel', multiCrop:'multi-crop', chartAdd:'add chart', genemapAdd:'add gene map', addImage:'add image',
-  insetMove:'move inset', cellCount:'cell count', syncLevelsByChannel:'sync by channel', matchAll:'match to all', fitGrid:'fit grid'};
+  insetMove:'move inset', cellCount:'cell count', syncLevelsByChannel:'sync by channel', matchAll:'match to all', fitGrid:'fit grid',
+  gelReplicateCSV:'replicate summary'};
 function _undoName(type){ return _UNDO_NAMES[type]||String(type).replace(/([a-z])([A-Z])/g,'$1 $2').toLowerCase(); }
 function logAction(type, params={}){
   reproLog.push({ts:new Date().toISOString(), action:type, ...params});
   try{ const top=typeof undoStack!=='undefined'&&undoStack[undoStack.length-1];
-    if(top&&typeof top==='object'&&!top._what&&top._t&&Date.now()-top._t<1500&&!/^(export|exportKey|exportPPTX|exportMultiPagePDF|batchExport|submissionPackage|tutorialStart|altText|generateCaption|methodsParagraph|crossFigureDupScan|duplicateScan|tiffMeta)$/.test(type)) top._what=_undoName(type); }catch(e){}
+    if(top&&typeof top==='object'&&!top._what&&top._t&&Date.now()-top._t<1500&&!/^(export|exportKey|exportPPTX|exportMultiPagePDF|batchExport|submissionPackage|gelReplicateCSV|tutorialStart|altText|generateCaption|methodsParagraph|crossFigureDupScan|duplicateScan|tiffMeta)$/.test(type)) top._what=_undoName(type); }catch(e){}
 }
 function exportReproLog(){
   const hasFig=images.some(Boolean)||(typeof freeformElements!=='undefined'&&freeformElements.length);

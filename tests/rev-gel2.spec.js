@@ -284,3 +284,56 @@ test('gel2-03: a click on a band box or value placed on strip A makes A the pane
   expect(await gelTitle(page)).toBe('⫼ Lanes & bands — panel A');
   expect(errors).toEqual([]);
 });
+
+// ── 3. Saving the replicate summary is an undo step of its own ───────────────
+
+test('gel2-04: ⬇ Replicate summary CSV is its own undo step — ↶ Undo names it and leaves the step before it, a second Undo takes that, Redo brings the summary back, saving again adds no step', async ({ page }) => {
+  test.setTimeout(120000);                                    // the submission package is built twice
+  const errors = await setup(page);
+  const mk = (amps, name) => ({ w: 520, h: 300, pol: 'dark', bg: 230, noise: 2, name,
+    lanes: amps.map((amp, k) => ({ x0: 30 + 100 * k, x1: 80 + 100 * k, bands: [{ y: 80, s: 4, amp }, { y: 200, s: 4, amp: 50 }] })) });
+  await make(page, mk([60, 120, 30, 90, 150], 'rep1.png')); await make(page, mk([66, 110, 33, 99, 150], 'rep2.png'));
+  for (const i of [0, 1]) { await clickPanel(page, i); await cmdk(page, 'densitometry'); await gel(page).waitFor();
+    await gel(page).locator('#gel-ref').selectOption('0'); await page.waitForTimeout(150); await closeGel(page); }
+  const zipNames = (bytes) => { const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), out = []; for (let p = 0; p + 30 < bytes.length;) { if (dv.getUint32(p, true) !== 0x04034b50) break;
+    const cs = dv.getUint32(p + 18, true), nl = dv.getUint16(p + 26, true), el = dv.getUint16(p + 28, true); out.push(new TextDecoder().decode(bytes.subarray(p + 30, p + 30 + nl))); p += 30 + nl + el + cs; } return out; };
+  // The letter, the undo steps, Methods — and, when asked (it builds every file), the submission package.
+  const state = async (pkg) => { const r = await page.evaluate(async (pkg) => { const cap = pkg ? await _captureDownload(() => exportSubmissionPackage()) : null;
+    return { letter: _rtText(formatLabel(images[0].label)), steps: undoStack.length, methods: generateMethodsParagraph() || document.getElementById('methods-out').value, zip: cap ? Array.from(cap.data) : [] }; }, !!pkg);
+    return { letter: r.letter, steps: r.steps, inMethods: /mean ± SEM of n = 2 replicate blots/.test(r.methods), inPackage: pkg ? zipNames(Uint8Array.from(r.zip)).some(n => /replicate-densitometry.*\.csv$/.test(n)) : null }; };
+  // Anything changed first: strip A's letter typed in Images.
+  await section(page, 'Images');
+  await page.locator('.img-label-input').first().fill('X'); await page.locator('.img-label-input').first().press('Tab'); await page.waitForTimeout(150);
+  const s0 = await state();
+  expect([s0.letter, s0.inMethods]).toEqual(['X', false]);
+  // ⫼ Lanes & bands › ⬇ Replicate summary CSV: Methods state it, the package carries it — one step.
+  await clickPanel(page, 0); await cmdk(page, 'replicate summary'); await gel(page).waitFor();
+  await toasts(page);
+  await clickGel(page, '⬇ Replicate summary CSV'); await page.waitForTimeout(200);
+  expect(await said(page)).toMatch(/^Replicate summary: 5 lanes × 2 blots \(mean ± SEM\) saved; Methods now states it and the submission package includes it/);
+  const s1 = await state(true);
+  expect([s1.letter, s1.inMethods, s1.inPackage, s1.steps]).toEqual(['X', true, true, s0.steps + 1]);
+  // Saved again unchanged, it is not a second step (an Undo that changed nothing).
+  await clickGel(page, '⬇ Replicate summary CSV'); await page.waitForTimeout(200);
+  expect(await said(page)).toMatch(/^Replicate summary: /);
+  expect((await state()).steps).toBe(s1.steps);
+  // ↶ Undo takes the summary, and says so; the letter typed before it stays.
+  await clickGel(page, '↶ Undo'); await page.waitForTimeout(200);
+  expect(await said(page)).toBe(`Undone: replicate summary (${s0.steps} left)`);
+  const s2 = await state(true);
+  expect([s2.letter, s2.inMethods, s2.inPackage]).toEqual(['X', false, false]);
+  // A second Undo takes the letter.
+  await clickGel(page, '↶ Undo'); await page.waitForTimeout(200);
+  expect(await said(page)).toBe(`Undone: panel label (${s0.steps - 1} left)`);
+  expect((await state()).letter).toBe('A');
+  // Redo, twice: the letter, then the summary — named, with its Methods sentence.
+  await closeGel(page);
+  await page.evaluate(() => document.activeElement && document.activeElement.blur());
+  await page.keyboard.press('ControlOrMeta+y'); await page.waitForTimeout(200);
+  expect(await said(page)).toBe('Redone: panel label');
+  await page.keyboard.press('ControlOrMeta+y'); await page.waitForTimeout(200);
+  expect(await said(page)).toBe('Redone: replicate summary');
+  const s3 = await state();
+  expect([s3.letter, s3.inMethods]).toEqual(['X', true]);
+  expect(errors).toEqual([]);
+});
