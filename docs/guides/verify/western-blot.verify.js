@@ -1189,8 +1189,8 @@ const LANE_X = [348.75, 798.75];          // two sample lanes along the band row
     if (ref) { await g.locator('#gel-ref').selectOption({ label: ref }); await p.waitForTimeout(400); }
   };
   // Open ⫼ Lanes & bands on panel i. The click that picks the panel is aimed at its top right corner,
-  // clear of the lanes: a click on a band box or a value placed on the blot selects that mark, not the
-  // panel, and ⌘K "densitometry" then opens on the panel picked before (ISSUES.md; G.12 shows it).
+  // clear of the lanes, so that it selects nothing else (a click on a band box or a value placed on the
+  // blot selects that mark and picks its panel too: G.12 shows it).
   const pickG = async (i) => { const q = await panelPoint(i, 0.975, 0.07); await p.mouse.click(q.x, q.y); await p.waitForTimeout(250); return q; };
   const openG = async (i) => {
     await pickG(i);
@@ -1277,7 +1277,7 @@ const LANE_X = [348.75, 798.75];          // two sample lanes along the band row
     return `blank well: "${tBlank}"; 90/10: "${tRev}"; 50/50: "${tEq}"; 5/85 + Enter: "${tSet}"; lane 2's band: Rf ${rf0} (${b0}) → ${rf1} (${b1}), ${pick0} before and after; CSV "${line}"; ↻ Re-detect keeps them (Rf ${rfR}); Clear: "${tClr}" → ${rf2}, fields emptied; Clear again: "${tNone}"; Methods say "the result was then edited by hand" after Set (not before)`;
   });
 
-  await step(T, 'G.3 ▣ Place values on bands and ▭ Place lane/band boxes draw the numbers and boxes on the figure; placing again replaces them; they follow a change of reference lane (and its undo); the key, the caption and Methods say what they are; ✕ Remove overlay and ✕ Remove analysis take them off', async () => {
+  await step(T, 'G.3 ▣ Place values on bands and ▭ Place lane/band boxes draw the numbers and boxes on the figure; placing again replaces them; they follow a change of reference lane (and its undo); the key, the caption and Methods say what they are, in the grid and after ⇱ Pop out to free layout; ✕ Remove overlay and ✕ Remove analysis take them off', async () => {
     await gelOn(0);
     const opts = await g.locator('#gel-val-metric option').allInnerTexts();
     expect(opts.join(' | ') === 'Value: auto (best available) | ÷ loading, rel. to reference lane | ÷ loading control | ÷ reference lane (fold) | % of lane | estimated kDa | volume (raw)', opts.join(' | '));
@@ -1317,6 +1317,22 @@ const LANE_X = [348.75, 798.75];          // two sample lanes along the band row
     expect(key === 'Band region measured (yellow, box).', 'key text: ' + key);
     expect(/^\(A\) [^(]*Numbers beneath the bands: band volume relative to the same band in lane 2\. Yellow boxes mark the region measured for each band\./.test(cap), cap);
     expect(/The numbers printed beneath the bands in the figure are band volume relative to the same band in lane 2\. Yellow boxes mark the region measured for each band in the figure\./.test(meth), meth.slice(0, 900));
+    // Arrange › ⇱ Pop out to free layout: the values and boxes are still drawn, so the key keeps its row and
+    // the caption and Methods still say what they are. Ctrl/⌘+Z brings the grid back.
+    await L.openSection(T, 'Arrange');
+    await btn(T, '⇱ Pop out to free layout').click(); await p.waitForTimeout(400);
+    { const ok = p.locator('#confirm-modal-bg button', { hasText: /^Pop out$/ }); if (await ok.isVisible().catch(() => false)) await ok.click(); }
+    await p.waitForFunction(() => layoutMode === 'freeform', null, { timeout: 15000 }); await p.waitForTimeout(600);
+    const popped = await marks();
+    const keyFF = await keyText(), capFF = await p.evaluate(() => _captionText()), methFF = await p.evaluate(() => _gelMethodsSentences(_methodsPanels()).join(' '));
+    expect(popped.vals.length === 6 && popped.boxes === 10, 'after Pop out: ' + JSON.stringify(popped));
+    expect(keyFF === key, 'key text after Pop out: "' + keyFF + '"');
+    expect(/Numbers beneath the bands: band volume relative to the same band in lane 2\. Yellow boxes mark the region measured for each band\./.test(capFF), capFF);
+    expect(/Band densitometry of panel A .*The numbers printed beneath the bands in the figure are band volume relative to the same band in lane 2\. Yellow boxes mark the region measured for each band in the figure\./.test(methFF), methFF.slice(0, 900));
+    await p.locator('#canvas-wrap').click({ position: { x: 20, y: 20 } }); await p.waitForTimeout(200);
+    await p.keyboard.press('ControlOrMeta+z');
+    await p.waitForFunction(() => layoutMode === 'grid', null, { timeout: 15000 }); await p.waitForTimeout(700);
+    expect(await keyText() === key, 'key text after the pop-out was undone');
     await openG(0); await L.toasts(T);
     await gbtn('✕ Remove overlay', 500);
     const t3 = await L.toasts(T);
@@ -1334,7 +1350,7 @@ const LANE_X = [348.75, 798.75];          // two sample lanes along the band row
     const back2 = await marks();
     expect(back2.vals.length === 6 && back2.boxes === 10 && await p.evaluate(() => !!images[0].gelAnalysis), 'undo of ✕ Remove analysis: ' + JSON.stringify(back2));
     await gelOn(0);
-    return `no loading control: "${tNo}"; "${t1}" (${m1.vals.join(', ')}; ${m1.ink.join()}); "${t2}"; placed twice: still ${m2.vals.length} values and ${m2.boxes} boxes; Reference lane › lane 3: "${tRef}" (${m3.vals.join(', ')}), ↶ Undo → lane 2 and ${m4.vals.join(', ')}; key "${key}"; caption "${cap.slice(0, 160)}"; "${t3}", Ctrl/⌘+Z brings the 16 back; "${t4}", Ctrl/⌘+Z brings the analysis and the 16 back`;
+    return `no loading control: "${tNo}"; "${t1}" (${m1.vals.join(', ')}; ${m1.ink.join()}); "${t2}"; placed twice: still ${m2.vals.length} values and ${m2.boxes} boxes; Reference lane › lane 3: "${tRef}" (${m3.vals.join(', ')}), ↶ Undo → lane 2 and ${m4.vals.join(', ')}; key "${key}"; caption "${cap.slice(0, 160)}"; after ⇱ Pop out to free layout the key reads "${keyFF}" and the caption and Methods still describe the values and boxes (Ctrl/⌘+Z brings the grid back); "${t3}", Ctrl/⌘+Z brings the 16 back; "${t4}", Ctrl/⌘+Z brings the analysis and the 16 back`;
   });
 
   await step(T, 'G.4 Lane edits on the lane shown in Lane profile, each with its toast: ⊞ Merge with next (7 → 6 lanes), ⊟ Split lane (→ 7), ✕ Delete lane (→ 6), ＋ Add lane (→ 7); the values, boxes and lane numbers on the figure follow, a lane table is left for you to match; ↶ Undo ×4 puts the detected lanes back. ✕ Delete lane on the ladder lane drops the size fit and keeps the reference on its lane; the last lane cannot be merged', async () => {
@@ -1424,7 +1440,7 @@ const LANE_X = [348.75, 798.75];          // two sample lanes along the band row
     return { t, file, csv: file ? fs.readFileSync(file, 'utf8').split('\n') : [] };
   };
 
-  await step(T, 'G.6 Strips B and C analysed the same way → ⬇ Replicate summary CSV: a blot relative to another lane is left out and named; with all three, one row per lane with n, mean, SD, SEM and CV, a "# Band:" line, a Methods sentence, and the file in the submission package', async () => {
+  await step(T, 'G.6 Strips B and C analysed the same way → ⬇ Replicate summary CSV: a blot relative to another lane is left out and named; with all three, one row per lane with n, mean, SD, SEM and CV, a "# Band:" line, a Methods sentence, and the file in the submission package; ↶ Undo right after says "Undone: replicate summary"', async () => {
     await closeGel();
     for (const i of [1, 2]) { await openG(i); await fitLadderRef('lane 2'); await closeGel(); }
     // Strip C made relative to lane 3: it is no replicate of A and B.
@@ -1453,7 +1469,13 @@ const LANE_X = [348.75, 798.75];          // two sample lanes along the band row
     const zf = await L.download(T, () => L.btn(T, '📦 Export submission package (ZIP)').click(), /\.zip$/, 120000);
     const inZip = L.zipList(zf).filter(e => /replicate/.test(e));
     expect(inZip.join() === 'source-data/panel_A-replicate-densitometry.csv', 'package: ' + L.zipList(zf).filter(e => /source-data/.test(e)).join(', '));
-    return `strip C relative to lane 3: "${two.t}"; all three: "${t}"; ${path.basename(all.file)}: "${csv[3]}"; ${rows.map(r => `${r[0].replace(/"/g, '')} ${(+r[2]).toFixed(3)} ± ${(+r[4]).toFixed(3)}`).join(', ')} (mean ± SEM, n = 3; the true means are ${[0, 1, 2, 3, 4, 5].map(k => mean(k).toFixed(3)).join(', ')}); Methods "${sent}"; package: ${inZip.join()}`;
+    // The summary is an undo step of its own: ↶ Undo right after it names it, and Methods no longer state it.
+    await openG(0); await L.toasts(T);
+    await gbtn('↶ Undo', 600);
+    const tUndo = await L.toasts(T), methU = await methods();
+    expect(/^Undone: replicate summary \(\d+ left\)$/.test(tUndo), tUndo);
+    expect(!/replicate blots/.test(methU), 'Methods after the undo: ' + methU.slice(-300));
+    return `↶ Undo right after: "${tUndo}", and Methods no longer state the summary; strip C relative to lane 3: "${two.t}"; all three: "${t}"; ${path.basename(all.file)}: "${csv[3]}"; ${rows.map(r => `${r[0].replace(/"/g, '')} ${(+r[2]).toFixed(3)} ± ${(+r[4]).toFixed(3)}`).join(', ')} (mean ± SEM, n = 3; the true means are ${[0, 1, 2, 3, 4, 5].map(k => mean(k).toFixed(3)).join(', ')}); Methods "${sent}"; package: ${inZip.join()}`;
   });
 
   await step(T, 'G.7 (seventh figure) ⟂ Check linear range on a two-fold loading series: the field is labelled Loads and Enter runs it; a wrong count and an entry that is no number are refused; a series whose top lane has clipped is flagged against the lanes with less loaded, and the result stays in the dialog, the CSV and Methods; a linear one passes; fewer than three loaded lanes are refused', async () => {
@@ -1636,7 +1658,7 @@ const LANE_X = [348.75, 798.75];          // two sample lanes along the band row
     return `Loading control › ${lcName}: ÷ loading, rel. lane 2 ${n0.v.join(' / ')} (true ${DOSE.map((v, k) => ((v / LOADS[k]) / (DOSE[0] / LOADS[0])).toFixed(3)).join(' / ')}), "${tPl}"; ✕ Delete lane 7: "${tDrop}"; dialog "${banDrop}"; CSV "${lcLine}"; ↶ Undo pairs them again. Lane 7 deleted on panel C first${stale ? ` (dialog: "${stale[0]}")` : ''}: "${tPair}"; lanes 2–6 read ${n3.v.join(' / ')} as before, and the ${m3.vals.length} values on the figure are theirs`;
   });
 
-  await step(T, 'G.12 ⌘K finds each gel tool by what it does: place values, band boxes, dye front, replicate summary, linear range, split lane; Enter opens ⫼ Lanes & bands on the panel clicked last', async () => {
+  await step(T, 'G.12 ⌘K finds each gel tool by what it does: place values, band boxes, dye front, replicate summary, linear range, split lane; Enter opens ⫼ Lanes & bands on the panel clicked last — a value or band box placed on a strip picks that strip', async () => {
     await closeGel(); await pickG(0);
     const want = [['place values', /^Print the values beneath the bands of a blot \(⫼ Lanes & bands › ▣ Place values on bands\)…/], ['band boxes', /^Draw boxes round the measured bands of a blot \(⫼ Lanes & bands › ▭ Place lane\/band boxes\)…/],
       ['dye front', /^Rf anchors: measure Rf from the well to the dye front \(⫼ Lanes & bands\)…/], ['replicate summary', /^Replicate summary across blots — n, mean, SD, SEM \(⫼ Lanes & bands › ⬇ Replicate summary CSV\)…/],
@@ -1649,13 +1671,15 @@ const LANE_X = [348.75, 798.75];          // two sample lanes along the band row
     const title = await g.locator('text=/Lanes & bands — panel/').first().innerText();
     expect(/panel A/.test(title), title);
     await closeGel();
-    // Which panel? A click on a band of strip A lands on a mark placed there (a value, a band box) and
-    // selects the mark: the panel picked stays the one picked before. Recorded, not required (ISSUES.md).
+    // Which panel? A click on a band of strip A lands on a mark placed there (a value, a band box): the
+    // mark is selected, and its strip is the panel picked — not strip B, clicked just before.
     await pickG(1); await clickPanel(0);
+    const sel = await p.evaluate(() => { const a = annotations[selectedAnnotation]; return a ? (a.gelVal ? 'a value' : a.gelBox ? 'a band box' : 'a mark') : 'no mark'; });
     await L.cmdk(T, 'densitometry'); await g.waitFor({ state: 'visible' }); await p.waitForTimeout(600);
     const onMark = (await g.locator('text=/Lanes & bands — panel/').first().innerText()).trim();
+    expect(sel !== 'no mark' && /panel A$/.test(onMark), `the click selected ${sel}; the dialog is "${onMark}"`);
     await closeGel(); await p.keyboard.press('Escape');
-    return got.join('; ') + `; Enter on "linear range" opens "${title.trim().slice(0, 40)}"; after a click on strip B, a click on a band of strip A (on a value placed there) and ⌘K "densitometry" open "${onMark}"`;
+    return got.join('; ') + `; Enter on "linear range" opens "${title.trim().slice(0, 40)}"; after a click on strip B, a click on a band of strip A (it selects ${sel} placed there) and ⌘K "densitometry" open "${onMark}"`;
   });
 
   await L.finish(T);
