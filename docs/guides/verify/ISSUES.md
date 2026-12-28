@@ -4,7 +4,9 @@ Each guide in `docs/guides/` was followed step by step on this build by its scri
 
 Severity: **blocker** (the task cannot be done), **hard** (it can, but most people would not find the way), **annoying** (works with a workaround the guide states), **polish** (cosmetic or wording).
 
-**Round 6 (27 December 2026).** After the six round-6 fixer groups, the three new features (curve fits and ELISA, row and column labels, PDF font embedding), the review fixes and the five gel tools of pull request 8, every guide was brought up to date and every script run again (11 scripts). Each of the 15 issues still open after round 5 was re-checked: **9 fixed, 6 still open** (3 of those partly fixed). Each entry now starts with a round-6 status and its evidence. Writing the round-6 guides added **30 new entries**, one line each, under [New in round 6](#new-in-round-6): what the round-6 fixers and the review left partly done or not done, the limits of the three new features, and problems met while replaying the new steps. An independent review of the five gel tools was running while these guides were written; its findings (what lane edits and Rf anchors do to a pairing or a linked chart) are tracked there and are not counted here.
+**Round 6 (27 December 2026).** After the six round-6 fixer groups, the three new features (curve fits and ELISA, row and column labels, PDF font embedding), the review fixes and the five gel tools of pull request 8, every guide was brought up to date and every script run again (11 scripts). Each of the 15 issues still open after round 5 was re-checked: **9 fixed, 6 still open** (3 of those partly fixed). Each entry now starts with a round-6 status and its evidence. Writing the round-6 guides added **30 new entries**, one line each, under [New in round 6](#new-in-round-6): what the round-6 fixers and the review left partly done or not done, the limits of the three new features, and problems met while replaying the new steps. An independent review of the five gel tools was running while these guides were written; its findings (what lane edits and Rf anchors do to a pairing or a linked chart) were tracked there and are not counted here.
+
+**After the gel review (27 December 2026).** The review confirmed 23 defects in the five gel tools; all were fixed, with a test each (`tests/rev-gel.spec.js`). Task 12 of the western-blot guide was then rewritten on the fixed build and replayed (`western-blot` G.1–G.12; the script is 66 steps, all passing). Of the 8 gel-tool entries below, **4 are fixed** and 4 are still open (one with new wording); each now starts with its status. The fixed tools' limits, and what was met while replaying them, add **12 entries**, listed last under [New in round 6](#new-in-round-6).
 
 Open issues by severity after round 6 (still open + new):
 
@@ -12,8 +14,10 @@ Open issues by severity after round 6 (still open + new):
 |---|---|---|---|
 | blocker | 0 | 0 | 0 |
 | hard | 0 | 0 | 0 |
-| annoying | 1 | 8 | 9 |
-| polish | 5 | 22 | 27 |
+| annoying | 1 | 10 | 11 |
+| polish | 5 | 28 | 33 |
+
+(New: 30 entries, less the 4 gel entries fixed after the review (1 annoying, 3 polish), plus the 12 added then (3 annoying, 9 polish).)
 
 **Round 5 (19 November 2026).** After the four round-5 fixer groups merged, every script was run again and each of the 12 issues still open after round 4 was re-checked: **4 fixed, 8 still open** (2 of those partly fixed). Each entry now starts with a round-5 status and its evidence. Verifying the round-5 guides found **7 new issues**, listed first under [New in round 5](#new-in-round-5). Several round-5 tester findings that had no entry here were also confirmed fixed by a guide step: a reopened session that regrew the key's margin (`journal-submission` 7.2, `tips`), a replaced micrograph that kept a pixel size measured on the old one (`journal-submission` 9.3, `phage-and-microbiology`), exported package panels missed by the reuse check (`journal-submission` 9.6), and an RGB photo given a greyscale key row by its file name (`journal-submission` 9.5). The guides no longer give workarounds for the fixed ones.
 
@@ -64,7 +68,7 @@ One line each: severity, area, what is still open. Entries with a step name were
 - **annoying** · charts — A chart squeezed in its cell is warned about in the Chart dialog, but only the compliance check's **Chart room** button gives it room (charts4-05, partly fixed).
 - **annoying** · journal submission — A letter case chosen by hand is not saved in the session file, so after a reload a change of journal no longer gives "your upper-case letters A B C again" (rev6-08, partly fixed).
 - **annoying** · phage, row and column labels — Superscripts print at 70 % of the text size: under Nature's 7 pt a dilution exponent is 4.9 pt and **Text size** fails (the guide says to write exponents at full size or tell the journal).
-- **annoying** · western blot, gel tools — **⟂ Check linear range** shows its result on the toast only: R² and the flagged lanes are not written to the CSV, the caption, Methods or the compliance check.
+- **fixed after the gel review** (was annoying) · western blot, gel tools — **⟂ Check linear range** showed its result on the toast only. It now stays in the dialog ("⚠ Linear range — …"), the CSV ("# Linear range (dilution series): …") and Methods (`western-blot` G.7); the caption and the compliance report are a new entry below.
 - **annoying** · journal submission, PDF fonts — The compliance **Font** row, which says which faces will be embedded, appears only when a journal is chosen.
 - **polish** · layout — With the key in free space at a journal's fixed width, the key is not moved to **Below** by itself when that would print the panels larger (newcomer5-01, partly fixed).
 - **polish** · charts, gene maps — Gene-map feature colours can repeat a chart's sample colours; the **Legend key colours** row flags it, but nothing keeps them apart.
@@ -78,16 +82,28 @@ One line each: severity, area, what is still open. Entries with a step name were
 - **polish** · phage, row and column labels — The Methods paragraph does not mention row and column names.
 - **polish** · export, PDF — Label chips are square in the PDF and rounded on the canvas.
 - **polish** · journal submission, PDF fonts — A font restored with a reopened figure is labelled "(lab style)" in the font menu.
-- **polish** · western blot, gel tools — Setting or clearing the **Rf anchor** marks the analysis as hand-edited: Methods then say "the result was then edited by hand" although no lane or band was touched (`western-blot` G.2).
-- **polish** · western blot, gel tools — **⬇ Replicate summary CSV** adds nothing to Methods: the sentence exists in the code (`_gelReplicateMethodsSentence`) but is never called.
-- **polish** · western blot, gel tools — The replicate CSV names the blots "Panel A", "Panel B", not by file or row label (`western-blot` G.5).
-- **polish** · western blot, gel tools — The linear-range toast reads "lane Lane 7 fall ≥15% below the line" (`western-blot` G.6).
-- **polish** · western blot, gel tools — **▣ Place values on bands** prints three decimals at 12 px, so values of neighbouring narrow lanes touch (`western-blot` G.3, and the guide's picture).
-- **polish** · western blot, gel tools — Ladder bands are counted as "left blank (saturated or no partner)" in the placed-values toast (`western-blot` G.3).
-- **polish** · western blot, gel tools — ＋ Add lane, ⊟ Split lane, ⊞ Merge with next and ✕ Delete lane give no toast; only the lane positions line changes (`western-blot` G.4).
+- **polish** · western blot, gel tools — still open after the gel review: setting or clearing the **Rf anchor** marks the analysis as hand-edited, and Methods then say "the result was then edited by hand" although no lane or band was touched (`western-blot` G.2).
+- **fixed after the gel review** (was polish) · western blot, gel tools — **⬇ Replicate summary CSV** added nothing to Methods. Methods now say "Band volume relative to lane 2 is reported as mean ± SEM of n = 3 replicate blots (…)", and the submission package carries the file (`western-blot` G.6).
+- **polish** · western blot, gel tools — still open after the gel review: the replicate CSV, its toast and the Methods sentence name the blots "Panel A", "Panel B", not by file or row label (`western-blot` G.6).
+- **fixed after the gel review** (was polish) · western blot, gel tools — The linear-range toast read "lane Lane 7 fall ≥15% below the line". It now reads "lane 7 falls 30 % below the line through the lanes with less loaded" (`western-blot` G.7).
+- **polish** · western blot, gel tools — still open after the gel review: **▣ Place values on bands** prints three decimals at 12 px, so values of neighbouring narrow lanes touch ("0.499" and "0.246"; `western-blot` G.3, and the guide's picture).
+- **polish** · western blot, gel tools — still open after the gel review, with new wording: under a ratio the ladder's bands are counted as "4 bands left blank: 4 with no usable band at that position in the reference lane" in the placed-values toast; only under **estimated kDa** are they called "the ladder’s own bands" (`western-blot` G.3, G.8).
+- **fixed after the gel review** (was polish) · western blot, gel tools — ＋ Add lane, ⊟ Split lane, ⊞ Merge with next and ✕ Delete lane gave no toast. Each now says what it did, which lanes it renumbered and what was dropped, or why it cannot act (`western-blot` G.4, G.11).
 - **polish** · fluorescence — Methods name a time-lapse only when the times come from OME-TIFF DeltaT or an ImageJ frame interval; frames tagged from a TIFF DateTime get their time in the caption but no Methods sentence (`fluorescence` 21).
 - **polish** · fluorescence — The caption writes "grayscale" for a grey panel ("(A) 0 min, grayscale.") and "greyscale" for a grey channel ("(D) Cy5 (greyscale).") (`fluorescence` 20, 21).
 - **polish** · charts — A superscript that follows a digit keeps its caret in the plain spelling: `Foxp3^{KO}` is "Foxp3^(KO)" in the caption and source data, while `Il2ra^{Δ/Δ}` is "Il2raΔ/Δ" (`charts` R6.8).
+- **annoying** · western blot, gel tools — A click on a value or band box placed on a strip selects that mark, not the panel, so <kbd>⌘K</kbd> `densitometry` (and the six new entries) open **⫼ Lanes & bands** on the panel picked before. Two blots, analyse A, **▭ Place lane/band boxes**, close, click strip B, click a band of strip A, <kbd>⌘K</kbd> `densitometry`: the dialog is titled panel B (`western-blot` G.12; the guide says to click a corner clear of the bands).
+- **annoying** · western blot, gel tools — Lane edits made by hand are not carried to a new crop, a replaced image, or a **↻ Re-detect** with a lane count typed in **Lanes**: the lanes are as detected and the toast names what was lost ("⚠ NOT carried over: lane edits made by hand (the lane at x 754–844 deleted) …"), and they are made again by hand (`western-blot` G.5; gel-04).
+- **annoying** · western blot, gel tools, test coverage — The gel tools are not tested in Firefox or WebKit, on 16-bit images, or with the total-protein and phospho/total loading modes after a lane edit (`western-blot` G.11 pairs a **Loading band(s)** control, in Chromium).
+- **polish** · western blot, gel tools — A single band box resized or recoloured by hand is drawn again at its band, in its kind's colour, when the overlay updates; only a colour given to every box of a kind, a line width, a dragged value's offset and a deleted mark are kept (gel-05, gel-21).
+- **polish** · western blot, gel tools, PowerPoint — Placed values keep their letter colour in a PowerPoint export but have no outline, so black letters over a dark band, or white over a light one, are harder to read there (gel-08).
+- **polish** · western blot, gel tools — The letters of placed values are black or white for the blot as it was displayed when they were placed; after **Invert** they are not chosen again until the values are placed again (the compliance **Densitometry** row says "hard to read on it now"; gel-08).
+- **polish** · western blot, gel tools — **⟂ Check linear range** tests a lane only against at least two lanes with less loaded, so the two least loaded lanes of a series are never called out of range, and a three-lane series tests its top lane only.
+- **polish** · western blot, gel tools — The linear-range result is in the dialog, the CSV and Methods, but not in the caption or the compliance report (`western-blot` G.7).
+- **polish** · western blot, gel tools, freeform — The key rows for band boxes ("Band region measured", "Saturated band (not quantified)") are listed in a grid figure only: after **Canvas mode › ✦ Freeform** the key text is empty.
+- **polish** · western blot, gel tools — A lane table is not re-mapped by a lane edit: "the lane table has 7 columns for 6 lanes now — it is spaced evenly until you match it (⊞ Lane table…)", and it is matched by hand (`western-blot` G.4).
+- **polish** · western blot, gel tools — **⬇ Replicate summary CSV** is not an undo step of its own: **↶ Undo** of the step made just before it (a panel letter typed, say) also takes the Methods sentence and the package file, and the toast says only "Undo (7 left)". Two analysed replicate blots, change anything, **⬇ Replicate summary CSV**, **↶ Undo**: Methods no longer mention the replicates.
+- **polish** · legend key — A greyscale blot whose file name holds a channel word gets a key row: `GFP_blot_rep1.tif` is keyed "GFP (greyscale)." before and after its lane analysis (met while writing `western-blot` G.8, whose inputs were renamed; `journal-submission.md` says so now).
 
 ## New in round 5
 
