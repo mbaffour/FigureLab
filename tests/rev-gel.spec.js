@@ -462,3 +462,269 @@ test('gel-04: after a crop change the edited lane count is not forced on the new
   expect(s.rfShown).toEqual(['', '']);
   expect(errors).toEqual([]);
 });
+
+// ── Values, boxes, lane numbers and MW labels on the figure ──────────────────
+
+// What is on the figure for a panel, left to right, and what the table gives for the same metric.
+const onFigure = (page, key) => page.evaluate((key) => { const im = images[0], a = im.gelAnalysis;
+  const v = annotations.filter(x => x.gelVal && x.blotPanel === im.id).sort((p, q) => p.gelSrc[0] - q.gelSrc[0] || p.gelSrc[1] - q.gelSrc[1]);
+  return { texts: v.map(x => x.text), boxes: annotations.filter(x => x.gelBox && x.blotPanel === im.id).length,
+    bands: a ? a.lanes.reduce((s, L) => s + L.bands.length, 0) : 0,
+    table: a && key ? _gelRows(a, im).filter(r => r[key] != null).map(r => _fmtBarVal(r[key])) : [] }; }, key || '');
+// The compliance report's rows for a journal: {label: [icon, note]}.
+const ckRows = (page, as) => page.evaluate((as) => { render(); checkCompliance(as ? { as } : undefined);
+  const o = {}; document.querySelectorAll('#info-modal-bg .compliance-row').forEach(e => { o[e.querySelector('.c-label').textContent] = [e.querySelector('.c-icon').textContent, e.querySelector('.c-note').textContent]; });
+  { const m = document.getElementById('info-modal-bg'); if (m) m.remove(); } return o; }, as || '');
+
+test('gel-05: values and boxes placed on the figure follow the analysis, in the same undo step', async ({ page }) => {
+  const errors = await setup(page);
+  await make(page, blot4(k => [{ y: 100, s: 4, amp: [60, 120, 30, 90][k] }]));
+  await openGel(page, 0);
+  await page.selectOption('#gel-ref', '0');
+  await page.selectOption('#gel-val-metric', 'relRef');
+  await clickGel(page, '▣ Place values on bands'); await clickGel(page, '▭ Place lane/band boxes');
+  const f0 = await onFigure(page, 'relRef');
+  expect(f0.texts).toEqual(f0.table);
+  expect(f0.texts[0]).toBe('1');
+  // One label is dragged, another deleted by hand.
+  await page.evaluate(() => { const v = annotations.filter(x => x.gelVal).sort((p, q) => p.gelSrc[0] - q.gelSrc[0]);
+    v[2].xf += 0.01; v[2].yf += 0.02; annotations = annotations.filter(x => x !== v[3]); });
+  await toasts(page);
+  await page.selectOption('#gel-ref', '1');
+  const f1 = await onFigure(page, 'relRef'), t1 = await said(page);
+  expect(f1.table[1]).toBe('1');
+  expect(f1.texts).toEqual(f1.table.slice(0, 3));              // the figure went on printing 1 / 2 / 0.506 / 1.51
+  expect(t1).toMatch(/The “÷ reference lane” values placed on panel A were updated \(3\)/);
+  const moved = await page.evaluate(() => { const v = annotations.filter(x => x.gelVal).sort((p, q) => p.gelSrc[0] - q.gelSrc[0])[2]; return [v.xf - v.gelHome[0], v.yf - v.gelHome[1]]; });
+  expect(Math.abs(moved[0] - 0.01)).toBeLessThan(1e-9);         // the dragged label keeps its offset from its band
+  expect(Math.abs(moved[1] - 0.02)).toBeLessThan(1e-9);
+  // One undo step takes the reference lane and the numbers back together.
+  await page.evaluate(() => { undo(); });
+  const fu = await onFigure(page, 'relRef');
+  expect(await page.evaluate(() => images[0].gelAnalysis.refLane)).toBe(0);
+  expect(fu.texts).toEqual(fu.table.slice(0, 3));
+  expect(fu.texts[0]).toBe('1');
+  await page.evaluate(() => { redo(); _gelRefresh(); });
+  // A lane deleted: one box per band, each value under its own band.
+  await pickLane(page, 0); await clickGel(page, '✕ Delete lane');
+  const f2 = await onFigure(page, 'relRef'), t2 = await said(page);
+  expect(f2.boxes).toBe(f2.bands);
+  expect(f2.bands).toBe(3);
+  expect(f2.texts).toEqual(f2.table.slice(0, 2));
+  expect(t2).toMatch(/the band boxes on panel A were redrawn \(3, 4 before\)/);
+  // What an export prints is what the table says.
+  const svg = await savedText(page, `exportSVG('p', 300, document.getElementById('fig-canvas'))`);
+  const nums = [...svg.matchAll(/<text[^>]*>([\d.]+)<\/text>/g)].map(m => m[1]);
+  expect(nums).toEqual(f2.texts);
+  // After a crop change the analysis is stale, and so is what was placed from it: the row says so …
+  await page.evaluate(() => { closeGelAnalysis(); images[0].cropT = 10; render(); });
+  expect((await ckRows(page)).Densitometry[1]).toMatch(/the 2 values and 3 band boxes placed on the figure are of the analysis before the crop changed/);
+  // … and the re-analysis updates them.
+  // (The lane deleted by hand is back — lane edits are not carried to a new crop — and gets its
+  // value and box; the reference lane is found again where it is; the label deleted by hand stays off.)
+  await openGel(page, 0);
+  const f3 = await onFigure(page, 'relRef');
+  expect(f3.bands).toBe(4);
+  expect(f3.table[1]).toBe('1');
+  expect(f3.texts).toEqual(f3.table.slice(0, 3));
+  expect(f3.boxes).toBe(4);
+  expect((await ckRows(page)).Densitometry[1]).not.toMatch(/placed on the figure/);
+  // No reference lane: no band carries the value, and the labels are taken off, not left.
+  await toasts(page);
+  await page.selectOption('#gel-ref', '');
+  expect((await onFigure(page, 'relRef')).texts).toEqual([]);
+  expect(await said(page)).toMatch(/values placed on panel A were taken off the figure: no band carries that value now/);
+  expect(errors).toEqual([]);
+});
+
+test('gel-06, gel-07: placed values are not lane numbers or MW labels — no compliance row passes because of them', async ({ page }) => {
+  const errors = await setup(page);
+  await make(page, { w: 420, h: 240, pol: 'dark', bg: 230, noise: 2,
+    lanes: lanes4(k => [{ y: 60, s: 4, amp: 100 }, { y: 150, s: 4, amp: [60, 120, 30, 90][k] }]) });
+  await openGel(page, 0);
+  const before = await ckRows(page, 'elife');
+  expect(before['MW markers'][0]).toBe('⚠');
+  expect(before['MW markers'][1]).toMatch(/A: no molecular-weight labels recognised/);
+  await page.selectOption('#gel-val-metric', 'volume');
+  await clickGel(page, '▣ Place values on bands'); await clickGel(page, '▭ Place lane/band boxes');
+  expect((await onFigure(page)).texts.length).toBe(8);
+  const after = await ckRows(page, 'elife');
+  // Two values under one lane are a column of numbers: the row read "8 labelled markers ✓".
+  expect(after['MW markers']).toEqual(before['MW markers']);
+  // No row that warned or failed passes once values and boxes are on the figure.
+  const better = Object.keys(before).filter(k => /[⚠✗]/.test(before[k][0]) && after[k] && after[k][0] === '✓');
+  expect(better).toEqual([]);
+  // The same with fold-changes, where a value reads exactly "1".
+  await page.selectOption('#gel-ref', '0'); await page.selectOption('#gel-val-metric', 'relRef'); await clickGel(page, '▣ Place values on bands');
+  expect((await ckRows(page, 'elife'))['MW markers']).toEqual(before['MW markers']);
+  // ▦ Place lane numbers replaced "its" whole numbers — the values that happened to be whole.
+  await toasts(page);
+  await clickGel(page, '▦ Place lane numbers');
+  expect(await said(page)).toMatch(/^Placed 4 lane numbers/);
+  const f = await onFigure(page, 'relRef');
+  expect(f.texts.length).toBe(8);
+  expect(f.texts).toEqual(f.table);
+  expect(await page.evaluate(() => _s1Reasons(images[0]))).toEqual(['lane labels', 'densitometry values', 'band boxes']);
+  expect(errors).toEqual([]);
+});
+
+test('gel-08: value labels are readable on a light-on-dark blot and on a dark-on-light one — the same two colours on screen and in every export', async ({ page }) => {
+  const errors = await setup(page);
+  const lanes = lanes4(k => [{ y: 60, s: 4, amp: 100 }, { y: 150, s: 4, amp: [60, 120, 30, 90][k] }]);
+  await make(page, { w: 420, h: 240, pol: 'light', bg: 15, noise: 2, name: 'fluor.png', lanes });   // light bands on black
+  await make(page, { w: 420, h: 240, pol: 'dark', bg: 235, noise: 2, name: 'stain.png', lanes });    // dark bands on white
+  await page.evaluate(() => { runGelAnalysis(0); runGelAnalysis(1); gelPlaceValues(0, 'pctLane'); gelPlaceValues(1, 'pctLane'); });
+  const r = await page.evaluate(async () => {
+    const of = i => annotations.filter(x => x.gelVal && x.blotPanel === images[i].id);
+    const c = renderExportCanvas(300), s = c.width / canvasLogicalW, cx = c.getContext('2d');
+    // the darkest and the lightest pixel of a label's box in the exported bitmap
+    const lum = v => { const d = cx.getImageData(Math.round(v.xf * canvasLogicalW * s), Math.round(v.yf * canvasLogicalH * s), Math.round(22 * s), Math.round(13 * s)).data;
+      let mn = 255, mx = 0; for (let i = 0; i < d.length; i += 4) { const L = (d[i] + d[i + 1] + d[i + 2]) / 3; if (L < mn) mn = L; if (L > mx) mx = L; } return [Math.round(mn), Math.round(mx)]; };
+    const svgCap = await _captureDownload(() => exportSVG('p', 300, document.getElementById('fig-canvas')));
+    const svg = new TextDecoder().decode(svgCap.data);
+    const texts = [...svg.matchAll(/<text[^>]*fill="(#[0-9a-f]{6})"[^>]*stroke="([^"]+)"[^>]*>\d+%<\/text>/g)].map(m => m[1] + ' ' + m[2]);
+    let url = null; const realDl = window.dl; window.dl = (u, n) => { if (String(n).endsWith('.pptx')) url = u; };
+    await exportPPTX(); window.dl = realDl;
+    const bytes = new Uint8Array(await (await fetch(url)).arrayBuffer()), dv = new DataView(bytes.buffer); let p = 0, slide = '';
+    while (p + 30 <= bytes.length && dv.getUint32(p, true) === 0x04034b50) { const size = dv.getUint32(p + 18, true), nl = dv.getUint16(p + 26, true), el = dv.getUint16(p + 28, true);
+      const name = new TextDecoder().decode(bytes.subarray(p + 30, p + 30 + nl)), at = p + 30 + nl + el, raw = bytes.subarray(at, at + size);
+      if (name === 'ppt/slides/slide1.xml') slide = new TextDecoder().decode(dv.getUint16(p + 8, true) === 8 ? new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer()) : raw);
+      p = at + size; }
+    const shapes = [...slide.matchAll(/<p:sp>.*?<\/p:sp>/gs)].map(m => m[0]).filter(x => /densitometry value/.test(x));
+    return { A: of(0).map(v => [v.color, v.haloColor, v.halo]), B: of(1).map(v => [v.color, v.haloColor, v.halo]), lumA: of(0).map(lum), lumB: of(1).map(lum), svg: [...new Set(texts)].sort(),
+      pptx: { n: shapes.length, colours: [...new Set(shapes.map(x => (x.match(/<a:srgbClr val="([0-9A-Fa-f]{6})"/) || [])[1]))].sort(), named: shapes.filter(x => /name="Panel [AB]: densitometry value/.test(x)).length } };
+  });
+  expect(r.A.length).toBe(8);
+  // On the black blot: white letters in a dark outline (they were black in a black outline, luminance 0–17).
+  expect(new Set(r.A.map(String))).toEqual(new Set(['#ffffff,rgba(0,0,0,0.85),true']));
+  expect(new Set(r.B.map(String))).toEqual(new Set(['#000000,rgba(255,255,255,0.9),true']));
+  r.lumA.forEach(l => expect(l[1]).toBeGreaterThan(200));       // white glyph pixels in the exported bitmap
+  r.lumB.forEach(l => expect(l[0]).toBeLessThan(60));           // black glyph pixels on the light blot
+  // The vector export and PowerPoint carry the same letters' colour (PowerPoint text has no outline).
+  expect(r.svg).toEqual(['#000000 rgba(255,255,255,0.9)', '#ffffff rgba(0,0,0,0.85)']);
+  expect(r.pptx.n).toBe(16);
+  expect(r.pptx.named).toBe(16);
+  expect(r.pptx.colours.map(c => c.toUpperCase())).toEqual(['000000', 'FFFFFF']);
+  // The blot inverted afterwards: the letters were chosen for what it showed then, and the report says so.
+  await page.evaluate(() => { images[0].invert = true; render(); });
+  expect((await ckRows(page)).Densitometry[1]).toMatch(/A: the values placed on the figure have white letters, chosen for the blot as it was displayed when they were placed, and are hard to read on it now/);
+  await page.evaluate(() => gelPlaceValues(0, 'pctLane'));
+  expect(await page.evaluate(() => [...new Set(annotations.filter(x => x.gelVal && x.blotPanel === images[0].id).map(v => v.color))])).toEqual(['#000000']);
+  expect((await ckRows(page)).Densitometry[1]).not.toMatch(/hard to read/);
+  expect(errors).toEqual([]);
+});
+
+test('gel-17: the marks placed on a blot go with it when the panel is deleted or its analysis removed, and come back with undo', async ({ page }) => {
+  const errors = await setup(page);
+  const lanes = lanes4(k => [{ y: 60, s: 4, amp: 100 }, { y: 150, s: 4, amp: [60, 120, 30, 90][k] }]);
+  await make(page, { w: 420, h: 240, pol: 'dark', bg: 230, noise: 2, name: 'blot.png', lanes });
+  await make(page, { w: 420, h: 240, pol: 'dark', bg: 200, noise: 2, name: 'other.png', lanes: [] });
+  const tied = () => page.evaluate(() => annotations.filter(x => x.blotPanel != null).length);
+  await page.evaluate(() => { runGelAnalysis(0); gelPlaceValues(0, 'volume'); gelPlaceBoxes(0); gelPlaceLaneNumbers(0); });
+  expect(await tied()).toBe(20);
+  await toasts(page);
+  await page.evaluate(() => removePanelAt(0));
+  expect(await tied()).toBe(0);                                // 20 marks stayed, over the other picture
+  expect(await said(page)).toMatch(/Panel A removed, with the 8 densitometry values, 8 band boxes and 4 lane numbers placed on it/);
+  await page.evaluate(() => undo());
+  expect(await tied()).toBe(20);
+  expect(await page.evaluate(() => images.length)).toBe(2);
+  // ✕ Remove analysis takes what was placed from the analysis (the lane numbers are the user's to keep).
+  await page.evaluate(() => { render(); gelRemoveAnalysis(0); });
+  expect(await page.evaluate(() => annotations.filter(x => x.gelVal || x.gelBox).length)).toBe(0);
+  expect(await page.evaluate(() => annotations.filter(x => x.laneNo).length)).toBe(4);
+  expect(await said(page)).toMatch(/Lane analysis removed from panel A, with its 8 densitometry values and 8 band boxes/);
+  expect(errors).toEqual([]);
+});
+
+test('gel-18: a lane edit renumbers the lane numbers on the figure and marks the MW labels of a deleted ladder lane stale', async ({ page }) => {
+  const errors = await setup(page);
+  await make(page, { w: 600, h: 300, pol: 'dark', bg: 230, noise: 3,
+    lanes: lanes6(k => [{ y: 60, s: 4, amp: 100 }, { y: 130, s: 4, amp: [60, 120, 30, 90, 150, 45][k] }, { y: 220, s: 4, amp: 70 }]) });
+  await openGel(page, 0);
+  await page.selectOption('#gel-ladder-lane', '5'); await page.fill('#gel-ladder-sizes', '100,50,25'); await clickGel(page, 'Fit');
+  await clickGel(page, '▦ Place lane numbers'); await clickGel(page, '↕ Place MW labels');
+  const nums = () => page.evaluate(() => { const im = images[0], a = im.gelAnalysis, M = _gelFigMap(0);
+    const n = annotations.filter(x => x.laneNo).sort((p, q) => p.xf - q.xf);
+    // each number centred on its lane (its text is 0.58 em wide per character)
+    return { texts: n.map(x => x.text), off: Math.max(...n.map((x, i) => Math.abs(x.xf * M.W + x.text.length * x.fontSize * 0.58 / 2 - M.fx((a.lanes[i].x0 + a.lanes[i].x1) / 2)))), lanes: a.lanes.length }; });
+  await toasts(page);
+  await pickLane(page, 1); await clickGel(page, '✕ Delete lane');
+  const n1 = await nums();
+  expect(n1.texts).toEqual(['1', '2', '3', '4', '5']);         // five lanes stood under six numbers
+  expect(n1.off).toBeLessThan(0.5);
+  expect(await said(page)).toMatch(/the lane numbers on panel A were placed again: 1–5/);
+  // The ladder lane deleted: its MW labels cannot be on a ladder band any more.
+  await pickLane(page, 4); await clickGel(page, '✕ Delete lane');
+  const mw = await page.evaluate(() => annotations.filter(x => x.mw).map(x => [x.text, !!x.mwStale]));
+  expect(mw).toEqual([['100', true], ['50', true], ['25', true]]);
+  const t2 = await toasts(page);
+  expect(t2[0].t).toBe('warn');
+  expect(t2[0].m).toMatch(/MW labels 100, 50 and 25 of panel A not moved: no ladder lane is set now — they are marked stale/);
+  expect((await ckRows(page)).Densitometry[1]).toMatch(/MW labels 100, 50 and 25 were placed on a ladder that has changed since/);
+  // Numbers typed over by hand are the user's: left as they are, and said.
+  await page.evaluate(() => { const n = annotations.filter(x => x.laneNo).sort((p, q) => p.xf - q.xf); n[0].text = 'M'; });
+  await pickLane(page, 3); await clickGel(page, '✕ Delete lane');
+  expect(await page.evaluate(() => annotations.filter(x => x.laneNo).length)).toBe(4);
+  expect(await said(page)).toMatch(/the lane numbers on panel A were typed over by hand and are left as they are — 3 lanes now: check them/);
+  expect(errors).toEqual([]);
+});
+
+test('gel-19: a saturated band\'s volume is not printed on the figure, and the toast says why each band was left blank', async ({ page }) => {
+  const errors = await setup(page);
+  await make(page, { w: 520, h: 300, pol: 'dark', bg: 230, noise: 2,
+    lanes: [[100, 60], [100, 120], [100, 30], [100, 320], [100, 90]].map(([p, q], k) => ({ x0: 30 + 100 * k, x1: 80 + 100 * k, bands: [{ y: 60, s: 4, amp: p }, { y: 150, s: 4, amp: q }, { y: 240, s: 4, amp: 70 }] })) });
+  await openGel(page, 0);
+  await page.selectOption('#gel-val-metric', 'volume'); await toasts(page);
+  await clickGel(page, '▣ Place values on bands');
+  const t = await toasts(page);
+  const r = await page.evaluate(() => { const im = images[0], rows = _gelRows(im.gelAnalysis, im), sat = rows.filter(q => q.saturated), labels = annotations.filter(x => x.gelVal);
+    return { bands: rows.length, placed: labels.length, sat: sat.length, printed: sat.filter(q => labels.some(l => l.text === _fmtBarVal(q.volume))).length }; });
+  expect(r).toEqual({ bands: 15, placed: 14, sat: 1, printed: 0 });   // 140321, an underestimate, was printed with the rest
+  expect(t[0].t).toBe('warn');
+  expect(t[0].m).toMatch(/Placed 14 "volume" values on panel A — 1 band left blank: 1 saturated \(clipped, so its volume is an underestimate\)/);
+  await page.selectOption('#gel-ladder-lane', '4'); await page.fill('#gel-ladder-sizes', '100,50,25'); await clickGel(page, 'Fit');
+  await page.selectOption('#gel-val-metric', 'kda'); await toasts(page);
+  await clickGel(page, '▣ Place values on bands');
+  // The ladder's own bands, not "saturated or no partner".
+  expect(await said(page)).toMatch(/Placed 12 "kDa" values on panel A — 3 bands left blank: 3 in the ladder lane \(the ladder’s own bands\)/);
+  expect(errors).toEqual([]);
+});
+
+test('gel-05: values placed by the earlier build are updated too, and a saved session keeps which band each label is for', async ({ page }) => {
+  const errors = await setup(page);
+  await make(page, blot4(k => [{ y: 100, s: 4, amp: [60, 120, 30, 90][k] }]));
+  const r = await page.evaluate(async () => {
+    runGelAnalysis(0); gelSetRefLane(0, 0); gelPlaceValues(0, 'relRef');
+    // As the earlier build wrote them: black, the default outline, nothing about their band.
+    annotations = annotations.map(x => x.gelVal ? { type: 'text', xf: x.xf, yf: x.yf, text: x.text, fontSize: 12, color: '#000000', halo: true, blotPanel: x.blotPanel, gelVal: true, gelMetric: 'relRef' } : x);
+    const s = JSON.parse(JSON.stringify(serializeSession()));
+    images = []; annotations = []; render();
+    applySession(s, { silent: true });
+    await new Promise(res => { const t = () => (images[0] && images[0].img && images[0].img.complete) ? res() : setTimeout(t, 20); t(); });
+    render();
+    const opened = annotations.filter(x => x.gelVal).map(x => x.text);
+    gelSetRefLane(0, 1);
+    const im = images[0], now = annotations.filter(x => x.gelVal).sort((p, q) => p.xf - q.xf);
+    const want = _gelRows(im.gelAnalysis, im).map(q => _fmtBarVal(q.relRef));
+    // saved again and opened: the labels still know their bands, so the next change updates them in place
+    const s2 = JSON.parse(JSON.stringify(serializeSession()));
+    images = []; annotations = []; render();
+    applySession(s2, { silent: true });
+    await new Promise(res => { const t = () => (images[0] && images[0].img && images[0].img.complete) ? res() : setTimeout(t, 20); t(); });
+    render();
+    const v = annotations.filter(x => x.gelVal).sort((p, q) => p.xf - q.xf); v[0].yf += 0.03;
+    gelSetRefLane(0, 2);
+    const im2 = images[0], last = annotations.filter(x => x.gelVal).sort((p, q) => p.xf - q.xf);
+    return { opened, now: now.map(x => x.text), want, halo: [...new Set(now.map(x => x.haloColor))], src: now.every(x => Array.isArray(x.gelSrc)),
+      last: last.map(x => x.text), want2: _gelRows(im2.gelAnalysis, im2).map(q => _fmtBarVal(q.relRef)), kept: last[0].yf - last[0].gelHome[1] };
+  });
+  expect(r.opened[0]).toBe('1');
+  expect(r.now).toEqual(r.want);
+  expect(r.now[1]).toBe('1');
+  expect(r.halo).toEqual(['rgba(255,255,255,0.9)']);
+  expect(r.src).toBe(true);
+  expect(r.last).toEqual(r.want2);
+  expect(Math.abs(r.kept - 0.03)).toBeLessThan(1e-9);
+  expect(errors).toEqual([]);
+});

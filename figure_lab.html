@@ -4798,6 +4798,8 @@ async function replacePanelImage(pid, f){
     if(users.length){ const ch=typeof _allCharts==='function'&&_allCharts().some(el=>el.chart.link&&users.some(u=>(el.chart.link.ids||[]).includes(u.id)));
       extra.push(`${_listAnd(users.map(u=>_chartPanelWho(u)))} ${users.length>1?'are':'is'} normalised to it — ${ch?'↻ Update from densitometry in the linked chart measures it again and pairs it again':'open ⫼ Lanes & bands on '+(users.length>1?'them':'it')+' and pick it again as '+(_gelLoadTarget(users[0].gelAnalysis)?'the other target':'the loading control')}`); } }
   if(im.gelAnalysis&&annotations.some(a=>a&&a.mw&&a.blotPanel===im.id)) extra.push('its MW labels sit where the old scan’s ladder bands were — the re-analysis moves them onto the new ladder, or ↕ Place MW labels again');
+  { const ov=im.gelAnalysis?annotations.filter(a=>a&&a.blotPanel===im.id&&(a.gelVal||a.gelBox)):[];
+    if(ov.length) extra.push(`the ${_blotMarkKinds(ov)} placed on it are of the old scan — the re-analysis (⫼ Lanes & bands) updates them`); }
   const msg=`${_rtPlain(formatLabel(im.label))?'Panel '+_rtPlain(formatLabel(im.label)):_ucFirst(_panelWho(im))}: ${was} → ${d.name}${pg} — ${_replaceTail(plan,'crop, label and settings','crop and label',extra)}`;
   // A cleared calibration is made again from the new picture in one step: its bar is
   // found, and the user says what length it shows (phage5-01).
@@ -5001,6 +5003,11 @@ function removePanelAt(idx){
   const grid=layoutMode!=='freeform', cols=Math.max(1,gi('cols')), from=Math.max(1,gi('rows'));
   const tight=grid&&im&&!im.excluded&&from>1&&_gridPlacements(cols,from-1).unplaced>0;
   pushUndo();
+  // The marks the app placed on this panel (lane numbers, MW labels, densitometry values,
+  // band boxes, a splice marker) go with it, in the same undo step: they used to stay where
+  // they were, over whichever panel took its place, tagged to a panel that was gone.
+  const tied=im?annotations.filter(a=>a&&(a.blotPanel===im.id||(a.splice&&a.splicePanel===im.id))):[];
+  if(tied.length){ annotations=annotations.filter(a=>!tied.includes(a)); selectedAnnotation=-1; if(typeof renderAnnotationList==='function') renderAnnotationList(); }
   _withWaiting(()=>images.splice(idx,1));
   let rows=from;
   if(tight){ while(rows>1&&!_gridPlacements(cols,rows-1).unplaced) rows--; if(rows!==from){ sv('rows',rows); onLayoutChange(); } }
@@ -5012,8 +5019,9 @@ function removePanelAt(idx){
   const L=String(im.label||''), k=ALPHABET.indexOf(L);
   const shown=images.filter(p=>p&&!p.excluded).map(p=>String(p.label||''));
   const gap=k>=0&&!im.excluded&&!shown.includes(L)&&shown.some(l=>ALPHABET.indexOf(l)>k);
-  if(gap) toastAction(`Panel ${nm} removed — Ctrl+Z brings it back${grew}. The letters now skip ${nm}`,'ok','🔤 Relabel A, B, C…',()=>relabelPanels());
-  else toast(`Panel ${nm} removed${grew} — Ctrl+Z brings it back`,'ok');
+  const marks=tied.length?`, with the ${_blotMarkKinds(tied)} placed on it`:'';
+  if(gap) toastAction(`Panel ${nm} removed${marks} — Ctrl+Z brings it back${grew}. The letters now skip ${nm}`,'ok','🔤 Relabel A, B, C…',()=>relabelPanels());
+  else toast(`Panel ${nm} removed${marks}${grew} — Ctrl+Z brings it back`,'ok');
 }
 function nextLabel(){
   const used = new Set(images.map(i=>i&&i.label));
@@ -10407,8 +10415,10 @@ function runGelAnalysis(idx,opts){
     // The reference and ladder lanes are kept by lane number. When hand-edited lanes could
     // not be kept, a number means another lane: on the same picture the lane is found again
     // by where it is, else (or with no lane there) the choice is dropped and said.
+    const ck0=String(prev.cropKey||'').split('|'), ck1=String(a.cropKey||'').split('|');
+    const samePic=!moved||(moved==='crop'&&ck0[0]===ck1[0]&&ck0[1]===ck1[1]&&!prev.frame.angle&&!a.frame.angle);   // lane positions still mean the same columns
     const laneOf=(i,name)=>{ if(!lanesLost) return i<a.lanes.length?i:null;
-      const PL=prev.lanes[i], c=PL?(PL.x0+PL.x1)/2:NaN, k=moved?(a.lanes.length===prev.lanes.length?i:-1):a.lanes.findIndex(L=>c>=L.x0&&c<L.x1);
+      const PL=prev.lanes[i], c=PL?(PL.x0+PL.x1)/2:NaN, k=samePic?a.lanes.findIndex(L=>c>=L.x0&&c<L.x1):(a.lanes.length===prev.lanes.length?i:-1);
       if(k>=0&&k<a.lanes.length) return k;
       lanesLost+=`; the ${name} lane was lane ${i+1} of the edited lanes and is not set now`; return null; };
     if(prev.refLane!=null){ const k=laneOf(prev.refLane,'reference'); if(k!=null) a.refLane=k; }
@@ -10461,12 +10471,11 @@ function runGelAnalysis(idx,opts){
     // which lane gained or lost a column is not something to guess.
     if(im.laneTable&&_ltLanes(im)!==a.lanes.length) said.push(`${a.lanes.length} lanes now, and the lane table has ${_ltLanes(im)} columns — it is spaced evenly until you match it (⊞ Lane table…)`);
   }
-  // MW labels the app placed on the old ladder bands follow the new ones (blot4-04).
-  const mw=_gelMovedMWLabels(im, prev, a);
-  if(mw) said.push(mw);
+  // What was drawn from the old analysis follows the new one, in the same undo step.
+  _gelFollow(im, prev, a, said);
   _gelRunNotes=said.slice();
   _gelRefresh();
-  if(_gelRunNotes&&_gelRunNotes.length) toast(_ucFirst(_gelRunNotes.join('; ')), (laneKept||dropped||rfLost||lanesLost||!a.lanes.length||kept.deleted||keptN||kept.lost||kept.bandLost||lostE||/not moved|stale/.test(mw||''))?'warn':'ok');
+  if(_gelRunNotes&&_gelRunNotes.length) toast(_ucFirst(_gelRunNotes.join('; ')), (laneKept||dropped||rfLost||lanesLost||!a.lanes.length||kept.deleted||keptN||kept.lost||kept.bandLost||lostE||said.warn)?'warn':'ok');
   _gelRunNotes=null;
   return true;
 }
@@ -10501,9 +10510,15 @@ function _gelEdit(idx,fn,opts){
 // The analysis of a panel changed (an edit, a re-detection): what the figure shows from it,
 // and what was checked on it, must not go on describing the old one.
 function _gelFollow(im, prev, a, said){
-  if(!prev||!a) return;
-  if(prev.lanes.length!==a.lanes.length&&a.lanes.length&&im.laneTable&&_ltLanes(im)!==a.lanes.length&&!said.some(t=>/lane table/.test(t))){
+  if(!a) return;
+  if(prev&&prev.lanes.length!==a.lanes.length&&a.lanes.length&&im.laneTable&&_ltLanes(im)!==a.lanes.length&&!said.some(t=>/lane table/.test(t))){
     said.warn=true; said.push(`the lane table has ${_ltLanes(im)} columns for ${a.lanes.length} lanes now — it is spaced evenly until you match it (⊞ Lane table…)`); }
+  // MW labels the app placed on the old ladder bands follow the new ones (blot4-04), or
+  // are marked stale when their ladder is gone.
+  const mw=prev?_gelMovedMWLabels(im, prev, a):'';
+  if(mw){ if(/not moved|stale/.test(mw)) said.warn=true; said.push(mw); }
+  _gelLaneNoSync(im, prev, a, said);
+  _gelOverlaySync(im, prev, a, said);
 }
 function gelSetLane(idx,li,x0,x1){
   return _gelEdit(idx,(a,ctx)=>{
@@ -11047,7 +11062,7 @@ function gelPlaceLaneNumbers(idx){
   pushUndo();
   // Placing again replaces this panel's numbers (it used to add a second set over the first).
   const _was=annotations.length;
-  annotations=annotations.filter(x=>!(x&&x.blotPanel===im.id&&x.type==='text'&&!x.mw&&(x.laneNo||/^\d+$/.test(String(x.text||'')))));
+  annotations=annotations.filter(x=>!(x&&x.blotPanel===im.id&&x.type==='text'&&!x.mw&&!x.gelVal&&(x.laneNo||/^\d+$/.test(String(x.text||'')))));   // never a value label that happens to be a whole number
   const _replaced=_was-annotations.length;
   // Above a lane table over the blot, not into it.
   const _lt=_ltReserveDrawn(im), fs=16, top=M.map.dy-(_lt&&_lt.draw?_lt.top:0);
@@ -11114,16 +11129,23 @@ const _mwCy=(x,H)=>x.yf*H+(x.fontSize||13)/2;          // a text label hangs fro
 // that size's band (its x, size and colour kept); a label the new ladder cannot place is
 // marked stale, and the compliance row names it. Returns what to say, or ''.
 function _gelMovedMWLabels(im, prev, a){
-  const mine=annotations.filter(x=>x&&x.mw&&x.blotPanel===im.id&&x.type==='text');
+  let mine=annotations.filter(x=>x&&x.mw&&x.blotPanel===im.id&&x.type==='text');
   if(!mine.length||!prev) return '';
-  const changed=prev.cropKey!==a.cropKey||(prev.fp!=null&&a.fp!=null&&prev.fp!==a.fp);
-  if(!changed) return '';
+  const pix=prev.cropKey!==a.cropKey||(prev.fp!=null&&a.fp!=null&&prev.fp!==a.fp);
+  // The same pixels, another ladder: its lane was deleted, split or moved, or its sizes or
+  // bands changed. Labels placed on the ladder bands follow it too (a deleted ladder lane
+  // left its labels on the figure, unmarked).
+  const lad=x=>{ const L=x.ladder&&x.lanes[x.ladder.lane]; return L?JSON.stringify([L.x0, L.x1, String(x.ladder.sizes), L.bands.map(b=>Math.round(b.yc*10))]):''; };
+  const ladder=!pix&&!!lad(prev)&&lad(prev)!==lad(a);
+  if(!pix&&!ladder) return '';
+  if(ladder) mine=mine.filter(x=>x.onLadder);
+  if(!mine.length) return '';
   const M=_gelFigMap(images.indexOf(im)); if(!M) return '';
   const T=_gelMWTargets(a, M), upd=new Map(); let moved=0, left=[];
   mine.forEach(x=>{
     const v=parseFloat(String(x.text||'')), t=T&&T.find(q=>Math.abs(q.kda-v)<1e-9);
-    if(!t){ left.push(String(x.text||'').trim()); upd.set(x,{...x, mwStale:true}); return; }
-    const ny=(t.y-(x.fontSize||13)/2)/M.H, y={...x, yf:ny, onLadder:true}; delete y.mwStale;
+    if(!t){ left.push(String(x.text||'').trim()); upd.set(x,{...x, mwStale:true, ...(ladder?{mwWhy:'ladder'}:{})}); return; }
+    const ny=(t.y-(x.fontSize||13)/2)/M.H, y={...x, yf:ny, onLadder:true}; delete y.mwStale; delete y.mwWhy;
     if(Math.abs(ny-x.yf)*M.H>0.5) moved++;
     upd.set(x, y);
   });
@@ -11131,6 +11153,8 @@ function _gelMovedMWLabels(im, prev, a){
   annotations=annotations.map(x=>upd.has(x)?upd.get(x):x);
   if(typeof renderAnnotationList==='function') renderAnnotationList();
   const L=_chartPanelWho(im);
+  if(left.length&&ladder) return `MW label${left.length>1?'s':''} ${_listAnd(left)} of ${L} not moved: ${!a.ladder?'no ladder lane is set now':T?'no ladder band of that size now':'the ladder does not pair one size per band now'} — ${left.length>1?'they are':'it is'} marked stale; set the ladder and ↕ Place MW labels again, or ✕ Remove MW labels`;
+  if(ladder) return moved?`${moved} MW label${moved>1?'s':''} of ${L} moved onto the ladder’s bands`:'';
   if(left.length) return `MW label${left.length>1?'s':''} ${_listAnd(left)} of ${L} not moved: ${T?'no ladder band of that size':'the new ladder does not pair one size per band'} — ${left.length>1?'they stay':'it stays'} at the old scan’s height${left.length>1?'s':''} and ${left.length>1?'are':'is'} marked stale; ↕ Place MW labels again once the ladder is set`;
   return moved?`${moved} MW label${moved>1?'s':''} of ${L} moved onto the new ladder’s bands`:'';
 }
@@ -11141,6 +11165,7 @@ function _gelMWOff(im){
   const mine=annotations.filter(x=>x&&x.mw&&x.blotPanel===im.id&&x.type==='text'&&!x.hidden);
   if(!mine.length) return null;
   const st=mine.filter(x=>x.mwStale).map(x=>String(x.text||'').trim());
+  if(st.length&&mine.some(x=>x.mwStale&&x.mwWhy==='ladder')) return `MW label${st.length>1?'s':''} ${_listAnd(st)} ${st.length>1?'were':'was'} placed on a ladder that has changed since (its lane deleted or moved, or other sizes) — ↕ Place MW labels again, or ✕ Remove MW labels`;
   if(st.length) return `MW label${st.length>1?'s':''} ${_listAnd(st)} ${st.length>1?'were':'was'} placed on the old scan’s ladder and could not be moved onto the new one — ↕ Place MW labels again`;
   if(!im.gelAnalysis) return null;                       // labels typed or placed by ↕ MW ladder, no analysis to compare
   if(!_gelFresh(im)) return `the MW labels were placed on the ladder of the analysis before ${_gelStaleWhy(im)==='image'?'the image was replaced':'the crop changed'} — re-analyse (⫼ Lanes & bands): the labels then move onto the new ladder`;
@@ -11158,12 +11183,13 @@ function gelRemoveAnalysis(idx){
   if(!im||!im.gelAnalysis){ toast('This panel has no lane analysis','warn'); return false; }
   pushUndo();
   delete im.gelAnalysis;
-  const mw=annotations.filter(x=>x&&x.mw&&x.blotPanel===im.id);
+  // …and the values and boxes placed from it, which would go on printing its numbers.
+  const mw=annotations.filter(x=>x&&x.blotPanel===im.id&&(x.mw||x.gelVal||x.gelBox));
   if(mw.length){ annotations=annotations.filter(x=>!mw.includes(x)); selectedAnnotation=-1; if(typeof renderAnnotationList==='function') renderAnnotationList(); }
   const linked=(typeof _allCharts==='function'?_allCharts():[]).filter(el=>el.chart.link&&(el.chart.link.ids||[]).includes(im.id));
   closeGelAnalysis(); renderImgList(); scheduleRender(0);
   logAction('gelRemoveAnalysis',{panel:im.label});
-  toast(`Lane analysis removed from panel ${_panelName(idx)}${mw.length?`, with its ${mw.length} MW labels`:''}${linked.length?` — ${linked.length} chart${linked.length>1?'s':''} linked to it keep${linked.length>1?'':'s'} ${linked.length>1?'their':'its'} values and can no longer update`:''} (Ctrl/⌘+Z brings it back)`,'ok');
+  toast(`Lane analysis removed from panel ${_panelName(idx)}${mw.length?`, with its ${_blotMarkKinds(mw)}`:''}${linked.length?` — ${linked.length} chart${linked.length>1?'s':''} linked to it keep${linked.length>1?'':'s'} ${linked.length>1?'their':'its'} values and can no longer update`:''} (Ctrl/⌘+Z brings it back)`,'ok');
   return true;
 }
 function gelRemoveMWLabels(idx){
@@ -11202,6 +11228,110 @@ function _gelAutoMetric(a){
   if(a.ladder&&a.ladder.fit) return 'kda';
   return 'pctLane';
 }
+// The figure as it is drawn, without the values and boxes placed on blots: what a value
+// label is read against (its own old glyphs are not the background). {ctx, S} or null.
+function _gelBare(){
+  if(!canvasLogicalW) return null;
+  const keep={ft:figTextItems, kt:_keyTextItems, lf:_lastFrames, lc:_lastCells, lu:_lastFurn, an:annotations};
+  let off=null;
+  try{ off=document.createElement('canvas'); annotations=annotations.filter(x=>!(x&&(x.gelVal||x.gelBox))); render(off, 1); }catch(e){ off=null; }
+  annotations=keep.an; figTextItems=keep.ft; _keyTextItems=keep.kt; _lastFrames=keep.lf; _lastCells=keep.lc; _lastFurn=keep.lu;
+  _keySkipText=null; _annTextSkip=null; _skipFrameDraw=false;   // as an on-screen render leaves them
+  if(!off||!off.width) return null;
+  try{ return {ctx:off.getContext('2d'), S:off.width/canvasLogicalW}; }catch(e){ return null; }
+}
+// The colour of a value label: black or white, whichever reads better on the pixels under
+// it AS DISPLAYED (an inverted or light-on-dark blot gets white), with an outline in the
+// other. Both are stored on the label, so the screen and every export draw the same two
+// colours — the default outline is black, and black letters in it vanished on a dark blot.
+const GEL_INK={dark:{color:'#000000', halo:'rgba(255,255,255,0.9)'}, light:{color:'#ffffff', halo:'rgba(0,0,0,0.85)'}};
+function _gelInkAt(bare, x, y, w, h){
+  const r=bare?_autoInkInfo(bare.ctx, bare.S, x-1, y-1, w+2, h+2):null;
+  return r&&r.ink==='#ffffff'?GEL_INK.light:GEL_INK.dark;
+}
+// What ▣ Place values prints for each band: its text in the metric, or why it is left
+// blank. A volume read from a clipped or cut band is an underestimate, and is not printed
+// (it used to be, unmarked, under a toast that said nothing).
+function _gelValCells(a, im, metric){
+  const spec=GEL_VAL_METRICS[metric]||GEL_VAL_METRICS.pctLane;
+  return _gelRows(a,im).map(r=>{
+    let v=r[spec.key];
+    const unq=r.saturated||r.partial||r.edge||r.overlap;
+    if(metric==='volume'&&unq) v=null;
+    if(v!=null&&isFinite(v)) return {r, text:String(spec.fmt(v)), why:''};
+    const why=metric==='kda'?(a.ladder&&r.laneIdx===a.ladder.lane?'ladder':'nofit')
+      :r.saturated?'sat':(r.partial||r.edge)?'cut':r.overlap?'overlap'
+      :metric==='pctLane'?'lanebad'
+      :((metric==='normLC'||metric==='normLCRef')&&r.normLC==null)?'lc':'partner';
+    return {r, text:null, why};
+  });
+}
+function _gelBlankText(blank){
+  const T={sat:n=>`${n} saturated (clipped, so ${n>1?'their volumes are underestimates':'its volume is an underestimate'})`,
+    cut:n=>`${n} cut by the edge of the image or the crop`, overlap:n=>`${n} overlapping a neighbour (under-measured)`,
+    ladder:n=>`${n} in the ladder lane (the ladder’s own band${n>1?'s':''})`, nofit:n=>`${n} with no ladder fit`,
+    lanebad:n=>`${n} sharing a lane with a saturated or cut band`, lc:n=>`${n} with no usable loading lane`,
+    partner:n=>`${n} with no usable band at that position in the reference lane`};
+  return Object.keys(T).filter(k=>blank[k]).map(k=>T[k](blank[k])).join(', ');
+}
+// A placed mark remembers the band it is for by where the band is in the picture (source
+// px: lane centre, band centre) — lane and band numbers move with every edit.
+function _gelOvSrc(r){ return [Math.round((r.x0+r.x1)*5)/10, Math.round(r.yc*10)/10]; }
+function _gelOvFind(list, r){
+  const cx=(r.x0+r.x1)/2, tx=(r.x1-r.x0)/2, ty=Math.max(3,(r.y1-r.y0)/2);
+  let best=null, bd=Infinity;
+  list.forEach(o=>{ const q=o.gelSrc; if(!q) return; const dx=Math.abs(q[0]-cx), dy=Math.abs(q[1]-r.yc);
+    if(dx<=tx&&dy<=ty&&dx+dy<bd){ bd=dx+dy; best=o; } });
+  return best;
+}
+// Was every mark of the set still there? (Fewer than were placed: some were deleted by
+// hand, and an update does not put those back.)
+function _gelOvWhole(old){ return !old.length||old.some(o=>!o.gelSrc)||old.length>=Math.max(...old.map(o=>o.gelN||0)); }
+function _gelOvInPrev(prev, r){
+  if(!prev) return false;
+  const cx=(r.x0+r.x1)/2, ty=Math.max(3,(r.y1-r.y0)/2);
+  return prev.lanes.some(L=>cx>=L.x0&&cx<L.x1&&L.bands.some(b=>Math.abs(b.yc-r.yc)<=ty));
+}
+// The value labels of a panel for an analysis. `old`: the labels they replace — one that
+// was dragged keeps its offset from its band, and its size and any colour typed for it.
+function _gelValBuild(im, a, M, metric, old, prev, bare){
+  const cells=_gelValCells(a,im,metric), whole=_gelOvWhole(old), marks=[], blank={};
+  let full=0;
+  cells.forEach(c=>{ const r=c.r;
+    if(c.text==null){ blank[c.why]=(blank[c.why]||0)+1; return; }
+    full++;
+    const o=_gelOvFind(old,r);
+    if(!o&&!whole&&_gelOvInPrev(prev,r)) return;
+    const fs=(o&&+o.fontSize)||12, tw=c.text.length*fs*0.58;
+    const hx=(M.fx((r.x0+r.x1)/2)-tw/2)/M.W, hy=(M.fy(r.y1)+3)/M.H;      // under the band's lower edge
+    const m={type:'text', xf:hx+(o&&o.gelHome?o.xf-o.gelHome[0]:0), yf:hy+(o&&o.gelHome?o.yf-o.gelHome[1]:0), text:c.text, fontSize:fs,
+      color:'#000000', halo:!(o&&o.halo===false), blotPanel:im.id, gelVal:true, gelMetric:metric, gelSrc:_gelOvSrc(r), gelHome:[hx,hy], gelText:c.text};
+    if(o&&o.bold!=null) m.bold=o.bold;
+    if(o&&o.gelInk&&o.color!==o.gelInk){ m.color=o.color; if(o.haloColor) m.haloColor=o.haloColor; m.gelInk=o.gelInk; }
+    else { const ink=_gelInkAt(bare, m.xf*M.W, m.yf*M.H, tw, fs); m.color=ink.color; m.haloColor=ink.halo; m.gelInk=ink.color; }
+    marks.push(m);
+  });
+  marks.forEach(m=>{ m.gelN=full; });
+  return {marks, blank, full, bands:cells.length};
+}
+// The band boxes: the measured region of each band, a saturated one in its own colour.
+const GEL_BOX='#f5c542', GEL_BOX_SAT='#e05d5d';
+function _gelBoxBuild(im, a, M, old, prev){
+  const whole=_gelOvWhole(old), marks=[]; let full=0;
+  // A colour given to every box of a kind by hand is kept for that kind.
+  const own=sat=>{ const c=[...new Set(old.filter(o=>!!o.gelSat===sat&&o.gelSrc).map(o=>o.color))]; return c.length===1?c[0]:(sat?GEL_BOX_SAT:GEL_BOX); };
+  const col={false:own(false), true:own(true)};
+  a.lanes.forEach(L=>{
+    const x0=M.fx(L.x0)/M.W, x1=M.fx(L.x1)/M.W;
+    L.bands.forEach(b=>{ full++;
+      const r={x0:L.x0, x1:L.x1, y0:b.y0, y1:b.y1, yc:b.yc}, o=_gelOvFind(old,r);
+      if(!o&&!whole&&_gelOvInPrev(prev,r)) return;
+      marks.push({type:'rect', xf:x0, yf:M.fy(b.y0)/M.H, x2f:x1, y2f:M.fy(b.y1)/M.H, color:col[!!b.saturated], width:(o&&+o.width)||1.5, fill:false,
+        blotPanel:im.id, gelBox:true, gelSat:!!b.saturated, gelSrc:_gelOvSrc(r)}); });
+  });
+  marks.forEach(m=>{ m.gelN=full; });
+  return {marks, full};
+}
 function gelPlaceValues(idx, metric){
   idx=_gelPanelIdx(idx); const im=images[idx], a=im&&im.gelAnalysis;
   if(!a){ toast('Analyse the panel first','warn'); return false; }
@@ -11209,28 +11339,23 @@ function gelPlaceValues(idx, metric){
   const M=_gelFigMap(idx); if(!M){ toast('This panel is not on the canvas, or cannot be mapped exactly','warn'); return false; }
   metric=metric||(document.getElementById('gel-val-metric')||{}).value||'auto';
   if(metric==='auto') metric=_gelAutoMetric(a);
-  const spec=GEL_VAL_METRICS[metric]||GEL_VAL_METRICS.pctLane;
-  const rows=_gelRows(a,im);
-  if(!rows.length){ toast('No bands to label — detect bands first','warn'); return false; }
+  if(!GEL_VAL_METRICS[metric]) metric='pctLane';
+  const spec=GEL_VAL_METRICS[metric];
+  const cells=_gelValCells(a,im,metric);
+  if(!cells.length){ toast('No bands to label — detect bands first','warn'); return false; }
   // How many bands actually carry this value (a saturated/edge band, or one with no
   // reference/loading partner, has none and is left blank — reported, not faked).
-  const placeable=rows.filter(r=>{ const v=r[spec.key]; return v!=null && isFinite(v); });
-  if(!placeable.length){ toast(`No band carries a "${spec.label}" value${metric==='normLCRef'||metric==='normLC'?' — pick a loading control first':metric==='relRef'?' — set a reference lane first':metric==='kda'?' — fit the ladder first':''}`,'warn'); return false; }
+  if(!cells.some(c=>c.text!=null)){ toast(`No band carries a "${spec.label}" value${metric==='normLCRef'||metric==='normLC'?' — pick a loading control first':metric==='relRef'?' — set a reference lane first':metric==='kda'?' — fit the ladder first':''}`,'warn'); return false; }
   pushUndo();
-  annotations=annotations.filter(x=>!(x&&x.gelVal&&x.blotPanel===im.id));
-  const fs=12;
-  rows.forEach(r=>{
-    const v=r[spec.key]; if(v==null||!isFinite(v)) return;
-    const t=spec.fmt(v), tw=String(t).length*fs*0.58;
-    const cx=M.fx((r.x0+r.x1)/2), yb=M.fy(r.y1);           // under the band's lower edge
-    annotations.push({type:'text', xf:(cx-tw/2)/M.W, yf:(yb+3)/M.H, text:String(t), fontSize:fs,
-      color:'#000000', halo:true, blotPanel:im.id, gelVal:true, gelMetric:metric});
-  });
+  const old=annotations.filter(x=>x&&x.gelVal&&x.blotPanel===im.id);
+  const B=_gelValBuild(im, a, M, metric, [], null, _gelBare());   // placed afresh: every band, at its own place
+  annotations=annotations.filter(x=>!old.includes(x)).concat(B.marks);
+  if(old.length) selectedAnnotation=-1;
   if(typeof renderAnnotationList==='function') renderAnnotationList();
   scheduleRender(0);
-  const skipped=rows.length-placeable.length;
-  toast(`Placed ${placeable.length} "${spec.label}" value${placeable.length>1?'s':''} on ${_chartPanelWho(im)}${skipped?` — ${skipped} band${skipped>1?'s':''} left blank (saturated or no partner)`:''} — drag any with ↖ Select`, skipped?'warn':'ok');
-  logAction('gelPlaceValues',{panel:im.label,metric,placed:placeable.length,skipped});
+  const placed=B.marks.length, skipped=B.bands-placed, why=_gelBlankText(B.blank);
+  toast(`Placed ${placed} "${spec.label}" value${placed>1?'s':''} on ${_chartPanelWho(im)}${skipped?` — ${skipped} band${skipped>1?'s':''} left blank: ${why}`:''} — they follow the analysis; drag any with ↖ Select`, skipped?'warn':'ok');
+  logAction('gelPlaceValues',{panel:im.label,metric,placed,skipped});
   return true;
 }
 function gelPlaceBoxes(idx){
@@ -11240,20 +11365,13 @@ function gelPlaceBoxes(idx){
   const M=_gelFigMap(idx); if(!M){ toast('This panel is not on the canvas, or cannot be mapped exactly','warn'); return false; }
   if(!a.lanes.length){ toast('No lanes found — set the lane count and re-detect','warn'); return false; }
   pushUndo();
-  annotations=annotations.filter(x=>!(x&&x.gelBox&&x.blotPanel===im.id));
-  let nb=0;
-  a.lanes.forEach(L=>{
-    const x0=M.fx(L.x0)/M.W, x1=M.fx(L.x1)/M.W;
-    L.bands.forEach(b=>{
-      annotations.push({type:'rect', xf:x0, yf:M.fy(b.y0)/M.H, x2f:x1, y2f:M.fy(b.y1)/M.H,
-        color:b.saturated?'#e05d5d':'#f5c542', width:1.5, fill:false,
-        blotPanel:im.id, gelBox:true});
-      nb++;
-    });
-  });
+  const old=annotations.filter(x=>x&&x.gelBox&&x.blotPanel===im.id);
+  const B=_gelBoxBuild(im, a, M, [], null), nb=B.marks.length, ns=B.marks.filter(m=>m.gelSat).length;
+  annotations=annotations.filter(x=>!old.includes(x)).concat(B.marks);
+  if(old.length) selectedAnnotation=-1;
   if(typeof renderAnnotationList==='function') renderAnnotationList();
   scheduleRender(0);
-  toast(`Drew ${nb} band box${nb===1?'':'es'} across ${a.lanes.length} lane${a.lanes.length>1?'s':''} on ${_chartPanelWho(im)} (saturated bands in red) — editable with ↖ Select`,'ok');
+  toast(`Drew ${nb} band box${nb===1?'':'es'} across ${a.lanes.length} lane${a.lanes.length>1?'s':''} on ${_chartPanelWho(im)}${ns?` (${ns} saturated band${ns>1?'s':''} in red)`:''} — they follow the analysis, and the figure key lists their colours; editable with ↖ Select`,'ok');
   logAction('gelPlaceBoxes',{panel:im.label,boxes:nb,lanes:a.lanes.length});
   return true;
 }
@@ -11268,6 +11386,95 @@ function gelRemoveOverlay(idx){
   scheduleRender(0);
   toast(`Removed ${mine.length} overlay annotation${mine.length>1?'s':''} from panel ${_rtText(formatLabel(im.label))}`,'ok');
   return mine.length;
+}
+// The analysis changed: the values and boxes placed from it are placed again from the new
+// one, in the same undo step — the figure and every export went on printing the old
+// numbers (1 / 2 / 0.506 where the table said 0.5 / 1 / 0.253), with nothing said. The
+// objects are replaced, never edited: the undo step just taken holds the old ones.
+function _gelOverlaySync(im, prev, a, said){
+  const vals=annotations.filter(x=>x&&x.gelVal&&x.blotPanel===im.id), boxes=annotations.filter(x=>x&&x.gelBox&&x.blotPanel===im.id);
+  if(!vals.length&&!boxes.length) return;
+  const who=_chartPanelWho(im);
+  const M=a.lanes.length?_gelFigMap(images.indexOf(im)):null;
+  if(a.lanes.length&&!M){
+    annotations=annotations.map(x=>(vals.includes(x)||boxes.includes(x))&&!x.gelStale?{...x, gelStale:true}:x);
+    said.warn=true; said.push(`the values and boxes placed on ${who} could not be updated (the panel is not on the canvas) and are marked out of date — place them again`); return; }
+  const f=v=>(+v||0).toFixed(5), sig=m=>[m.type, m.text||'', f(m.xf), f(m.yf), f(m.x2f), f(m.y2f), m.color, m.haloColor||'', m.gelStale?'S':''].join('|');
+  const same=(A,B)=>A.length===B.length&&A.map(sig).sort().join('\n')===B.map(sig).sort().join('\n');
+  let nv=null, nb=null;
+  if(vals.length){
+    const metric=GEL_VAL_METRICS[vals[0].gelMetric]?vals[0].gelMetric:_gelAutoMetric(a), spec=GEL_VAL_METRICS[metric];
+    const B=M?_gelValBuild(im, a, M, metric, vals, prev, _gelBare()):{marks:[]};
+    if(!B.marks.length){ nv=[]; said.warn=true; said.push(`the ${vals.length} “${spec.label}” value${vals.length>1?'s':''} placed on ${who} ${vals.length>1?'were':'was'} taken off the figure: no band carries that value now`); }
+    else if(!same(vals,B.marks)){ nv=B.marks; said.push(`the “${spec.label}” values placed on ${who} were updated (${B.marks.length}${B.marks.length!==vals.length?`, ${vals.length} before`:''})`); }
+  }
+  if(boxes.length){
+    const B=M?_gelBoxBuild(im, a, M, boxes, prev):{marks:[]};
+    if(!B.marks.length){ nb=[]; said.push(`the ${boxes.length} band box${boxes.length>1?'es':''} on ${who} ${boxes.length>1?'were':'was'} taken off the figure: no bands now`); }
+    else if(!same(boxes,B.marks)){ nb=B.marks; said.push(`the band boxes on ${who} were redrawn (${B.marks.length}${B.marks.length!==boxes.length?`, ${boxes.length} before`:''})`); }
+  }
+  if(!nv&&!nb) return;
+  annotations=annotations.filter(x=>!((nv&&vals.includes(x))||(nb&&boxes.includes(x)))).concat(nv||[], nb||[]);
+  selectedAnnotation=-1;
+  if(typeof renderAnnotationList==='function') renderAnnotationList();
+  scheduleRender(0);
+}
+// Lane numbers placed on the detected lanes are numbered again when the lanes change (a
+// lane deleted under six numbers left five lanes numbered 1–6). Numbers typed over by hand
+// are left alone, and said to be.
+function _gelLaneNoSync(im, prev, a, said){
+  const mine=annotations.filter(x=>x&&x.laneNo&&x.blotPanel===im.id&&x.type==='text');
+  if(!mine.length||!prev) return;
+  const c=A=>A.lanes.map(L=>Math.round((L.x0+L.x1)/2)).join(',');
+  if(c(prev)===c(a)) return;
+  const who=_chartPanelWho(im), byX=mine.slice().sort((p,q)=>p.xf-q.xf);
+  const typed=byX.some((x,i)=>String(x.text).trim()!==String(i+1));
+  const M=a.lanes.length&&!typed?_gelFigMap(images.indexOf(im)):null;
+  if(!M){ said.warn=true; said.push(typed?`the lane numbers on ${who} were typed over by hand and are left as they are — ${a.lanes.length} lane${a.lanes.length===1?'':'s'} now: check them`
+    :`the ${mine.length} lane numbers on ${who} are of the lanes as they were — ▦ Place lane numbers again`); return; }
+  const o=byX[0], fs=+o.fontSize||16;
+  const fresh=a.lanes.map((L,i)=>{ const t=String(i+1), tw=t.length*fs*0.58;
+    const m={type:'text', xf:(M.fx((L.x0+L.x1)/2)-tw/2)/M.W, yf:o.yf, text:t, fontSize:fs, color:o.color||'#000000', halo:!!o.halo, blotPanel:im.id, laneNo:true};
+    if(o.haloColor) m.haloColor=o.haloColor; return m; });
+  annotations=annotations.filter(x=>!mine.includes(x)).concat(fresh);
+  selectedAnnotation=-1;
+  if(typeof renderAnnotationList==='function') renderAnnotationList();
+  scheduleRender(0);
+  said.push(`the lane numbers on ${who} were placed again: 1–${a.lanes.length}`.replace('1–1','1'));
+}
+// What the compliance row has to say of a panel's placed values and boxes, or null.
+function _gelOverlayOff(im){
+  const vals=annotations.filter(x=>x&&x.gelVal&&x.blotPanel===im.id&&!x.hidden), boxes=annotations.filter(x=>x&&x.gelBox&&x.blotPanel===im.id&&!x.hidden);
+  if(!vals.length&&!boxes.length) return null;
+  const n=[vals.length?`${vals.length} value${vals.length>1?'s':''}`:'', boxes.length?`${boxes.length} band box${boxes.length>1?'es':''}`:''].filter(Boolean).join(' and ');
+  if(!im.gelAnalysis) return null;
+  if(!_gelFresh(im)) return `the ${n} placed on the figure are of the analysis before ${_gelStaleWhy(im)==='image'?'the image was replaced':'the crop changed'} — re-analyse (⫼ Lanes & bands): they are then updated`;
+  if(vals.concat(boxes).some(x=>x.gelStale)) return `the ${n} placed on the figure could not be updated when the analysis changed — place them again (▣ Place values on bands, ▭ Place lane/band boxes)`;
+  const a=im.gelAnalysis;
+  if(vals.length){
+    const metric=GEL_VAL_METRICS[vals[0].gelMetric]?vals[0].gelMetric:null, cells=metric?_gelValCells(a,im,metric).filter(c=>c.text!=null):[];
+    const pool=cells.map(c=>c.text);
+    const bad=vals.filter(v=>{ if(v.gelSrc){ const c=cells.find(c=>_gelOvFind([v],c.r)); return !c||c.text!==(v.gelText||v.text); }
+      const k=pool.indexOf(String(v.text)); if(k<0) return true; pool.splice(k,1); return false; }).length;
+    if(bad) return `${bad} of the ${vals.length} value${vals.length>1?'s':''} placed on the figure ${bad>1?'do':'does'} not match the analysis now — ▣ Place values on bands again`;
+  }
+  if(boxes.length){
+    const rs=[]; a.lanes.forEach(L=>L.bands.forEach(b=>rs.push({x0:L.x0, x1:L.x1, y0:b.y0, y1:b.y1, yc:b.yc})));
+    const bad=boxes.some(v=>v.gelSrc&&!rs.some(r=>_gelOvFind([v],r)))||boxes.length>rs.length;
+    if(bad) return `the band boxes placed on the figure do not match the bands now — ▭ Place lane/band boxes again`;
+  }
+  // Letters coloured for the blot as it was displayed when they were placed (Invert since?).
+  const auto=vals.filter(v=>v.gelInk&&v.color===v.gelInk);
+  if(auto.length){ const bare=_gelBare(), W=canvasLogicalW||1, H=canvasLogicalH||1;
+    if(bare){ const off=auto.filter(v=>{ const fs=+v.fontSize||12, tw=String(v.text).length*fs*0.58; return _gelInkAt(bare, v.xf*W, v.yf*H, tw, fs).color!==v.color; }).length;
+      if(off*2>auto.length) return `the values placed on the figure have ${auto[0].color==='#ffffff'?'white':'black'} letters, chosen for the blot as it was displayed when they were placed, and are hard to read on it now — ▣ Place values on bands again`; } }
+  return null;
+}
+// What kinds of marks a list of panel-tied annotations holds, in words.
+function _blotMarkKinds(list){
+  const n={}, add=k=>{ n[k]=(n[k]||0)+1; };
+  list.forEach(x=>add(x.splice?'splice marker':x.mw?'MW label':x.gelVal?'densitometry value':x.gelBox?'band box':'lane number'));
+  return _listAnd(Object.keys(n).map(k=>`${n[k]} ${k}${n[k]>1?(k==='band box'?'es':'s'):''}`));
 }
 
 // Methods: one sentence per analysed panel, only for analyses that still match their crop.
@@ -11354,10 +11561,11 @@ function _gelComplianceRow(shown){
     }
     if(!im.gelAnalysis) return;
     const a=im.gelAnalysis, nm=nm0, sat=_gelSatCount(a), part=_gelFlagCount(a,'partial');
-    if(!_gelFresh(im)){ warn=true; notes.push(`${nm}: ${_gelStaleWhy(im)==='image'?'the image was replaced':'the crop changed'} after the analysis — it is stale; re-detect before reporting${annotations.some(x=>x&&x.mw&&x.blotPanel===im.id)?' (its MW labels sit on the old ladder until then)':''}`); return; }
+    if(!_gelFresh(im)){ warn=true; notes.push(`${nm}: ${_gelStaleWhy(im)==='image'?'the image was replaced':'the crop changed'} after the analysis — it is stale; re-detect before reporting${annotations.some(x=>x&&x.mw&&x.blotPanel===im.id)?' (its MW labels sit on the old ladder until then)':''}${(()=>{ const o=_gelOverlayOff(im); return o?'; '+esc(o):''; })()}`); return; }
     if(!a.lanes.length){ warn=true; notes.push(`${nm}: no lanes were found — nothing was measured`); return; }
     if(a.loadingDropped&&!a.loading){ warn=true; notes.push(`${nm}: its ${a.loadingDropped.target?'other target (phospho/total)':'loading control'} was dropped ${a.loadingDropped.by==='lanes'?'when the lanes were edited':'at the re-analysis'} (${esc(a.loadingDropped.why)}) — no normalised values`); }
     { const off=_gelMWOff(im); if(off){ warn=true; notes.push(`${nm}: ${esc(off)}`); } }
+    { const off=_gelOverlayOff(im); if(off){ warn=true; notes.push(`${nm}: ${esc(off)}`); } }
     { const cov=_gelLetterOnLadder(im); if(cov){ warn=true; notes.push(`${nm}: ${esc(cov)}`); } }
     if(sat){ warn=true; notes.push(`${nm}: ${sat} saturated band${sat===1?'':'s'} — clipped, cannot be quantified; re-image at a shorter exposure`); }
     if(part){ warn=true; notes.push(`${nm}: ${part} band${part===1?'':'s'} partly outside the image — not quantified`); }
@@ -23138,7 +23346,9 @@ function _mwLabelsFor(im){
   const txt=annotations.filter(a=>a&&a.type==='text'&&!a.hidden&&_MW_TEXT.test(a.text||''));
   const tagged=txt.filter(a=>a.mw&&a.blotPanel===im.id); if(tagged.length) return tagged;
   const pb=(panelBounds||[]).find(p=>images[p.idx]===im), W=canvasLogicalW||0, H=canvasLogicalH||0;
-  const near=a=>{ if(a.blotPanel===im.id) return true; if(a.blotPanel!=null||!pb||!W||!H) return false;
+  // Never a densitometry value or a lane number the app placed: two values under one lane
+  // are "a column of numbers", and passed a blot with no MW label at all.
+  const near=a=>{ if(a.gelVal||a.laneNo) return false; if(a.blotPanel===im.id) return true; if(a.blotPanel!=null||!pb||!W||!H) return false;
     const x=a.xf*W, y=a.yf*H, m=pb.w*0.6;
     return y>=pb.y-4&&y<=pb.y+pb.h+4&&((x>=pb.x-m&&x<=pb.x+6)||(x>=pb.x+pb.w-6&&x<=pb.x+pb.w+m)); };
   const t=txt.filter(near), tol=Math.max(6,(pb?pb.w:100)*0.1)/(W||1);
@@ -25298,8 +25508,9 @@ async function exportPPTX(){
       // A blot's lane numbers, MW labels and splice marker stay loose shapes, named for
       // the panel they belong to, so they can be found and moved with it.
       const tp=(a.splice||a.blotPanel!=null)?_findPanelById(a.splice?a.splicePanel:a.blotPanel):null;
-      const tn=tp?`Panel ${_rtText(formatLabel(tp.label)||'?')}: `+(a.splice?'splice marker':a.mw?'MW label':'lane number'):'';
+      const tn=tp?`Panel ${_rtText(formatLabel(tp.label)||'?')}: `+(a.splice?'splice marker':a.mw?'MW label':a.gelVal?'densitometry value':a.gelBox?(a.gelSat?'saturated band box':'band box'):'lane number'):'';
       if(tn&&(a.type==='line'||a.type==='arrow')) B.line(x1,y1,x2,y2,col,lw,tn,a.type==='arrow');
+      else if(tn&&a.gelBox&&a.type==='rect') B.shape('rect', Math.min(x1,x2), Math.min(y1,y2), Math.abs(x2-x1), Math.abs(y2-y1), null, col, lw, tn);
       else if(tn&&a.type==='text'){
         const fs=a.fontSize||16, font=_annTextFont(a);
         _pptxTextItem(B, {str:a.text||'', x:x1, y:y1, fs, font, fill:col, align:'left', baseline:'top'}, ptPerPx, tn+' '+_rtText(a.text||'').slice(0,20)); nText++;
@@ -42567,7 +42778,8 @@ function _s1Reasons(im){
   if(annotations.some(a=>a&&a.splice&&a.splicePanel===im.id)) r.push('splice marker');
   // MW labels are named as what they are (a strip with only a ladder's numbers read "lane labels")
   { const A=annotations.filter(a=>a&&a.blotPanel===im.id);
-    if(A.some(a=>!a.mw)) r.push('lane labels'); if(A.some(a=>a.mw)) r.push('MW labels'); }
+    if(A.some(a=>!a.mw&&!a.gelVal&&!a.gelBox)) r.push('lane labels'); if(A.some(a=>a.mw)) r.push('MW labels');
+    if(A.some(a=>a.gelVal)) r.push('densitometry values'); if(A.some(a=>a.gelBox)) r.push('band boxes'); }
   return r;
 }
 function _s1Selected(im){ return typeof im.s1==='boolean' ? im.s1 : _s1Reasons(im).length>0; }
@@ -43309,9 +43521,9 @@ function _batchFurnitureBox(b){
     if(!a||a.hidden||(a.splice?a.splicePanel:a.blotPanel)!==im.id) return;
     const x1=a.xf*Lw, y1=a.yf*Lh, m=(a.width||2)/2+1;
     if(a.type==='text'){ const fs=a.fontSize||16; mc.font=`bold ${fs}px ${gv('label-font')||'system-ui,sans-serif'}`;
-      add(x1-1, y1-1, x1+_rtMeasure(mc,String(a.text||''))+2, y1+fs*1.3, a.mw?'its MW labels':'its lane numbers'); }
+      add(x1-1, y1-1, x1+_rtMeasure(mc,String(a.text||''))+2, y1+fs*1.3, a.mw?'its MW labels':a.gelVal?'its densitometry values':'its lane numbers'); }
     else { const x2=(a.x2f??a.xf)*Lw, y2=(a.y2f??a.yf)*Lh;
-      add(Math.min(x1,x2)-m, Math.min(y1,y2)-m, Math.max(x1,x2)+m, Math.max(y1,y2)+m, a.splice?'its splice marker':'its marks'); }
+      add(Math.min(x1,x2)-m, Math.min(y1,y2)-m, Math.max(x1,x2)+m, Math.max(y1,y2)+m, a.splice?'its splice marker':a.gelBox?'its band boxes':'its marks'); }
   });
   if(!what.size) return null;
   // a little room past the outermost glyph, on the sides that grew
