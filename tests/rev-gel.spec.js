@@ -487,17 +487,19 @@ test('gel-05: values and boxes placed on the figure follow the analysis, in the 
   expect(f0.texts).toEqual(f0.table);
   expect(f0.texts[0]).toBe('1');
   // One label is dragged, another deleted by hand.
-  await page.evaluate(() => { const v = annotations.filter(x => x.gelVal).sort((p, q) => p.gelSrc[0] - q.gelSrc[0]);
-    v[2].xf += 0.01; v[2].yf += 0.02; annotations = annotations.filter(x => x !== v[3]); });
+  const at0 = await page.evaluate(() => { const v = annotations.filter(x => x.gelVal).sort((p, q) => p.gelSrc[0] - q.gelSrc[0]);
+    const was = [v[2].xf, v[2].yf, v[2].text.length];
+    v[2].xf += 0.01; v[2].yf += 0.02; annotations = annotations.filter(x => x !== v[3]); return was; });
   await toasts(page);
   await page.selectOption('#gel-ref', '1');
   const f1 = await onFigure(page, 'relRef'), t1 = await said(page);
   expect(f1.table[1]).toBe('1');
   expect(f1.texts).toEqual(f1.table.slice(0, 3));              // the figure went on printing 1 / 2 / 0.506 / 1.51
   expect(t1).toMatch(/The “÷ reference lane” values placed on panel A were updated \(3\)/);
-  const moved = await page.evaluate(() => { const v = annotations.filter(x => x.gelVal).sort((p, q) => p.gelSrc[0] - q.gelSrc[0])[2]; return [v.xf - v.gelHome[0], v.yf - v.gelHome[1]]; });
-  expect(Math.abs(moved[0] - 0.01)).toBeLessThan(1e-9);         // the dragged label keeps its offset from its band
-  expect(Math.abs(moved[1] - 0.02)).toBeLessThan(1e-9);
+  const at1 = await page.evaluate(() => { const v = annotations.filter(x => x.gelVal).sort((p, q) => p.gelSrc[0] - q.gelSrc[0])[2]; return [v.xf, v.yf, v.text.length]; });
+  expect(at1[2]).toBe(at0[2]);                                  // 0.506 → 0.253: as wide, so it sits where it was dragged to
+  expect(Math.abs(at1[0] - at0[0] - 0.01)).toBeLessThan(1e-9);  // the dragged label keeps its offset from its band
+  expect(Math.abs(at1[1] - at0[1] - 0.02)).toBeLessThan(1e-9);
   // One undo step takes the reference lane and the numbers back together.
   await page.evaluate(() => { undo(); });
   const fu = await onFigure(page, 'relRef');
@@ -713,11 +715,11 @@ test('gel-05: values placed by the earlier build are updated too, and a saved se
     applySession(s2, { silent: true });
     await new Promise(res => { const t = () => (images[0] && images[0].img && images[0].img.complete) ? res() : setTimeout(t, 20); t(); });
     render();
-    const v = annotations.filter(x => x.gelVal).sort((p, q) => p.xf - q.xf); v[0].yf += 0.03;
+    const v = annotations.filter(x => x.gelVal).sort((p, q) => p.xf - q.xf); const y0 = v[0].yf; v[0].yf += 0.03;
     gelSetRefLane(0, 2);
     const im2 = images[0], last = annotations.filter(x => x.gelVal).sort((p, q) => p.xf - q.xf);
     return { opened, now: now.map(x => x.text), want, halo: [...new Set(now.map(x => x.haloColor))], src: now.every(x => Array.isArray(x.gelSrc)),
-      last: last.map(x => x.text), want2: _gelRows(im2.gelAnalysis, im2).map(q => _fmtBarVal(q.relRef)), kept: last[0].yf - last[0].gelHome[1] };
+      last: last.map(x => x.text), want2: _gelRows(im2.gelAnalysis, im2).map(q => _fmtBarVal(q.relRef)), kept: last[0].yf - y0 };
   });
   expect(r.opened[0]).toBe('1');
   expect(r.now).toEqual(r.want);
@@ -872,5 +874,108 @@ test('gel-22, gel-23: the check names the band it tested, its result stays in th
   const L2 = await lin(page);
   expect(L2.good).toBe(true);
   expect(L2.text).toBe('1,2,4,8');
+  expect(errors).toEqual([]);
+});
+
+
+// ── Downstream: key, legend, Methods, package, ⌘K; flips and turns ───────────
+
+test('gel-21: the band boxes\' colours are in the figure key, the legend text and the caption, as the boxes are drawn', async ({ page }) => {
+  const errors = await setup(page);
+  await make(page, { w: 420, h: 240, pol: 'dark', bg: 230, noise: 2,
+    lanes: lanes4(k => [{ y: 60, s: 4, amp: 100 }, { y: 150, s: 4, amp: [60, 120, 30, 320][k] }]) });   // lane 4's lower band is clipped
+  expect(await page.evaluate(() => { runGelAnalysis(0); return _figureKey().length; })).toBe(0);
+  await page.evaluate(() => gelPlaceBoxes(0));
+  const r = await page.evaluate(async () => {
+    const drawn = [...new Set(annotations.filter(a => a.gelBox).map(a => a.color))];
+    const rows = _figureKey().map(k => [k.name, k.color, k.marker, k.fill]);
+    // the standalone key file, and the key placed on the figure, list the same rows in the same colours
+    const svg = new TextDecoder().decode((await _captureDownload(() => doExport('svg', { key: true }))).data);
+    return { drawn, rows, text: _keyText(), svgHasBoth: drawn.every(c => svg.toLowerCase().includes(c)), svgNames: ['Band region measured', 'Saturated band (not quantified)'].every(n => svg.includes(n)), cap: _captionText() };
+  });
+  expect(r.drawn).toEqual(['#f5c542', '#e05d5d']);
+  expect(r.rows).toEqual([['Band region measured', '#f5c542', 'square', 'open'], ['Saturated band (not quantified)', '#e05d5d', 'square', 'open']]);
+  expect(r.text).toBe('Band region measured (yellow, box); Saturated band (not quantified) (red, box).');
+  expect(r.svgHasBoth).toBe(true);
+  expect(r.svgNames).toBe(true);
+  expect(r.cap).toBe('(A) Panel A. Yellow boxes mark the region measured for each band; red boxes mark saturated bands, which were not quantified.');
+  // Recoloured by hand, the key follows the boxes; removed, their rows go.
+  const again = await page.evaluate(() => { annotations.forEach(a => { if (a.gelBox && !a.gelSat) a.color = '#3a7bd5'; }); const k = _figureKey().map(q => q.color); gelRemoveOverlay(0); return { k, after: _figureKey().length }; });
+  expect(again.k).toEqual(['#3a7bd5', '#e05d5d']);
+  expect(again.after).toBe(0);
+  expect(errors).toEqual([]);
+});
+
+test('gel-13: caption, alt text, Methods, the submission package and ⌘K know the values, the boxes, the replicate summary and the lane tools', async ({ page }) => {
+  const errors = await setup(page);
+  const mk = (amps, name) => ({ w: 520, h: 300, pol: 'dark', bg: 230, noise: 2, name,
+    lanes: amps.map((amp, k) => ({ x0: 30 + 100 * k, x1: 80 + 100 * k, bands: [{ y: 80, s: 4, amp }, { y: 200, s: 4, amp: 50 }] })) });
+  await make(page, mk([60, 120, 30, 90, 150], 'rep1.png')); await make(page, mk([66, 110, 33, 99, 150], 'rep2.png'));
+  const zipNames = (bytes) => { const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), out = []; for (let p = 0; p + 30 < bytes.length;) { if (dv.getUint32(p, true) !== 0x04034b50) break;
+    const cs = dv.getUint32(p + 18, true), nl = dv.getUint16(p + 26, true), el = dv.getUint16(p + 28, true); out.push(new TextDecoder().decode(bytes.subarray(p + 30, p + 30 + nl))); p += 30 + nl + el + cs; } return out; };
+  const state = () => page.evaluate(async () => { const cap = await _captureDownload(() => exportSubmissionPackage());
+    return { caption: _captionText(), alt: (() => { sv('caption-out', ''); return _buildStructuralAltText(); })(), methods: _gelMethodsSentences(images.filter(Boolean)).join(' '), zip: cap ? Array.from(cap.data) : [] }; });
+  await page.evaluate(() => { runGelAnalysis(0); runGelAnalysis(1); gelSetRefLane(0, 0); gelSetRefLane(1, 0); });
+  const s0 = await state();
+  expect(s0.methods).not.toMatch(/replicate|printed beneath/);          // nothing is claimed before it is done
+  expect(zipNames(Uint8Array.from(s0.zip)).filter(n => /replicate/.test(n))).toEqual([]);
+  await page.evaluate(() => { gelPlaceValues(0, 'relRef'); gelPlaceBoxes(0); });
+  await toasts(page);
+  expect(await page.evaluate(() => exportGelReplicateCSV(0))).toBe(true);
+  expect(await said(page)).toMatch(/^Replicate summary: 5 lanes × 2 blots \(mean ± SEM\) saved; Methods now states it and the submission package includes it — Panel A: the band at Rf 0\.27/);
+  const s1 = await state();
+  expect(s1.caption).toBe('(A) Panel A. Numbers beneath the bands: band volume relative to the same band in lane 1. Yellow boxes mark the region measured for each band. (B) Panel B.');
+  expect(s1.alt).toMatch(/Panel A has densitometry values printed beneath its bands \(band volume relative to the same band in lane 1\) and boxes around the bands measured\./);
+  expect(s1.methods).toMatch(/The numbers printed beneath the bands in the figure are band volume relative to the same band in lane 1\. Yellow boxes mark the region measured for each band in the figure\./);
+  expect(s1.methods).toMatch(/Band volume relative to lane 1 is reported as mean ± SEM of n = 2 replicate blots \(Panel A, Panel B; Panel A: the band at Rf 0\.27 [^;]*; Panel B: the band at Rf 0\.27 [^)]*\)\); SD is sample \(n − 1\) and SEM = SD\/√n\./);
+  expect(zipNames(Uint8Array.from(s1.zip))).toContain('source-data/panel_A-replicate-densitometry.csv');
+  // The summary no longer holds (blot B is relative to another lane now): Methods and the package drop it.
+  await page.evaluate(() => gelSetRefLane(1, 2));
+  const s2 = await state();
+  expect(s2.methods).not.toMatch(/replicate blots/);
+  expect(zipNames(Uint8Array.from(s2.zip)).filter(n => /replicate/.test(n))).toEqual([]);
+  // ⌘K finds each of the tools by what it does.
+  const found = await page.evaluate(() => { const find = q => CMD_REGISTRY.filter(c => (c.label + ' ' + (c.keys || '') + ' ' + (c.phrases || []).join(' ')).toLowerCase().includes(q)).map(c => c.label);
+    return ['replicate summary', 'linear range', 'dye front', 'place values', 'band boxes', 'split lane', 'merge lane', 'add lane', 'delete lane'].map(q => [q, find(q).filter(l => /^Blot: /.test(l)).length]); });
+  found.forEach(([q, n]) => expect([q, n]).toEqual([q, 1]));
+  expect(errors).toEqual([]);
+});
+
+test('gel-16: flipping or turning a blot carries its values, boxes and lane numbers with it, and a later change of layout does not misplace them', async ({ page }) => {
+  const errors = await setup(page);
+  await make(page, { w: 420, h: 240, pol: 'dark', bg: 230, noise: 2,
+    lanes: lanes4(k => [{ y: 60, s: 4, amp: 100 }, { y: 150, s: 4, amp: [70, 140, 90, 110][k] }]) });
+  await page.evaluate(() => { runGelAnalysis(0); gelSetRefLane(0, 0); gelPlaceValues(0, 'relRef'); gelPlaceBoxes(0); gelPlaceLaneNumbers(0); render(); });
+  // Where every mark is, and — independently of the app's arithmetic — whether each box still has its band in it.
+  const look = () => page.evaluate(() => { render(); const W = canvasLogicalW, H = canvasLogicalH, cv = document.getElementById('fig-canvas'), cx = cv.getContext('2d'), s = cv.width / W;
+    const lum = (x, y) => { const d = cx.getImageData(Math.round(x * s), Math.round(y * s), 1, 1).data; return (d[0] + d[1] + d[2]) / 3; };
+    const boxes = annotations.filter(a => a.gelBox).map(a => [(a.xf + a.x2f) / 2 * W, (a.yf + a.y2f) / 2 * H]);
+    return { n: annotations.length, off: annotations.filter(a => a.xf < 0 || a.xf > 1 || a.yf < 0 || a.yf > 1).length, onBand: boxes.filter(([x, y]) => lum(x, y) < 195).length,
+      pts: annotations.map(a => [a.xf, a.yf, a.x2f == null ? 0 : a.x2f, a.y2f == null ? 0 : a.y2f]),
+      vals: annotations.filter(a => a.gelVal).sort((p, q) => p.gelSrc[0] - q.gelSrc[0] || p.gelSrc[1] - q.gelSrc[1]).map(a => [a.text, Math.round(a.xf * W)]) }; });
+  const p0 = await look();
+  expect(p0).toMatchObject({ n: 20, off: 0, onBand: 8 });
+  await page.locator('[data-fliph]').first().evaluate(el => el.click()); await page.waitForTimeout(300);
+  const p1 = await look();
+  expect(p1.off).toBe(0);                                       // all of them were thrown thousands of px off the canvas
+  expect(p1.onBand).toBe(8);                                    // each box is round its own band of the mirrored picture
+  expect(p1.vals.map(v => v[0])).toEqual(p0.vals.map(v => v[0]));
+  expect(p1.vals[0][1]).toBeGreaterThan(p1.vals[7][1]);         // lane 1's values are on the right now
+  // Flipped back, every mark is where it was.
+  await page.locator('[data-fliph]').first().evaluate(el => el.click()); await page.waitForTimeout(300);
+  const p2 = await look();
+  expect(Math.max(...p2.pts.flat().map((v, i) => Math.abs(v - p0.pts.flat()[i])))).toBeLessThan(1e-6);
+  // A quarter turn: on the canvas, each box round its band.
+  await page.locator('[data-rot="cw"]').first().evaluate(el => el.click()); await page.waitForTimeout(300);
+  const p3 = await look();
+  expect(p3.off).toBe(0);
+  expect(p3.onBand).toBe(8);
+  await page.evaluate(() => undo()); await page.waitForTimeout(200);
+  // The layout changes after the values were placed, then the analysis: each value is put under its band where the band is now.
+  const under = await page.evaluate(() => { sv('m-left', 90); sv('m-top', 60); onLayoutChange(); render(); gelSetRefLane(0, 1);
+    const M = _gelFigMap(0), a = images[0].gelAnalysis;
+    return Math.max(...annotations.filter(x => x.gelVal).map(x => { const tw = x.text.length * x.fontSize * 0.58; return Math.max(Math.abs(x.xf * M.W + tw / 2 - M.fx(x.gelAt[0])), Math.abs(x.yf * M.H - 3 - M.fy(x.gelAt[1]))); })); });
+  expect(under).toBeLessThan(0.75);
+  expect((await look()).onBand).toBe(8);
   expect(errors).toEqual([]);
 });

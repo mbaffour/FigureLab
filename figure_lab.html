@@ -5461,6 +5461,14 @@ const CMD_REGISTRY=[
   {label:'Lane table — the +/− condition matrix over or under a blot…', keys:'lane table condition table conditions plus minus +/- treatment matrix sample key blot labels lanes gel western iptg phage moi dose', run:()=>openLaneTable()},
   {label:'Label rows & columns of a picture — spot assay, host-range matrix, plate…', keys:'row labels column labels label rows columns names spot assay spot titre titer host range matrix dilution dilutions tenfold serial strains phages plate wells multi-well multiwell 96 grid efficiency of plating eop plaque assay drop', phrases:['row labels','row names','column names','label rows','label columns','spot assay','spot titre','spot titer','host range','dilution','dilutions','dilution series'], run:()=>openGridLabels()},
   {label:'Estimate molecular weight from the ladder (kDa)', keys:'molecular weight kda mw ladder marker size estimate band gel blot western', run:()=>openGelAnalysis()},
+  // The newer tools of the lane dialog, each findable by what it does (they open the dialog,
+  // where the control is).
+  {label:'Blot: print densitometry values beneath the bands (▣ Place values on bands)…', keys:'place values on bands print numbers fold change value overlay densitometry quantification label bands blot gel western', phrases:['place values','values on bands'], run:()=>openGelAnalysis()},
+  {label:'Blot: draw boxes round the measured bands (▭ Place lane/band boxes)…', keys:'band boxes place boxes lane boxes measured region rectangle outline overlay saturated red box blot gel western', phrases:['band boxes','place boxes'], run:()=>openGelAnalysis()},
+  {label:'Blot: Rf anchors — measure Rf from the well to the dye front…', keys:'rf anchor anchors well dye front retention factor relative mobility migration standard rf blot gel tlc', phrases:['dye front','rf anchor'], run:()=>openGelAnalysis()},
+  {label:'Blot: replicate summary across blots — n, mean, SD, SEM (⬇ Replicate summary CSV)…', keys:'replicate replicates summary mean sd sem cv n biological technical blots densitometry statistics csv western', phrases:['replicate summary'], run:()=>openGelAnalysis()},
+  {label:'Blot: check the linear range on a dilution series (⟂ Check linear range)…', keys:'linear range linearity dilution series loads saturation saturating proportional dynamic range r2 blot gel western densitometry', phrases:['linear range','dilution series'], run:()=>openGelAnalysis()},
+  {label:'Blot: add, split, merge or delete a lane by hand…', keys:'add lane split lane merge lane merge lanes delete lane remove lane lane edit lanes by hand manual lane blot gel western', phrases:['split lane','merge lanes','merge lane','add lane','delete lane'], run:()=>openGelAnalysis()},
   {label:'Duplicate-panel check',    keys:'duplicate reuse identical panel integrity proofig imagetwin plagiarism', run:()=>runDuplicateScan()},
   {label:'Check against other figures (image reuse)', keys:'duplicate duplication reuse reused image integrity proofig imagetwin across figures other figures same image paper manuscript compare figures copied micrograph blot', run:()=>openCrossFigureCheck()},
   {label:'Sort panels by filename',   keys:'sort name natural order panels',  run:()=>sortImagesByName()},
@@ -10442,6 +10450,7 @@ function runGelAnalysis(idx,opts){
         a.rfAnchor={well:an.well, front:an.front, v:2}; rfNote=`the Rf anchors stay on the same rows of the picture (the well is at ${pc(an.well)} and the dye front at ${pc(an.front)} of the new crop)`; }
       else { rfLost=true; rfNote=`the Rf anchors (well and dye front) were set on the old ${moved==='image'?'image':'crop'} and are not carried over — Rf is crop-relative again: set them again under Rf anchor`; } }
   }
+  if(prev&&prev.replicate) a.replicate=prev.replicate;
   _gelApplyLadder(a);
   const kept=_gelReapplyEdits(a, prev, im);
   { const ctx=_gelCtx(im,a);
@@ -11306,8 +11315,15 @@ function _gelValBuild(im, a, M, metric, old, prev, bare){
     if(!o&&!whole&&_gelOvInPrev(prev,r)) return;
     const fs=(o&&+o.fontSize)||12, tw=c.text.length*fs*0.58;
     const hx=(M.fx((r.x0+r.x1)/2)-tw/2)/M.W, hy=(M.fy(r.y1)+3)/M.H;      // under the band's lower edge
-    const m={type:'text', xf:hx+(o&&o.gelHome?o.xf-o.gelHome[0]:0), yf:hy+(o&&o.gelHome?o.yf-o.gelHome[1]:0), text:c.text, fontSize:fs,
-      color:'#000000', halo:!(o&&o.halo===false), blotPanel:im.id, gelVal:true, gelMetric:metric, gelSrc:_gelOvSrc(r), gelHome:[hx,hy], gelText:c.text};
+    // A label that was dragged keeps its offset from its band. The offset is taken against
+    // where its band is on the figure now (gelAt: the band's anchor in the picture), since
+    // the label has followed its panel through any change of layout since it was placed.
+    let nx=0, ny=0;
+    if(o&&o.gelAt){ const tw0=String(o.text).length*((+o.fontSize)||12)*0.58;
+      nx=o.xf-(M.fx(o.gelAt[0])-tw0/2)/M.W; ny=o.yf-(M.fy(o.gelAt[1])+3)/M.H;
+      if(Math.abs(nx*M.W)<0.75&&Math.abs(ny*M.H)<0.75) nx=ny=0; }
+    const m={type:'text', xf:hx+nx, yf:hy+ny, text:c.text, fontSize:fs,
+      color:'#000000', halo:!(o&&o.halo===false), blotPanel:im.id, gelVal:true, gelMetric:metric, gelSrc:_gelOvSrc(r), gelAt:[(r.x0+r.x1)/2, r.y1], gelText:c.text};
     if(o&&o.bold!=null) m.bold=o.bold;
     if(o&&o.gelInk&&o.color!==o.gelInk){ m.color=o.color; if(o.haloColor) m.haloColor=o.haloColor; m.gelInk=o.gelInk; }
     else { const ink=_gelInkAt(bare, m.xf*M.W, m.yf*M.H, tw, fs); m.color=ink.color; m.haloColor=ink.halo; m.gelInk=ink.color; }
@@ -11318,6 +11334,33 @@ function _gelValBuild(im, a, M, metric, old, prev, bare){
 }
 // The band boxes: the measured region of each band, a saturated one in its own colour.
 const GEL_BOX='#f5c542', GEL_BOX_SAT='#e05d5d';
+// Is a box the box of a saturated band? (Boxes drawn by the earlier build carry no tag.)
+function _gelBoxSat(b){ return b.gelSat!=null?!!b.gelSat:String(b.color||'').toLowerCase()===GEL_BOX_SAT; }
+// What the numbers printed beneath a blot's bands are, in words — for the legend and Methods.
+function _gelValWords(a, metric){
+  const lc=()=>_gelLoadMode(a)==='total'?`total protein in ${_gelLcPhrase(a)}`:_gelLoadTarget(a)?`the same lane’s ${_gelTargetName(a)} signal (a phospho/total ratio)`:`the loading control in ${_gelLcPhrase(a)}`;
+  return metric==='volume'?'band volume (background-subtracted integrated signal, arbitrary units)'
+    :metric==='pctLane'?'each band as a percentage of its lane’s total band signal'
+    :metric==='kda'?'apparent molecular weight in kDa, estimated from the ladder'
+    :metric==='relRef'&&a.refLane!=null?`band volume relative to the same band in lane ${a.refLane+1}`
+    :metric==='normLC'&&a.loading?`band volume divided by ${lc()}`
+    :metric==='normLCRef'&&a.loading&&a.refLane!=null?`band volume divided by ${lc()}, relative to lane ${a.refLane+1}`
+    :'';
+}
+// The values and boxes placed on a blot, for its sentence of the figure legend: what the
+// numbers are and what the boxes mark. Nothing for an analysis that is out of date.
+function _gelOverlayWords(im){
+  const a=im&&im.gelAnalysis; if(!a||im.id==null||!_gelFresh(im)) return {vals:'', boxes:''};
+  const vals=annotations.filter(x=>x&&x.gelVal&&x.blotPanel===im.id&&!x.hidden), boxes=annotations.filter(x=>x&&x.gelBox&&x.blotPanel===im.id&&!x.hidden);
+  const w=vals.length?_gelValWords(a, vals[0].gelMetric):'';
+  const sat=boxes.filter(_gelBoxSat), ok=boxes.filter(b=>!_gelBoxSat(b));
+  const cw=L=>{ const c=[...new Set(L.map(b=>_colourName(b.color||GEL_BOX)))]; return c.length===1?c[0]+' ':''; };
+  return {vals:w, boxes:!boxes.length?'':ok.length?`${_ucFirst(cw(ok))}boxes mark the region measured for each band`.replace(/^B/,'B')+(sat.length?`; ${cw(sat)}boxes mark saturated bands, which were not quantified`:''):`${_ucFirst(cw(sat))}boxes mark saturated bands, which were not quantified`};
+}
+function _gelCapClause(im){
+  const w=_gelOverlayWords(im);
+  return [w.vals?`Numbers beneath the bands: ${w.vals}.`:'', w.boxes?`${w.boxes}.`:''].filter(Boolean).join(' ');
+}
 function _gelBoxBuild(im, a, M, old, prev){
   const whole=_gelOvWhole(old), marks=[]; let full=0;
   // A colour given to every box of a kind by hand is kept for that kind.
@@ -11400,7 +11443,7 @@ function _gelOverlaySync(im, prev, a, said){
   const M=a.lanes.length?_gelFigMap(images.indexOf(im)):null;
   if(a.lanes.length&&!M){
     annotations=annotations.map(x=>(vals.includes(x)||boxes.includes(x))&&!x.gelStale?{...x, gelStale:true}:x);
-    said.warn=true; said.push(`the values and boxes placed on ${who} could not be updated (the panel is not on the canvas) and are marked out of date — place them again`); return; }
+    said.warn=true; said.push(`the values and boxes placed on ${who} could not be updated (the panel is turned, mirrored or not on the canvas) and are marked out of date — place them again once it is upright`); return; }
   const f=v=>(+v||0).toFixed(5), sig=m=>[m.type, m.text||'', f(m.xf), f(m.yf), f(m.x2f), f(m.y2f), m.color, m.haloColor||'', m.gelStale?'S':''].join('|');
   const same=(A,B)=>A.length===B.length&&A.map(sig).sort().join('\n')===B.map(sig).sort().join('\n');
   let nv=null, nb=null;
@@ -11525,6 +11568,12 @@ function _gelMethodsSentences(P){
     if(cut) s+=` ${cut} band${cut===1?' was':'s were'} cut by the crop edge and ${cut===1?'was':'were'} not quantified.`;
     if(el.length) s+=` In lane${el.length>1?'s':''} ${_listAnd(el)}, signal on the crop's edge rows (a band cut by the crop, or the strip above a well) was not measured.`;
     if(ov) s+=` ${ov} band${ov===1?'':'s'} overlapping a neighbour ${ov===1?'was':'were'} under-measured by the valley-to-valley background and ${ov===1?'was':'were'} excluded from ratios.`;
+    { const w=_gelOverlayWords(im);
+      if(w.vals) s+=` The numbers printed beneath the bands in the figure are ${w.vals}.`;
+      if(w.boxes) s+=` ${w.boxes} in the figure.`; }
+    // Replicate statistics are claimed only for a summary that was exported and that the
+    // blots still give (the same blots, the same normalisation, the same band).
+    { const S=_gelReplicateKept(im); if(S) s+=' '+_gelReplicateMethodsSentence(S); }
     out.push(s);
   });
   return out;
@@ -14870,6 +14919,9 @@ function render(targetCanvas, exportScale, opts){
           // otherwise by source pixel (frame pixel for a tilted crop), so a re-crop is followed too.
           if(_plot||_rad||im.flipH||im.flipV) _pinG.set(im.id, _pinGeo(px,py,apw,aph, ox,oy,ow,oh, 0,0,1,1));
           else { const _g=_cd.rotated&&_cd.geom?_cd.geom:_cd; _pinG.set(im.id, _pinGeo(px,py,apw,aph, dx,dy,dw,dh, _g.sx,_g.sy,_g.sw,_g.sh)); }
+          // How the picture is turned and flipped in its box, and its size before the turn:
+          // a mark on it is carried through a flip or a turn by these (see _annTurn).
+          if(!_plot) _pinG.get(im.id).o={rad:_rad, fx:im.flipH?-1:1, fy:im.flipV?-1:1, pw:dw, ph:dh};
         }
         if(!_noBg){ ctx.fillStyle=bgColor; ctx.fillRect(px,py,apw,aph); }
         // An imported SVG the SVG export writes as vector: its picture is left out of the
@@ -19033,6 +19085,12 @@ function _figureKey(){
     if(im.type==='chart'){ if(im.chart) _keyChartRows(im, add); }
     else if(im.type==='genemap'){ if(im.map) _keyGenemapRows(im, add); }
     else _keyImageRows(im, add); });
+  // Band boxes placed from a lane analysis (▭ Place lane/band boxes): what each colour of
+  // box marks, in the colours the boxes are drawn in now — the reader had nothing to
+  // decode the yellow and the red with.
+  if(layoutMode!=='freeform'){ const shown=new Set(_figurePanels().map(im=>im&&im.id));
+    annotations.forEach(a=>{ if(!a||!a.gelBox||a.hidden||!shown.has(a.blotPanel)) return;
+      add({name:_gelBoxSat(a)?'Saturated band (not quantified)':'Band region measured', kind:'gelbox', color:a.color||GEL_BOX, marker:'square', fill:'open', stroke:a.color||GEL_BOX, strokeW:1.5, desc:'box'}); }); }
   // Samples in the order the chart reordered last draws them (↑↓ in Names & colours); the
   // key kept the order the samples were first seen in (charts5-10).
   { const oc=_allCharts().filter(el=>el&&el.chart&&Array.isArray(el.chart.order)&&el.chart.order.length&&(layoutMode==='freeform'?freeformElements.includes(el):_figurePanels().includes(el)))
@@ -21503,9 +21561,32 @@ function _annRefPt(a, P, W, H){
 function _pinGeo(x,y,w,h, dx,dy,dw,dh, sx,sy,sw,sh){ return {x,y,w,h,dx,dy,dw,dh,sx,sy,sw,sh}; }
 function _geoSame(a,b){
   if(!a||!b) return false;
+  if(a.o&&b.o&&_geoTurned(a.o,b.o)) return false;
   for(const k of ['dx','dy','dw','dh','sx','sy','sw','sh']) if(Math.abs((a[k]||0)-(b[k]||0))>1e-6) return false;
   return true;
 }
+// A picture's orientation in its box: {rad, fx, fy, pw, ph}. A geometry saved before it
+// was recorded has none; an unturned one is read from its box.
+const _geoUnit=g=>g.sx===0&&g.sy===0&&g.sw===1&&g.sh===1;
+function _geoO(g){ return !g?null:g.o?g.o:_geoUnit(g)?null:{rad:0, fx:1, fy:1, pw:g.dw, ph:g.dh}; }
+function _geoTurned(A,B){ return !!(A&&B&&(Math.abs(A.rad-B.rad)>1e-9||A.fx!==B.fx||A.fy!==B.fy)); }
+// A mark on a picture that was flipped or turned since the mark was pinned: each of its
+// points stays on the same point of the picture (the old flip and turn undone, the new
+// ones applied — flip first, then turn, as the picture is drawn). A text stays upright and
+// keeps its middle there. These marks used to be read in source pixels against a box now
+// measured as a unit square, and landed thousands of pixels off the canvas.
+function _annTurn(a, P, pin, g, o0, o1, W, H){
+  const c0=[pin.g.dx+pin.g.dw/2, pin.g.dy+pin.g.dh/2], c1=[g.dx+g.dw/2, g.dy+g.dh/2];
+  const map=(x,y)=>{ const dx=x-c0[0], dy=y-c0[1], c=Math.cos(o0.rad), s=Math.sin(o0.rad);
+    const ux=(dx*c+dy*s)*o0.fx/(o0.pw||1), uy=(-dx*s+dy*c)*o0.fy/(o0.ph||1);      // where on the picture, as a fraction from its middle
+    const vx=ux*(o1.pw||1)*o1.fx, vy=uy*(o1.ph||1)*o1.fy, C=Math.cos(o1.rad), S=Math.sin(o1.rad);
+    return [c1[0]+vx*C-vy*S, c1[1]+vx*S+vy*C]; };
+  if(a.type==='text'&&P.length===1){
+    const mc=_rtMc(); mc.font=_annTextFont(a); const tw=_rtMeasure(mc,String(a.text||'')), th=a.fontSize||16;
+    const q=map(P[0][0]*pin.W+tw/2, P[0][1]*pin.H+th/2); return [[(q[0]-tw/2)/W, (q[1]-th/2)/H]]; }
+  return P.map(([x,y])=>{ const q=map(x*pin.W, y*pin.H); return [q[0]/W, q[1]/H]; });
+}
+const _ANN_TURNS=new Set(['line','arrow','rect','ellipse','ruler','counter','spotlight','text']);
 // A figure point against geometry g → [source coord, overshoot past the picture's edge] per axis.
 function _geoTo(g, px, py){
   const cx=Math.max(g.dx, Math.min(g.dx+g.dw, px)), cy=Math.max(g.dy, Math.min(g.dy+g.dh, py));
@@ -21565,7 +21646,12 @@ function _annFollow(mode, geo, W, H, ready){
       if(mode!=='ff'){ a.pin={...pin, W, H}; continue; }  // grid: a free mark scales with the figure, as before
       N=P.map(([x,y])=>[x*pin.W/W, y*pin.H/H]);           // freeform: it keeps its place on the canvas
     } else {
-      N=P.map(([x,y])=>{ const q=_geoFrom(g, _geoTo(pin.g, x*pin.W, y*pin.H)); return [q[0]/W, q[1]/H]; });
+      const o0=_geoO(pin.g), o1=_geoO(g);
+      if(_geoTurned(o0,o1)&&_ANN_TURNS.has(a.type)) N=_annTurn(a, P, pin, g, o0, o1, W, H);
+      // One box measured in source pixels, the other as a unit square (the panel flipped or
+      // turned): the two cannot be chained — the mark keeps its place as a fraction of the box.
+      else if(_geoUnit(pin.g)!==_geoUnit(g)) N=P.map(([x,y])=>[(g.dx+(x*pin.W-pin.g.dx)/(pin.g.dw||1)*g.dw)/W, (g.dy+(y*pin.H-pin.g.dy)/(pin.g.dh||1)*g.dh)/H]);
+      else N=P.map(([x,y])=>{ const q=_geoFrom(g, _geoTo(pin.g, x*pin.W, y*pin.H)); return [q[0]/W, q[1]/H]; });
     }
     a.xf=N[0][0]; a.yf=N[0][1];
     if(N.length>1){ a.x2f=N[1][0]; a.y2f=N[1][1]; }
@@ -25080,6 +25166,9 @@ async function exportSubmissionPackage(opts){
         const cx=_gelCtx(im,im.gelAnalysis);
         if(!cx.error) files.push({name:`source-data/panel_${tag}-lane-profiles.csv`, data:gelProfileCSV(gi_)});
       }catch(e){ _captureSkips.push({label:`densitometry CSV for panel ${tag}`, why:e&&e.message||String(e)}); }
+      // The replicate summary exported from this blot, while the blots still give it.
+      try{ const S=_gelReplicateKept(im); if(S) files.push({name:`source-data/panel_${tag}-replicate-densitometry.csv`, data:_gelReplicateCSV(S)}); }
+      catch(e){ _captureSkips.push({label:`replicate summary for panel ${tag}`, why:e&&e.message||String(e)}); }
     }
     // The counts and ruler lengths measured on the figure's pictures: they were only in the
     // repro log, out-of-date ones included (phage4-08). An out-of-date measurement is left
@@ -28503,6 +28592,8 @@ function _captionText(){
     // plaque count and size reach the legend, not only the repro log (phage4-08). A count
     // made on a picture since replaced is never stated (phage4-02).
     { const mc=_capMeasureClause(im); if(mc) s+=` ${mc}`; }
+    // Densitometry values and band boxes placed on a blot: what the numbers are, what the boxes mark.
+    { const gc=_isDataPanel(im)?'':_gelCapClause(im); if(gc) s+=` ${gc}`; }
     // The metadata note (plate number, date, lab-book page) goes to metadata.csv and
     // PANEL_HISTORY, not the legend: it used to be appended here, and so reached the alt
     // text and the SVG <desc>. The caption note is the field for the legend.
@@ -28850,6 +28941,10 @@ function _buildStructuralAltText(){
   const ai=_aiGeneratedCount();
   if(ai) parts.push(`${ai} element${ai!==1?'s are':' is'} an AI-generated schematic.`);
   const cap=(gv('caption-out')||'').trim();
+  // Numbers and boxes drawn on a blot are part of what the figure shows (the caption, when
+  // there is one, says what they are).
+  if(!cap){ const G=items.filter(it=>!_isDataPanel(it.im)).map(it=>{ const w=_gelOverlayWords(it.im); return (w.vals||w.boxes)?`${it.letter?`Panel ${it.letter}`:'One blot'} has ${[w.vals?`densitometry values printed beneath its bands (${w.vals})`:'', w.boxes?'boxes around the bands measured':''].filter(Boolean).join(' and ')}`:''; }).filter(Boolean);
+    if(G.length) parts.push(G.join('; ')+'.'); }
   if(cap) parts.push('Caption, shortened: '+_altCaptionSummary(cap));
   else { let ca=''; try{ ca=_crvAlt(); }catch(e){} if(ca) parts.push(ca); }   // the caption, when there is one, gives each EC50
   return _capWords(parts.join(' '), 250) || 'A scientific figure.';
@@ -36240,7 +36335,34 @@ function _gelReplicateSummary(idx){
 // One Methods sentence for a replicate summary, or '' when there is only one blot.
 function _gelReplicateMethodsSentence(S){
   if(!S||S.error||S.nPanels<2) return '';
-  return `${S.metricLabel} is reported as mean ± SEM of n = ${S.nPanels} replicate blots (${S.panels.join(', ')}); SD is sample (n − 1) and SEM = SD/√n.`;
+  return `${S.metricLabel} is reported as mean ± SEM of n = ${S.nPanels} replicate blots (${S.panels.join(', ')}; ${S.bands.join('; ')}); SD is sample (n − 1) and SEM = SD/√n.`;
+}
+// The replicate summary exported from this blot, when the blots still give the same one:
+// the same panels and the same metric. Null otherwise — Methods and the package say nothing
+// of a summary that no longer exists.
+function _gelReplicateKept(im){
+  const a=im&&im.gelAnalysis, R=a&&a.replicate; if(!R||!Array.isArray(R.ids)) return null;
+  let S; try{ S=_gelReplicateSummary(images.indexOf(im)); }catch(e){ return null; }
+  if(!S||S.error||S.nPanels<2||S.metric!==R.metric||S.ids.length!==R.ids.length||S.ids.some((id,i)=>id!==R.ids[i])) return null;
+  return S;
+}
+// The replicate summary as a CSV text.
+function _gelReplicateCSV(S){
+  const fmt=v=>v==null||!isFinite(v)?'':String(+(+v).toPrecision(6));
+  const header=[
+    '# FigureLab replicate summary of blot densitometry',
+    `# Metric: ${S.metricLabel}${S.raw?' — raw volumes (no reference lane or loading control; replicate blots may not be on one scale)':''}`,
+    `# Replicates (n = ${S.nPanels}): ${S.panels.join(', ')}`,
+    // Which band each replicate's column is — the file used to leave it out.
+    `# Band: ${S.bands.join('; ')}`,
+    ...S.caution.map(c=>`# WARNING: ${c}`),
+    '# One row per lane (condition); each replicate column is one analysed blot. mean, SD and SEM are across the replicate blots; SD is sample (n − 1); SEM = SD/√n; CV = SD/|mean|.',
+    S.left.length?`# Left out (not replicates of this blot): ${S.left.join('; ')}`:null,
+  ].filter(Boolean);
+  const cols=['lane','n','mean','SD','SEM','CV',...S.panels.map((p,i)=>`rep${i+1}_${String(p).replace(/[,\n]/g,' ')}`)];
+  const rows=S.conds.map(c=>[JSON.stringify(c.name), c.n, fmt(c.mean), fmt(c.sd), fmt(c.sem),
+    c.cv==null?'':(+(c.cv*100).toPrecision(3))+'%', ...c.cells.map(fmt)].join(','));
+  return header.join('\n')+'\n'+cols.join(',')+'\n'+rows.join('\n');
 }
 // ── Linear-range / dilution-series check (extra) ────────────────────────────
 // Densitometry is only trustworthy where signal is proportional to amount; a saturated
@@ -36345,24 +36467,15 @@ function exportGelReplicateCSV(idx){
   const S=_gelReplicateSummary(idx);
   if(S.error){ toast('Cannot summarise replicates: '+S.error,'warn'); return false; }
   if(S.nPanels<2){ toast(`A replicate summary needs at least 2 analysed blots with the same lanes and normalisation; ${S.left.length?`only ${S.panels[0]} qualifies — left out: ${S.left.join('; ')}`:'this figure has 1. Analyse each replicate blot, then try again'}`,'warn'); return false; }
-  const fmt=v=>v==null||!isFinite(v)?'':String(+(+v).toPrecision(6));
-  const header=[
-    '# FigureLab replicate summary of blot densitometry',
-    `# Metric: ${S.metricLabel}${S.raw?' — raw volumes (no reference lane or loading control; replicate blots may not be on one scale)':''}`,
-    `# Replicates (n = ${S.nPanels}): ${S.panels.join(', ')}`,
-    // Which band each replicate's column is — the file used to leave it out.
-    `# Band: ${S.bands.join('; ')}`,
-    ...S.caution.map(c=>`# WARNING: ${c}`),
-    '# One row per lane (condition); each replicate column is one analysed blot. mean, SD and SEM are across the replicate blots; SD is sample (n − 1); SEM = SD/√n; CV = SD/|mean|.',
-    S.left.length?`# Left out (not replicates of this blot): ${S.left.join('; ')}`:null,
-  ].filter(Boolean);
-  const cols=['lane','n','mean','SD','SEM','CV',...S.panels.map((p,i)=>`rep${i+1}_${String(p).replace(/[,\n]/g,' ')}`)];
-  const rows=S.conds.map(c=>[JSON.stringify(c.name), c.n, fmt(c.mean), fmt(c.sd), fmt(c.sem),
-    c.cv==null?'':(+(c.cv*100).toPrecision(3))+'%', ...c.cells.map(fmt)].join(','));
   const name=(gv('export-name').trim()||'figure')+'-replicate-densitometry.csv';
-  dl(blobUrl(header.join('\n')+'\n'+cols.join(',')+'\n'+rows.join('\n')), name);
+  dl(blobUrl(_gelReplicateCSV(S)), name);
+  // That a summary was made from this blot, and of which blots, is kept with its analysis
+  // (a copy, not an edit: an undo snapshot may hold the old object), so Methods can state
+  // the replicate statistics and the submission package carry the file — while it holds.
+  { const me=images[_gelPanelIdx(idx)]; if(me&&me.gelAnalysis) me.gelAnalysis={...me.gelAnalysis, replicate:{ids:S.ids.slice(), metric:S.metric}}; }
+  if(typeof _scheduleGenSync==='function') _scheduleGenSync();
   logAction('gelReplicateCSV',{panels:S.nPanels,metric:S.metric});
-  toast(`Replicate summary: ${S.conds.length} lanes × ${S.nPanels} blots (mean ± SEM) saved — ${S.bands.join('; ')}${S.left.length?`; left out: ${S.left.join('; ')}`:''}${S.caution.length?`; ⚠ ${S.caution.join('; ')}`:''}`, S.left.length||S.caution.length?'warn':'ok');
+  toast(`Replicate summary: ${S.conds.length} lanes × ${S.nPanels} blots (mean ± SEM) saved; Methods now states it and the submission package includes it — ${S.bands.join('; ')}${S.left.length?`; left out: ${S.left.join('; ')}`:''}${S.caution.length?`; ⚠ ${S.caution.join('; ')}`:''}`, S.left.length||S.caution.length?'warn':'ok');
   return true;
 }
 // A link's series names by panel id. A link saved before they were kept takes them from
