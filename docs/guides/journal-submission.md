@@ -254,7 +254,7 @@ Reviewers ask for a panel swapped, a sample renamed, another journal or another 
 |---|---|
 | **Printed height** fails | You widened the figure after the preset: click **Set … mm** on the row, or use fewer rows. |
 | **Legend key on the figure** warns | A key you dragged covers something: click **Move to free space**, or pick a place in **Export › Legend key › Where**. |
-| The key lists only some panels | It keys colour: channels, chart series and gene-map features. A blot or an RGB photo has no key row, even when its file name names a channel (`A549_PA14-GFP_63x.png`); type its channel in **⚙ › Channel** if it should have one. |
+| The key lists only some panels | It keys colour: channels, chart series and gene-map features, and the band boxes placed on a blot ("Band region measured", "Saturated band (not quantified)"; [Western blot, task 12](western-blot.md#values-and-boxes-drawn-on-the-blot)). A blot or an RGB photo has no key row of its own, an RGB photo not even when its file name names a channel (`A549_PA14-GFP_63x.png`); type its channel in **⚙ › Channel** if it should have one. A greyscale blot whose file name holds a channel word (`GFP_blot_rep1.tif`) is read as that channel and does get a row, "GFP (greyscale)". |
 | The caption shows ⚠ out of date | Click **✦ Regenerate** (replaces your edits) or **Keep mine**. |
 | **Export format** reads ℹ "not checked — the figure changed after it was last exported" | The file you saved shows an earlier version. Click the row's **Save as …** button (or the toolbar's format) and save again. |
 | ⌘K **Check against …** did not change the target journal | It reports only. Click **Switch the target to …** in the report to change it. |
