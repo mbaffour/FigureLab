@@ -10332,7 +10332,8 @@ function _gelLaneNote(a){
 function _gelPanelIdx(idx){
   if(idx!=null&&images[idx]) return idx;
   if(typeof idx==='number'&&idx<0) return -1;      // the dialog's panel is gone: never fall back to another
-  if(selectedPanel>=0&&_blotLike(images[selectedPanel])) return selectedPanel;
+  // the panel being worked on, by the rule every panel command shares (_pickedPanelIdx)
+  { const p=_pickedPanelIdx(); if(p>=0&&_blotLike(images[p])) return p; }
   return images.findIndex(_blotLike);
 }
 // ── Which panel a panel command acts on (⌘K, the Check buttons) ──
@@ -10344,6 +10345,21 @@ function _gelPanelIdx(idx){
 // 21 saturated bands (blot3-02, phage2-10).
 let _lastPickedPanelId=null;
 function _notePanelPick(idx){ const im=images[idx]; if(im&&im.id!=null) _lastPickedPanelId=im.id; }
+// A figure mark that belongs to a panel — a lane number, MW label, densitometry value or
+// band box (blotPanel), a splice marker, a ruler, a mark pinned to a panel — is that panel's
+// furniture, like its letter, lane table and scale bar: selecting it picks its panel, as a
+// click on those does. It selected the mark alone, so "click strip B, click a band box of
+// strip A, ⌘K densitometry" opened B's analysis over A's bands. The mark's own panel, not
+// the one under the pointer: a value can hang below its strip, over a neighbour's cell.
+// One rule, applied where a figure mark is selected (the canvas in both layouts, the
+// Annotations list); a panel picked afterwards replaces it, as any later pick does.
+const _ANN_PANEL_KEYS=['blotPanel','splicePanel','rulerPanel','pinTo'];
+function _markPanelIdx(a){
+  if(!a) return -1;
+  for(const k of _ANN_PANEL_KEYS){ const v=a[k]; if(v==null) continue; const i=images.findIndex(im=>im&&im.id===v); if(i>=0) return i; }
+  return -1;
+}
+function _pickMarkPanel(a){ const i=_markPanelIdx(a); if(i<0) return false; selectedPanel=i; _notePanelPick(i); return true; }
 function _pickedPanelIdx(){
   if(selectedPanel>=0&&images[selectedPanel]) return selectedPanel;
   if(_lastPickedPanelId!=null){ const i=images.findIndex(im=>im&&im.id===_lastPickedPanelId); if(i>=0) return i; }
@@ -11696,6 +11712,10 @@ function _gelGone(){
   return true;
 }
 function closeGelAnalysis(){ const m=document.getElementById('gel-modal-bg'); if(m) m.remove(); _gelUI=null; }
+// The dialog's title names the panel it shows, and is written again each time the dialog
+// is drawn (_gelRenderModal): an undo or redo under the open dialog can change the panel's
+// letter, and the title is the only thing that says whose lanes these are.
+function _gelDialogTitle(im){ const L=_rtText(formatLabel(im&&im.label)); return '⫼ Lanes & bands — '+(L?'panel '+L:_panelWho(im)); }
 function openGelAnalysis(idx){
   if(idx==null) return _withBlotPanel('lanes & bands', i=>openGelAnalysis(i));
   idx=_gelPanelIdx(idx);
@@ -11706,11 +11726,10 @@ function openGelAnalysis(idx){
   closeGelAnalysis();
   _gelUI={id:im.id, get idx(){ const id=this.id; return images.findIndex(p=>p&&p.id===id); }, k:1, sel:null, drag:null, lane:0, pdrag:null, prof:null};
   const m=document.createElement('div'); m.id='gel-modal-bg'; m.className='modal-bg open';
-  const lab=_rtText(formatLabel(im.label))||String(idx+1);
   const others=images.map((p,i)=>(p&&i!==idx&&!_gelRefusal(p))?`<option value="${i}">${(()=>{ const L=_rtText(formatLabel(p.label)); return L?'panel '+esc(L):esc(_panelWho(p)); })()}</option>`:'').join('');
   m.innerHTML=`<div class="modal" style="max-width:1000px;width:96vw">
     <button class="modal-close" onclick="closeGelAnalysis()" aria-label="Close" title="Close (Esc)">×</button>
-    <h3>⫼ Lanes &amp; bands — ${esc(_rtText(formatLabel(im.label))?'panel '+lab:_panelWho(im))}</h3>
+    <h3 id="gel-title">${esc(_gelDialogTitle(im))}</h3>
     <p style="font-size:11px;color:var(--muted);margin-bottom:6px">Measured on the original pixels inside the crop — display adjustments do not change a number.
       Drag a lane edge to move it · click an empty part of a lane to add a band · click a band, then Delete, to remove it · on the lane profile, drag a band's edge or click an unshaded stretch to add one. Each edit is one undo step.</p>
     <div id="gel-banner" style="font-size:11px;margin-bottom:6px"></div>
@@ -12023,6 +12042,7 @@ function _gelRenderModal(){
   const im=images[_gelUI.idx], a=im&&im.gelAnalysis;
   const ban=document.getElementById('gel-banner'), tb=document.getElementById('gel-table'), fitEl=document.getElementById('gel-fit');
   if(!ban) return;
+  { const h=document.getElementById('gel-title'), t=_gelDialogTitle(im); if(h&&h.textContent!==t) h.textContent=t; }
   _gelDraw();
   if(!a){ ban.innerHTML='<span style="color:var(--warn)">No analysis on this panel — press ↻ Re-detect.</span>'; tb.innerHTML=''; fitEl.textContent=''; return; }
   const sat=_gelSatCount(a), fresh=_gelFresh(im), lcWhy=_gelLoadingStale(a,im), note=_gelLaneNote(a);
@@ -20616,6 +20636,7 @@ annCanvas.addEventListener('mousedown', e=>{
   if(hit>=0){
     selectedAnnotation=hit;
     const a=annotations[hit];
+    _pickMarkPanel(a);                               // a mark tied to a panel picks its panel
     _annFloatPassthrough(true);
     annDragState={idx:hit,ox0f:a.xf,oy0f:a.yf,ox2f:a.x2f,oy2f:a.y2f,mx:x,my:y,
       preDrag:snapshotState()};
@@ -21631,7 +21652,7 @@ function _geoAt(geo, p, tol){
 }
 function _annBind(a, P, mode, geo, W, H){
   let id=null;
-  for(const k of ['blotPanel','splicePanel','rulerPanel','pinTo']){ const v=a[k]; if(v!=null&&geo.has(v)){ id=v; break; } }
+  for(const k of _ANN_PANEL_KEYS){ const v=a[k]; if(v!=null&&geo.has(v)){ id=v; break; } }
   if(id==null) id=_geoAt(geo, _annRefPt(a,P,W,H), mode==='ff'?24:0);
   const g=id!=null?geo.get(id):null;
   return {m:mode, id, g:g?{...g}:null, W, H, p:P.flat()};
@@ -21997,7 +22018,7 @@ function renderAnnotationList(){
     row.addEventListener('click', ev=>{
       if(ev.target.closest('.icon-btn')) return;
       if(a.hidden||a.locked){ toast(a.hidden?'Layer is hidden':'Layer is locked','warn'); return; }
-      selectedAnnotation=i; selectedPanelAnn=null;
+      selectedAnnotation=i; selectedPanelAnn=null; _pickMarkPanel(a);
       showAnnFloat(i); drawAnnOverlay(); renderAnnotationList();
     });
     row.querySelector('.del').addEventListener('click',e=>{
@@ -32275,7 +32296,7 @@ function freeformMouseup(e){
       _pendingUndoSnap=null;                         // a click, not a move: no undo step
       if(ds.solo){ selectedElems.clear(); ffAnnSel.clear();
         if(ds.solo.kind==='el'){ selectedElems.add(ds.solo.i); if(!e.altKey) _expandSelectionToGroups(); }
-        else { const k=annotations.indexOf(ds.solo.a); if(k>=0){ selectedAnnotation=k; showAnnFloat(k); } } }
+        else { const k=annotations.indexOf(ds.solo.a); if(k>=0){ selectedAnnotation=k; _pickMarkPanel(ds.solo.a); showAnnFloat(k); } } }
     }
     _commitFF(); updateFreeformElemList(); drawFreeformOverlay(); scheduleRender(0); return true;
   }

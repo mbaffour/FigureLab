@@ -222,3 +222,65 @@ test('gel2-02: the key lists band boxes from what is drawn — a figure begun in
   expect(x.drawn.yellow).toBe(true); expect(x.rows).toEqual(ROW);
   expect(errors).toEqual([]);
 });
+
+// ── 2. The analysis that opens is the one for the panel being worked on ──────
+
+// A point on a mark placed on a blot (a band box: its left edge; a value: its middle), on the screen.
+const markPoint = (page, panel, kind) => page.evaluate(([panel, kind]) => { const id = images[panel].id, a = annotations.find(x => x.blotPanel === id && x[kind]);
+  const r = annCanvas.getBoundingClientRect(), W = annCanvas.width, H = annCanvas.height, k = r.width / W;
+  if (a.type === 'rect') return { x: r.left + a.xf * W * k, y: r.top + (a.yf + a.y2f) / 2 * H * k };
+  const b = _annBox(a, W, H); return { x: r.left + (b.x + b.w / 2) * k, y: r.top + (b.y + b.h / 2) * k }; }, [panel, kind]);
+const selectedMark = (page) => page.evaluate(() => { const a = annotations[selectedAnnotation]; return a ? (a.gelBox ? 'box' : a.gelVal ? 'value' : 'mark') + ' of ' + _panelName(images.findIndex(im => im && im.id === a.blotPanel)) : null; });
+
+test('gel2-03: a click on a band box or value placed on strip A makes A the panel ⌘K densitometry and the Lanes & bands button open — a panel picked afterwards wins, and the title names the panel shown', async ({ page }) => {
+  const errors = await setup(page);
+  await make(page, blot4(() => [{ y: 100, s: 4, amp: 100 }], { name: 'a.png' }));
+  await make(page, blot4(() => [{ y: 100, s: 4, amp: 80 }], { name: 'b.png' }));
+  await clickPanel(page, 0);
+  await cmdk(page, 'densitometry'); await gel(page).waitFor();
+  expect(await gelTitle(page)).toBe('⫼ Lanes & bands — panel A');
+  await clickGel(page, '▭ Place lane/band boxes'); await clickGel(page, '▣ Place values on bands');
+  await closeGel(page);
+  // Strip B is clicked, then a band box of strip A: the mark is selected, and its panel is
+  // the one the user is working on.
+  await clickPanel(page, 1);
+  let q = await markPoint(page, 0, 'gelBox'); await page.mouse.click(q.x, q.y); await page.waitForTimeout(150);
+  expect(await selectedMark(page)).toBe('box of A');
+  await cmdk(page, 'densitometry'); await gel(page).waitFor();
+  expect(await gelTitle(page)).toBe('⫼ Lanes & bands — panel A');
+  await closeGel(page);
+  // The same from a value printed beneath a band, through the sidebar's ⫼ button.
+  await clickPanel(page, 1);
+  q = await markPoint(page, 0, 'gelVal'); await page.mouse.click(q.x, q.y); await page.waitForTimeout(150);
+  expect(await selectedMark(page)).toBe('value of A');
+  const side = page.locator('button[onclick="openGelAnalysis()"]');
+  await side.evaluate(b => { for (let d = b.closest('details'); d; d = d.parentElement && d.parentElement.closest('details')) d.open = true; });
+  await side.scrollIntoViewIfNeeded(); await side.click(); await gel(page).waitFor();
+  expect(await gelTitle(page)).toBe('⫼ Lanes & bands — panel A');
+  await closeGel(page);
+  // A panel picked after the mark wins, although the mark is still selected: strip B's row
+  // in Images, then strip B on the canvas.
+  q = await markPoint(page, 0, 'gelBox'); await page.mouse.click(q.x, q.y); await page.waitForTimeout(150);
+  await section(page, 'Images');
+  { const t = page.locator('.img-item-main').nth(1).locator('img').first(); await t.scrollIntoViewIfNeeded(); const b = await t.boundingBox();
+    await page.mouse.click(b.x + b.width / 2, b.y + b.height / 2); await page.waitForTimeout(150); }   // the row's thumbnail
+  expect(await selectedMark(page)).toBe('box of A');
+  await cmdk(page, 'densitometry'); await gel(page).waitFor();
+  expect(await gelTitle(page)).toBe('⫼ Lanes & bands — panel B');
+  await closeGel(page);
+  q = await markPoint(page, 0, 'gelBox'); await page.mouse.click(q.x, q.y); await page.waitForTimeout(150);
+  await clickPanel(page, 1);
+  await cmdk(page, 'densitometry'); await gel(page).waitFor();
+  expect(await gelTitle(page)).toBe('⫼ Lanes & bands — panel B');
+  await closeGel(page);
+  // The title is written from the panel the dialog shows, each time it is drawn: a letter
+  // typed for strip A is taken back by the dialog's own ↶ Undo, and the title follows.
+  await page.locator('.img-label-input').first().fill('X'); await page.locator('.img-label-input').first().press('Tab'); await page.waitForTimeout(150);
+  await clickPanel(page, 0);
+  await cmdk(page, 'densitometry'); await gel(page).waitFor();
+  expect(await gelTitle(page)).toBe('⫼ Lanes & bands — panel X');
+  await clickGel(page, '↶ Undo'); await page.waitForTimeout(150);
+  expect(await page.evaluate(() => _rtText(formatLabel(images[0].label)))).toBe('A');
+  expect(await gelTitle(page)).toBe('⫼ Lanes & bands — panel A');
+  expect(errors).toEqual([]);
+});
