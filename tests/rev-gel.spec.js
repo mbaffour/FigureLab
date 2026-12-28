@@ -936,8 +936,14 @@ test('gel-13: caption, alt text, Methods, the submission package and ⌘K know t
   expect(zipNames(Uint8Array.from(s2.zip)).filter(n => /replicate/.test(n))).toEqual([]);
   // ⌘K finds each of the tools by what it does.
   const found = await page.evaluate(() => { const find = q => CMD_REGISTRY.filter(c => (c.label + ' ' + (c.keys || '') + ' ' + (c.phrases || []).join(' ')).toLowerCase().includes(q)).map(c => c.label);
-    return ['replicate summary', 'linear range', 'dye front', 'place values', 'band boxes', 'split lane', 'merge lane', 'add lane', 'delete lane'].map(q => [q, find(q).filter(l => /^Blot: /.test(l)).length]); });
+    return ['replicate summary', 'linear range', 'dye front', 'place values', 'band boxes', 'split lane', 'merge lane', 'add lane', 'delete lane'].map(q => [q, find(q).filter(l => /⫼ Lanes & bands/.test(l)).length]); });
   found.forEach(([q, n]) => expect([q, n]).toEqual([q, 1]));
+  // … and each is the first thing its own words find, while the general words still find what they found.
+  const first = await page.evaluate(() => ['replicate summary', 'linear range', 'dye front', 'place values', 'band boxes', 'split lane', 'merge lanes', 'densitometry', 'blot labels', 'lanes'].map(q => { _cmdpRender(q); return (_cmdpFiltered[0] || {}).label; }));
+  first.slice(0, 7).forEach(l => expect(l).toMatch(/⫼ Lanes & bands/));
+  expect(first[7]).toMatch(/^Analyse lanes & bands/);
+  expect(first[8]).toMatch(/^Lane table/);
+  expect(first[9]).toMatch(/^Analyse lanes & bands/);
   expect(errors).toEqual([]);
 });
 
@@ -971,6 +977,14 @@ test('gel-16: flipping or turning a blot carries its values, boxes and lane numb
   expect(p3.off).toBe(0);
   expect(p3.onBand).toBe(8);
   await page.evaluate(() => undo()); await page.waitForTimeout(200);
+  // A session saved by the build before this one, its blot flipped (the pins record no orientation): unflipping carries the marks.
+  await page.locator('[data-fliph]').first().evaluate(el => el.click()); await page.waitForTimeout(300);
+  await page.evaluate(() => { annotations.forEach(a => { if (a.pin && a.pin.g) delete a.pin.g.o; }); render(); });
+  await page.locator('[data-fliph]').first().evaluate(el => el.click()); await page.waitForTimeout(300);
+  const p4 = await look();
+  expect(p4.off).toBe(0);
+  expect(p4.onBand).toBe(8);
+  expect(Math.max(...p4.pts.flat().map((v, i) => Math.abs(v - p0.pts.flat()[i])))).toBeLessThan(1e-6);
   // The layout changes after the values were placed, then the analysis: each value is put under its band where the band is now.
   const under = await page.evaluate(() => { sv('m-left', 90); sv('m-top', 60); onLayoutChange(); render(); gelSetRefLane(0, 1);
     const M = _gelFigMap(0), a = images[0].gelAnalysis;
