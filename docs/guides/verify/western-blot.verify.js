@@ -1640,7 +1640,8 @@ const LANE_X = [348.75, 798.75];          // two sample lanes along the band row
     await closeGel(); await pickG(0);
     const want = [['place values', /^Print the values beneath the bands of a blot \(⫼ Lanes & bands › ▣ Place values on bands\)…/], ['band boxes', /^Draw boxes round the measured bands of a blot \(⫼ Lanes & bands › ▭ Place lane\/band boxes\)…/],
       ['dye front', /^Rf anchors: measure Rf from the well to the dye front \(⫼ Lanes & bands\)…/], ['replicate summary', /^Replicate summary across blots — n, mean, SD, SEM \(⫼ Lanes & bands › ⬇ Replicate summary CSV\)…/],
-      ['linear range', /^Check the linear range on a dilution series \(⫼ Lanes & bands › ⟂ Check linear range\)…/], ['split lane', /^Add, split, merge or delete a lane by hand \(⫼ Lanes & bands\)…/]];
+      ['linear range', /^Check the linear range on a dilution series \(⫼ Lanes & bands › ⟂ Check linear range\)…/], ['split lane', /^Add, split, merge or delete a lane by hand \(⫼ Lanes & bands\)…/],
+      ['merge lanes', /^Add, split, merge or delete a lane by hand/], ['add lane', /^Add, split, merge or delete a lane by hand/], ['delete lane', /^Add, split, merge or delete a lane by hand/]];
     const got = [];
     for (const [q, re] of want) { const hits = await L.cmdk(T, q, { enter: false }); expect(re.test(hits[0] || ''), `${q}: ${hits.slice(0, 3).join(' | ')}`); got.push(`${q} → ${hits[0]}`); }
     await L.cmdk(T, 'linear range');
