@@ -8847,6 +8847,20 @@ function _gelStaleWhy(im){
   return null;
 }
 function _gelFresh(im){ return !!(im&&im.gelAnalysis)&&!_gelStaleWhy(im); }
+// The panel that holds the lane analysis of a picture as it is drawn. In the grid, the panel
+// itself. A freeform picture popped out of a grid panel (fromPanel) is that panel's picture:
+// its analysis, and the values and boxes placed from it (tied to the panel by blotPanel),
+// are the grid panel's — while the picture still shows the image and crop that were
+// analysed. The key, the caption and Methods looked for the analysis on the freeform
+// object, found none, and went silent about boxes and numbers that were still drawn.
+function _gelHost(pic){
+  if(!pic) return null;
+  if(pic.gelAnalysis) return pic;
+  if(pic.type!=='image'||pic.fromPanel==null) return null;
+  const tw=images.find(im=>im&&im.id===pic.fromPanel);
+  if(!tw||!tw.gelAnalysis||_isDataPanel(tw)) return null;
+  return (pic.src===tw.src&&_gelCropKey(pic)===_gelCropKey(tw))?tw:null;
+}
 function _gelStaleText(im){ return _gelStaleWhy(im)==='image'?"The panel's image was replaced since this analysis":'The crop changed since this analysis'; }
 
 // Where an exact pixel mapping is impossible, refuse rather than measure the wrong pixels.
@@ -11336,6 +11350,11 @@ function _gelValBuild(im, a, M, metric, old, prev, bare){
 const GEL_BOX='#f5c542', GEL_BOX_SAT='#e05d5d';
 // Is a box the box of a saturated band? (Boxes drawn by the earlier build carry no tag.)
 function _gelBoxSat(b){ return b.gelSat!=null?!!b.gelSat:String(b.color||'').toLowerCase()===GEL_BOX_SAT; }
+// The band boxes the figure draws now. A box is a figure mark: it is drawn whenever it is
+// not hidden — in the grid, on the freeform canvas after ⇱ Pop out to free layout or a
+// switch of Layout, and whether or not its blot is shown — so that, and nothing about the
+// layout or the panel, decides whether the key has a row for it.
+function _gelBoxesDrawn(){ return annotations.filter(a=>a&&a.gelBox&&!a.hidden); }
 // What the numbers printed beneath a blot's bands are, in words — for the legend and Methods.
 function _gelValWords(a, metric){
   const lc=()=>_gelLoadMode(a)==='total'?`total protein in ${_gelLcPhrase(a)}`:_gelLoadTarget(a)?`the same lane’s ${_gelTargetName(a)} signal (a phospho/total ratio)`:`the loading control in ${_gelLcPhrase(a)}`;
@@ -11349,8 +11368,9 @@ function _gelValWords(a, metric){
 }
 // The values and boxes placed on a blot, for its sentence of the figure legend: what the
 // numbers are and what the boxes mark. Nothing for an analysis that is out of date.
-function _gelOverlayWords(im){
-  const a=im&&im.gelAnalysis; if(!a||im.id==null||!_gelFresh(im)) return {vals:'', boxes:''};
+// `pic` is the picture as drawn: a grid panel, or the freeform picture popped out of one.
+function _gelOverlayWords(pic){
+  const im=_gelHost(pic), a=im&&im.gelAnalysis; if(!a||im.id==null||!_gelFresh(im)) return {vals:'', boxes:''};
   const vals=annotations.filter(x=>x&&x.gelVal&&x.blotPanel===im.id&&!x.hidden), boxes=annotations.filter(x=>x&&x.gelBox&&x.blotPanel===im.id&&!x.hidden);
   const w=vals.length?_gelValWords(a, vals[0].gelMetric):'';
   const sat=boxes.filter(_gelBoxSat), ok=boxes.filter(b=>!_gelBoxSat(b));
@@ -11524,13 +11544,17 @@ function _blotMarkKinds(list){
 
 // Methods: one sentence per analysed panel, only for analyses that still match their crop.
 function _gelMethodsSentences(P){
-  const out=[];
-  P.forEach(im=>{
-    if(!_gelFresh(im)) return;
+  const out=[], done=new Set();
+  P.forEach(pic=>{
+    // A freeform picture popped out of a grid panel is spoken for by that panel's analysis,
+    // under the letter the picture has now (_gelHost).
+    const im=_gelHost(pic);
+    if(!im||done.has(im)||!_gelFresh(im)) return;
+    done.add(im);
     const a=im.gelAnalysis;
     // No lanes, nothing measured: no sentence claims densitometry was done.
     if(!a.lanes.length) return;
-    const nm=_panelWho(im), sat=_gelSatCount(a), part=_gelFlagCount(a,'partial');
+    const nm=_panelWho(pic), sat=_gelSatCount(a), part=_gelFlagCount(a,'partial');
     const inf=a.lanes.map((L,i)=>L.inferred?String(i+1):null).filter(Boolean);
     const lanes=a.laneInfo&&a.laneInfo.whole?'the whole crop width was measured as one lane (the lane count set by hand)'
       :a.laneMode==='forced'?`${a.lanes.length} evenly pitched lanes were fitted to the background-flattened column intensity profile (the lane count set by hand)`
@@ -11568,7 +11592,7 @@ function _gelMethodsSentences(P){
     if(cut) s+=` ${cut} band${cut===1?' was':'s were'} cut by the crop edge and ${cut===1?'was':'were'} not quantified.`;
     if(el.length) s+=` In lane${el.length>1?'s':''} ${_listAnd(el)}, signal on the crop's edge rows (a band cut by the crop, or the strip above a well) was not measured.`;
     if(ov) s+=` ${ov} band${ov===1?'':'s'} overlapping a neighbour ${ov===1?'was':'were'} under-measured by the valley-to-valley background and ${ov===1?'was':'were'} excluded from ratios.`;
-    { const w=_gelOverlayWords(im);
+    { const w=_gelOverlayWords(pic);
       if(w.vals) s+=` The numbers printed beneath the bands in the figure are ${w.vals}.`;
       if(w.boxes) s+=` ${w.boxes} in the figure.`; }
     // Replicate statistics are claimed only for a summary that was exported and that the
@@ -19088,9 +19112,9 @@ function _figureKey(){
   // Band boxes placed from a lane analysis (▭ Place lane/band boxes): what each colour of
   // box marks, in the colours the boxes are drawn in now — the reader had nothing to
   // decode the yellow and the red with.
-  if(layoutMode!=='freeform'){ const shown=new Set(_figurePanels().map(im=>im&&im.id));
-    annotations.forEach(a=>{ if(!a||!a.gelBox||a.hidden||!shown.has(a.blotPanel)) return;
-      add({name:_gelBoxSat(a)?'Saturated band (not quantified)':'Band region measured', kind:'gelbox', color:a.color||GEL_BOX, marker:'square', fill:'open', stroke:a.color||GEL_BOX, strokeW:1.5, desc:'box'}); }); }
+  // Every box that is drawn, in either layout (_gelBoxesDrawn): the rows were made in the
+  // grid only, so a figure popped out to free layout drew the boxes and keyed none.
+  _gelBoxesDrawn().forEach(a=>add({name:_gelBoxSat(a)?'Saturated band (not quantified)':'Band region measured', kind:'gelbox', color:a.color||GEL_BOX, marker:'square', fill:'open', stroke:a.color||GEL_BOX, strokeW:1.5, desc:'box'}));
   // Samples in the order the chart reordered last draws them (↑↓ in Names & colours); the
   // key kept the order the samples were first seen in (charts5-10).
   { const oc=_allCharts().filter(el=>el&&el.chart&&Array.isArray(el.chart.order)&&el.chart.order.length&&(layoutMode==='freeform'?freeformElements.includes(el):_figurePanels().includes(el)))
