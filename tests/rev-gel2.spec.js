@@ -335,5 +335,16 @@ test('gel2-04: ⬇ Replicate summary CSV is its own undo step — ↶ Undo names
   expect(await said(page)).toBe('Redone: replicate summary');
   const s3 = await state();
   expect([s3.letter, s3.inMethods]).toEqual(['X', true]);
+  // With the undo history full (80 steps, the oldest dropped as each new one is taken) the
+  // summary's step is still its own and still named — a long session's Undo said "Undo (79 left)".
+  await page.keyboard.press('ControlOrMeta+z'); await page.waitForTimeout(200);
+  await page.evaluate(() => { for (let i = 0; i < 90; i++) pushUndo(); });
+  expect(await page.evaluate(() => undoStack.length)).toBe(80);
+  await clickPanel(page, 0); await cmdk(page, 'replicate summary'); await gel(page).waitFor();
+  await clickGel(page, '⬇ Replicate summary CSV'); await page.waitForTimeout(200);
+  await toasts(page);
+  await clickGel(page, '↶ Undo'); await page.waitForTimeout(200);
+  expect(await said(page)).toBe('Undone: replicate summary (79 left)');
+  expect((await state()).inMethods).toBe(false);
   expect(errors).toEqual([]);
 });
